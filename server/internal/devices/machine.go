@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/db"
@@ -99,6 +100,8 @@ type Machine struct {
 	// current connection began.
 	online      bool
 	connectedAt time.Time
+	// launchersReady closes after this peer's initial launcher configuration, before its first session list.
+	launchersReady <-chan struct{}
 	// warmUntil, warmed: shown as before a restart until then, while its node reconnects (warm.go); warmed is closed
 	// when that ends.
 	warmUntil time.Time
@@ -570,6 +573,7 @@ func (m *Machine) callOnce(ctx context.Context, method string, params any, out a
 	p := m.peer
 	info := m.info
 	ready := m.sessionsReady
+	launchersReady := m.launchersReady
 	handoff := m.updateHandoff
 	m.mu.Unlock()
 	if handoff && (method == "assistant.send" || method == "assistant.warm") {
@@ -585,6 +589,7 @@ func (m *Machine) callOnce(ctx context.Context, method string, params any, out a
 	if p == nil && ctx.Err() == nil && (m.waitWarm(ctx) || m.waitFirst(ctx)) {
 		m.mu.Lock()
 		p, info, ready = m.peer, m.info, m.sessionsReady
+		launchersReady = m.launchersReady
 		m.mu.Unlock()
 	}
 	if info.Version != "" && info.EngineHosts == nil && devicewire.IsSessionStart(method) && proto.StartHost(params) != "" {
@@ -810,6 +815,15 @@ func (m *Machine) callOnce(ctx context.Context, method string, params any, out a
 	}
 	if err := secretEnvRefusal(ctx, info, method, params); err != nil { // against the node it has, never one on its way
 		return err
+	}
+	// A peer is reported online for the handshake before it has received its managed launcher catalog.
+	if method == assistantwire.DeviceLaunchersModels && launchersReady != nil {
+		select {
+		case <-launchersReady:
+		case <-p.Done():
+		case <-ctx.Done():
+			return rpc.NotSent(ctx.Err())
+		}
 	}
 	select {
 	case <-p.Done(): // closed, a new connection on its way: nothing was sent
