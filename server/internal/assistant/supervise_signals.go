@@ -1354,6 +1354,7 @@ func watchSignals(t Todo, agents []proto.Session, now time.Time, groups ...super
 	if v.state(t) == reviewNeedsUser {
 		return nil
 	}
+	linkedAt, latestLiveLink := taskLinkTimesForStall(t.Agents, agents)
 	var out []superviseSignal
 	// An agent the task was handed over from is not watched: it would raise stalled from its last update forever (#6483).
 	for _, c := range currentTaskAgents(agents, supersededAgents(t, agents)) {
@@ -1372,6 +1373,9 @@ func watchSignals(t Todo, agents []proto.Session, now time.Time, groups ...super
 			if aliveBackgroundWork(c, now) {
 				continue
 			}
+			if at, linked := linkedAt[[2]string{c.MachineID, c.SessionID}]; linked && at.Before(latestLiveLink) && sessionFinishedForStall(c) {
+				continue
+			}
 			moved := stalledSessionMoved(c)
 			// Working: stuck past stallAfter. Any other state (waiting on background work, a wake, stopped or gone)
 			// is told past silentAfter, so a state that should end by itself and never does is still heard of (#5124).
@@ -1388,6 +1392,39 @@ func watchSignals(t Todo, agents []proto.Session, now time.Time, groups ...super
 		}
 	}
 	return out
+}
+
+// taskLinkTimesForStall returns the active link times and the newest one with a live session.
+func taskLinkTimesForStall(links []TodoAgent, sessions []proto.Session) (map[[2]string]time.Time, time.Time) {
+	if len(links) < 2 || len(sessions) < 2 {
+		return nil, time.Time{}
+	}
+	linkedAt := make(map[[2]string]time.Time, len(links))
+	for _, a := range links {
+		if a.active() {
+			linkedAt[[2]string{a.MachineID, a.SessionID}] = a.LinkedAt
+		}
+	}
+	var latest time.Time
+	for _, c := range sessions {
+		if c.Status == proto.StatusOffline || c.State == proto.StateOffline {
+			continue
+		}
+		if at := linkedAt[[2]string{c.MachineID, c.SessionID}]; at.After(latest) {
+			latest = at
+		}
+	}
+	return linkedAt, latest
+}
+
+// watchSignals checks for live background work before applying this test.
+func sessionFinishedForStall(c proto.Session) bool {
+	return c.State != proto.StateWorking &&
+		(c.Status == proto.StatusDone || c.Status == proto.StatusIdle) &&
+		c.PendingInteractions == 0 && !c.Starting && !c.AwaitsReply && len(c.Queued) == 0 && c.Loop == nil &&
+		c.TurnError == "" && c.TurnErrorKind == "" && !c.TurnErrorResumes &&
+		(c.Work == nil || c.Work.WakeAt == nil) &&
+		!c.BackgroundWorking && !c.BackgroundWaiting && !backgroundRunning(c)
 }
 
 func stalledSignalKey(session string, moved time.Time) string {
