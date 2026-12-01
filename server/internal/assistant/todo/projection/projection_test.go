@@ -352,7 +352,52 @@ func TestDeferredWorkCardDoesNotKeepTodoInterrupted(t *testing.T) {
 
 	deferredErr := activeErr
 	deferredErr.Sessions = []proto.Session{baseSession(true)}
-	if v := View(deferredErr, testNow); v.Section == assistantwire.TodoListSectionNeedsYou || v.Reason == assistantwire.TodoReasonInterrupted {
-		t.Fatalf("deferred broken model remained needs_you/interrupted: %+v", v)
+	for _, turnAt := range []time.Time{{}, hours(-2)} {
+		deferredErr.Sessions[0].Work.TurnAt = turnAt
+		if v := View(deferredErr, testNow); v.Phase == assistantwire.TodoPhaseNeedsYou || v.Section == assistantwire.TodoListSectionNeedsYou ||
+			v.Reason == assistantwire.TodoReasonInterrupted || v.Reason == assistantwire.TodoReasonStoppedUnfinished {
+			t.Errorf("deferred broken model with turn_at %v still needs attention: %+v", turnAt, v)
+		}
+	}
+}
+
+func TestDeferredStopSupersedesOlderUnfinishedStop(t *testing.T) {
+	f := closeoutFacts(proto.CloseoutNotDone)
+	deferredAt := f.CreatedAt.Add(time.Hour)
+	f.Agents = append(f.Agents, Agent{MachineID: "box", SessionID: "newer", LinkedAt: &deferredAt})
+	f.Sessions = append(f.Sessions, proto.Session{
+		MachineID: "box", SessionID: "newer", State: proto.StateIdle,
+		Work: &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitUser, TurnAt: deferredAt, Deferred: true},
+	})
+	if v := View(f, deferredAt.Add(2*time.Hour)); v.Phase == assistantwire.TodoPhaseNeedsYou || v.Reason == assistantwire.TodoReasonStoppedUnfinished {
+		t.Fatalf("the newer deferred stop should supersede the older unfinished stop: %+v", v)
+	}
+}
+
+func TestStoppedFollowupTimer(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		on        string
+		deferred  bool
+		wantTimer bool
+	}{
+		{name: "unfinished stop", on: proto.WaitUser, wantTimer: true},
+		{name: "deferred work card", on: proto.WaitUser, deferred: true},
+		{name: "waiting on an agent", on: proto.WaitAgent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := closeoutFacts(proto.CloseoutBlocked)
+			s := &f.Sessions[0]
+			s.State = proto.StateIdle
+			s.Work.Phase, s.Work.On, s.Work.Deferred = proto.WorkBlocked, tc.on, tc.deferred
+			now := s.Work.TurnAt.Add(10 * time.Minute)
+			followupAt := s.Work.TurnAt.Add(stoppedFollowupAfter + time.Nanosecond)
+			if got := slices.ContainsFunc(moments(&f, now), followupAt.Equal); got != tc.wantTimer {
+				t.Errorf("moments includes stopped follow-up at %v: got %t, want %t", followupAt, got, tc.wantTimer)
+			}
+			if got := View(f, now).NextChangeAt; got.Equal(followupAt) != tc.wantTimer {
+				t.Errorf("next_change_at = %v; want stopped follow-up at %v: %t", got, followupAt, tc.wantTimer)
+			}
+		})
 	}
 }
