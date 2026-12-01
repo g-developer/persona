@@ -84,12 +84,16 @@ func TestSearchWorkToolsResults(t *testing.T) {
 			{Name: "todo_delete", WorkGuideTool: true, DeferLoading: true},
 			{Name: "ats_api"},
 			{Name: "ATS_reports"},
+			{Name: "inbox_move", DeferLoading: true},
+			{Name: "ats_deferred", DeferLoading: true},
 		}})
 	})
 
 	for _, tc := range []struct{ name, query, want string }{
 		{"loaded name fragment", "API", "Already loaded in this conversation: ats_api. Call directly."},
-		{"multiple loaded matches", " aTs\tapi ", "Already loaded in this conversation: ATS_reports, ats_api. Call directly."},
+		{"multiple loaded matches", "api reports", "Already loaded in this conversation: ATS_reports, ats_api. Call directly."},
+		{"deferred non-guide match", "inbox", "Matches: inbox_move. Use the runtime's tool search for deferred tools, then call the original tool."},
+		{"mixed loaded and deferred matches", " aTs\tapi ", "Already loaded in this conversation: ATS_reports, ats_api. Call directly. Deferred matches: ats_deferred. Use the runtime's tool search to open them, then call the original tool."},
 		{"search tool excluded", workSearchName, "No matching work tool in this conversation."},
 		{"work guide priority", "ats todo", "Matches: todo_delete. Use the runtime's tool search for deferred tools, then call the original tool."},
 		{"no match", "unavailable", "No matching work tool in this conversation."},
