@@ -45,15 +45,23 @@ func searchWorkTools(ctx context.Context, args json.RawMessage) map[string]any {
 			return strings.Contains(name, term)
 		})
 	}
-	var matches []string
+	alwaysLoaded := map[string]bool{}
+	for _, tool := range snapshot.Tools {
+		alwaysLoaded[tool["name"].(string)] = toolAlwaysLoaded(tool)
+	}
+	var guideLoaded, guideDeferred []string
 	for name := range snapshot.WorkGuide {
-		if matchesTerm(name) {
-			matches = append(matches, name)
+		if !matchesTerm(name) {
+			continue
+		}
+		if alwaysLoaded[name] {
+			guideLoaded = append(guideLoaded, name)
+		} else {
+			guideDeferred = append(guideDeferred, name)
 		}
 	}
-	if len(matches) > 0 {
-		slices.Sort(matches)
-		return toolResult(proto.TextResult("Matches: "+strings.Join(matches, ", ")+". Use the runtime's tool search for deferred tools, then call the original tool.", false))
+	if len(guideLoaded) > 0 || len(guideDeferred) > 0 {
+		return formatSearchResult(guideLoaded, guideDeferred)
 	}
 	var loaded, deferred []string
 	for _, tool := range snapshot.Tools {
@@ -67,6 +75,10 @@ func searchWorkTools(ctx context.Context, args json.RawMessage) map[string]any {
 			deferred = append(deferred, name)
 		}
 	}
+	return formatSearchResult(loaded, deferred)
+}
+
+func formatSearchResult(loaded, deferred []string) map[string]any {
 	slices.Sort(loaded)
 	slices.Sort(deferred)
 	if len(loaded) > 0 {
