@@ -27,8 +27,8 @@ func literalLarkLoopCommands(cmd string, gates []proto.CommandGate) ([]string, b
 	resolved := false
 	loops, steps, size := 0, 0, 0
 	hasControl, onlyReadsAndFilters := false, true
-	var visit func(*syntax.Stmt, bool) bool
-	visit = func(stmt *syntax.Stmt, top bool) bool {
+	var visit func(*syntax.Stmt, bool, *[]string) bool
+	visit = func(stmt *syntax.Stmt, top bool, loopScoped *[]string) bool {
 		steps++
 		// Bound Cartesian products of nested lists and duplicated command text.
 		if steps > 256 || stmt.Background || stmt.Coprocess || stmt.Negated {
@@ -58,10 +58,14 @@ func literalLarkLoopCommands(cmd string, gates []proto.CommandGate) ([]string, b
 			loops++
 			for _, value := range values {
 				vars[name] = value
+				var iterScoped []string
 				for _, body := range n.Do {
-					if !visit(body, false) {
+					if !visit(body, false, &iterScoped) {
 						return false
 					}
+				}
+				for _, derived := range iterScoped {
+					delete(vars, derived)
 				}
 			}
 			delete(vars, name) // later uses need their own proven binding
@@ -70,12 +74,12 @@ func literalLarkLoopCommands(cmd string, gates []proto.CommandGate) ([]string, b
 			if n.Op == syntax.AndStmt || n.Op == syntax.OrStmt {
 				// The right arm may be skipped. An assignment there must not replace a binding used by a later loop:
 				// the old value (or no value) remains reachable, so the expansion stays conservative.
-				return visit(n.X, top) && visit(n.Y, false)
+				return visit(n.X, top, nil) && visit(n.Y, false, nil)
 			}
-			return visit(n.X, false) && visit(n.Y, false) // a pipe's assignments do not reach the parent shell
+			return visit(n.X, false, nil) && visit(n.Y, false, nil) // a pipe's assignments do not reach the parent shell
 		case *syntax.Block:
 			for _, body := range n.Stmts {
-				if !visit(body, false) {
+				if !visit(body, false, nil) {
 					return false
 				}
 			}
@@ -83,7 +87,7 @@ func literalLarkLoopCommands(cmd string, gates []proto.CommandGate) ([]string, b
 		case *syntax.IfClause:
 			for clause := n; clause != nil; clause = clause.Else {
 				for _, body := range append(append([]*syntax.Stmt{}, clause.Cond...), clause.Then...) {
-					if !visit(body, false) {
+					if !visit(body, false, nil) {
 						return false
 					}
 				}
@@ -91,11 +95,17 @@ func literalLarkLoopCommands(cmd string, gates []proto.CommandGate) ([]string, b
 			return true
 		case *syntax.CallExpr:
 			if len(n.Args) == 0 {
-				onlyReadsAndFilters = false
-				if !top || len(stmt.Redirs) != 0 || !bindLiteralLoopAssignments(n.Assigns, vars, cmd) {
+				if len(stmt.Redirs) != 0 {
 					return false
 				}
-				return true
+				if top {
+					onlyReadsAndFilters = false
+					return bindLiteralLoopAssignments(n.Assigns, vars, cmd)
+				}
+				if loopScoped != nil && bindLoopDerivedAssignments(n.Assigns, vars, loopScoped) {
+					return true
+				}
+				return false
 			}
 			if !literalLoopEnvAssignments(n.Assigns) {
 				return false
@@ -221,7 +231,7 @@ func literalLarkLoopCommands(cmd string, gates []proto.CommandGate) ([]string, b
 		}
 	}
 	for _, stmt := range tree.Stmts {
-		if !visit(stmt, true) {
+		if !visit(stmt, true, nil) {
 			return nil, false
 		}
 	}
@@ -321,7 +331,7 @@ func larkCLILoopBindingUnsafe(args, origArgs []string, bound []bool) bool {
 func literalLoopControl(args []*syntax.Word) bool {
 	switch args[0].Lit() {
 	case "set":
-		return len(args) == 3 && args[1].Lit() == "-o" && args[2].Lit() == "pipefail"
+		return safeSetControl(args[1:])
 	case "exit":
 		if len(args) == 1 {
 			return true
@@ -332,6 +342,60 @@ func literalLoopControl(args []*syntax.Word) bool {
 		}
 	}
 	return false
+}
+
+// safeSetControl permits only error-handling shell options (-e, -u, -o pipefail,
+// and combined short forms like -eu or -euo pipefail) that cannot mutate positional
+// parameters or variable bindings.
+func safeSetControl(args []*syntax.Word) bool {
+	if len(args) == 0 {
+		return false
+	}
+	for i := 0; i < len(args); i++ {
+		lit := args[i].Lit()
+		if len(lit) < 2 || lit[0] != '-' || lit[1] == '-' {
+			return false
+		}
+		for j := 1; j < len(lit); j++ {
+			switch lit[j] {
+			case 'e', 'u':
+			case 'o':
+				if j != len(lit)-1 || i+1 >= len(args) || args[i+1].Lit() != "pipefail" {
+					return false
+				}
+				i++
+			default:
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// bindLoopDerivedAssignments records loop-iteration-local scalar assignments whose value
+// is purely derived from existing literal loop bindings (for example id=${pair%:*}).
+// Derived names cannot shadow existing bindings or shell-managed/executable env vars,
+// and are removed at the end of each iteration.
+func bindLoopDerivedAssignments(assigns []*syntax.Assign, vars map[string]string, scoped *[]string) bool {
+	if len(assigns) == 0 {
+		return false
+	}
+	for _, a := range assigns {
+		if a.Name == nil || a.Append || a.Index != nil || a.Array != nil || a.Value == nil ||
+			larkShellManaged(a.Name.Value) || larkExecutableEnv[a.Name.Value] {
+			return false
+		}
+		if _, exists := vars[a.Name.Value]; exists {
+			return false
+		}
+		value, changed, ok := literalLoopWord(a.Value, vars)
+		if !ok || !changed || !safeLiteralCommand(value) || strings.ContainsAny(value, "$`*?[]{}") {
+			return false
+		}
+		vars[a.Name.Value] = value
+		*scoped = append(*scoped, a.Name.Value)
+	}
+	return true
 }
 
 // bindLiteralLoopAssignments records only top-level scalar assignments whose value is one literal executable word.
@@ -399,21 +463,27 @@ func literalLoopWord(word *syntax.Word, vars map[string]string) (string, bool, b
 					return false
 				}
 			case *syntax.ParamExp:
-				if !scalarParameter(p) {
-					return false
-				}
-				if p.Param.Value == "?" {
-					// `echo "$d exit=$?"` (#11193): the last exit status is always a number, set by the shell, never by
-					// the command, so it cannot name a program or a lark-cli word. Kept as text: a word holding it is
-					// not a literal the classifier can read as a command, a method or a path.
-					out.WriteString("$?")
+				if scalarParameter(p) {
+					if p.Param.Value == "?" {
+						// `echo "$d exit=$?"` (#11193): the last exit status is always a number, set by the shell, never by
+						// the command, so it cannot name a program or a lark-cli word. Kept as text: a word holding it is
+						// not a literal the classifier can read as a command, a method or a path.
+						out.WriteString("$?")
+						continue
+					}
+					value, ok := vars[p.Param.Value]
+					if !ok || !quoted && !safeLiteralCommand(strings.TrimPrefix(value, "~/")) {
+						return false
+					}
+					out.WriteString(value)
+					changed = true
 					continue
 				}
-				value, ok := vars[p.Param.Value]
-				if !ok || !quoted && !safeLiteralCommand(strings.TrimPrefix(value, "~/")) {
+				trimmed, ok := evalLiteralTrimParamExp(p, vars)
+				if !ok || !quoted && !safeLiteralCommand(strings.TrimPrefix(trimmed, "~/")) {
 					return false
 				}
-				out.WriteString(value)
+				out.WriteString(trimmed)
 				changed = true
 			default:
 				return false
@@ -432,6 +502,71 @@ func literalLoopWord(word *syntax.Word, vars map[string]string) (string, bool, b
 		}
 	}
 	return out.String(), changed, ok
+}
+
+// evalLiteralTrimParamExp evaluates pure literal POSIX prefix/suffix trimming
+// (${var%sep*}, ${var%%sep*}, ${var#*sep}, ${var##*sep}, or exact literal
+// prefix/suffix removal) on an already-bound literal loop variable.
+func evalLiteralTrimParamExp(p *syntax.ParamExp, vars map[string]string) (string, bool) {
+	if p == nil || p.Short || p.Excl || p.Length || p.Width || p.Index != nil || p.Slice != nil || p.Repl != nil || p.Names != 0 ||
+		p.Param == nil || p.Param.Value == "" || p.Param.Value == "?" || p.Exp == nil || p.Exp.Word == nil {
+		return "", false
+	}
+	value, ok := vars[p.Param.Value]
+	if !ok {
+		return "", false
+	}
+	// Pattern must be pure literal text (no nested expansions or subshells).
+	pattern, dynamic := executionWord(p.Exp.Word)
+	if dynamic || pattern == "" || strings.ContainsAny(pattern, "?[]") {
+		return "", false
+	}
+	stars := strings.Count(pattern, "*")
+	if stars > 1 {
+		return "", false
+	}
+	switch p.Exp.Op {
+	case syntax.RemSmallSuffix, syntax.RemLargeSuffix:
+		if stars == 0 {
+			return strings.TrimSuffix(value, pattern), true
+		}
+		if !strings.HasSuffix(pattern, "*") {
+			return "", false
+		}
+		sep := strings.TrimSuffix(pattern, "*")
+		if sep == "" {
+			return "", false
+		}
+		idx := strings.LastIndex(value, sep)
+		if p.Exp.Op == syntax.RemLargeSuffix {
+			idx = strings.Index(value, sep)
+		}
+		if idx < 0 {
+			return value, true
+		}
+		return value[:idx], true
+	case syntax.RemSmallPrefix, syntax.RemLargePrefix:
+		if stars == 0 {
+			return strings.TrimPrefix(value, pattern), true
+		}
+		if !strings.HasPrefix(pattern, "*") {
+			return "", false
+		}
+		sep := strings.TrimPrefix(pattern, "*")
+		if sep == "" {
+			return "", false
+		}
+		idx := strings.Index(value, sep)
+		if p.Exp.Op == syntax.RemLargePrefix {
+			idx = strings.LastIndex(value, sep)
+		}
+		if idx < 0 {
+			return value, true
+		}
+		return value[idx+len(sep):], true
+	default:
+		return "", false
+	}
 }
 
 // larkFileReadLoops: the command has a `for` loop over a command substitution, and every such loop is one the gate
