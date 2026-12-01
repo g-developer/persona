@@ -762,8 +762,10 @@ export function waitingSessionTitle(session: Session): string {
 }
 
 export function openWaitingSession(session: Session): void {
-  if (session.assistant) navigate(conversationPage(session.session_id, undefined, session.manager));
-  else openAgent(session.machine_id, session.session_id);
+  if (session.assistant) {
+    const nameMachine = session.machine_id !== getState().assistant?.machine_id;
+    navigate(conversationPage(session.session_id, session.machine_id, session.manager, undefined, nameMachine));
+  } else openAgent(session.machine_id, session.session_id);
 }
 
 /** One-click Pass row for a `user_check` task whose ask payload is absent (e.g. recovered or legacy ledger). */
