@@ -40,18 +40,30 @@ func searchWorkTools(ctx context.Context, args json.RawMessage) map[string]any {
 		return toolResult(proto.TextResult("Supply a tool name or name fragment.", true))
 	}
 	terms := strings.Fields(strings.ToLower(input.Query))
+	matchesTerm := func(name string) bool {
+		return slices.ContainsFunc(terms, func(term string) bool {
+			return strings.Contains(name, term)
+		})
+	}
 	var matches []string
 	for name := range snapshot.WorkGuide {
-		for _, term := range terms {
-			if strings.Contains(name, term) {
-				matches = append(matches, name)
-				break
-			}
+		if matchesTerm(name) {
+			matches = append(matches, name)
 		}
 	}
-	if len(matches) == 0 {
-		return toolResult(proto.TextResult("No matching work tool in this conversation.", false))
+	if len(matches) > 0 {
+		slices.Sort(matches)
+		return toolResult(proto.TextResult("Matches: "+strings.Join(matches, ", ")+". Use the runtime's tool search for deferred tools, then call the original tool.", false))
 	}
-	slices.Sort(matches)
-	return toolResult(proto.TextResult("Matches: "+strings.Join(matches, ", ")+". Use the runtime's tool search for deferred tools, then call the original tool.", false))
+	var loaded []string
+	for _, tool := range snapshot.Tools {
+		name := tool["name"].(string)
+		if name != workSearchName && matchesTerm(strings.ToLower(name)) {
+			loaded = append(loaded, name)
+		}
+	}
+	if len(loaded) > 0 {
+		return toolResult(proto.TextResult("Already loaded in this conversation: "+strings.Join(loaded, ", ")+". Call directly.", false))
+	}
+	return toolResult(proto.TextResult("No matching work tool in this conversation.", false))
 }

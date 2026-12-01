@@ -69,6 +69,44 @@ func TestToolVisibilityFiltersLocalWorkSearch(t *testing.T) {
 	}
 }
 
+func TestSearchWorkToolsResults(t *testing.T) {
+	t.Setenv("PERSONA_ASSISTANT", "1")
+	t.Setenv("PERSONA_GUEST", "")
+	t.Setenv("PERSONA_TOOL_SET", "")
+	t.Chdir(t.TempDir())
+	for _, dir := range []string{".claude", ".agents"} {
+		if err := assistantskills.Sync(filepath.Join(dir, "skills"), t.TempDir(), assistantskills.Selection{WorkGuide: true}, t.Logf); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fakeNode(t, func(int) ([]byte, error) {
+		return json.Marshal(assistantwire.MCPToolsReply{Tools: []proto.Tool{
+			{Name: "todo_delete", WorkGuideTool: true, DeferLoading: true},
+			{Name: "ats_api"},
+			{Name: "ATS_reports"},
+		}})
+	})
+
+	for _, tc := range []struct{ name, query, want string }{
+		{"loaded name fragment", "API", "Already loaded in this conversation: ats_api. Call directly."},
+		{"multiple loaded matches", " aTs\tapi ", "Already loaded in this conversation: ATS_reports, ats_api. Call directly."},
+		{"search tool excluded", workSearchName, "No matching work tool in this conversation."},
+		{"work guide priority", "ats todo", "Matches: todo_delete. Use the runtime's tool search for deferred tools, then call the original tool."},
+		{"no match", "unavailable", "No matching work tool in this conversation."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := searchWorkTools(t.Context(), json.RawMessage(`{"query":`+strconv.Quote(tc.query)+`}`))
+			want := map[string]any{
+				"content": []map[string]any{{"type": "text", "text": tc.want}},
+				"isError": false,
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("search %q = %v, want %v", tc.query, got, want)
+			}
+		})
+	}
+}
+
 // Exercise the same list, discovery and original call handlers that a native MCP client uses.
 func TestWorkGuideCatalogStableAcrossSearchAndReconnect(t *testing.T) {
 	t.Setenv("PERSONA_ASSISTANT", "1")
