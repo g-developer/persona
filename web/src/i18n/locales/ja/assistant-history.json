@@ -41,5 +41,19 @@
   "tags_remove": "タグ {tag} を削除",
   "tags_hint": "Enter キーでタグを追加します。1 つのチャットに付けられるタグは最大 {max} 個、各タグは最大 {length} 文字です。",
   "tag_too_long": "タグは最大 {max} 文字です。",
-  "tag_count_limit": "1 つのチャットに付けられるタグは最大 {max} 個です。"
+  "tag_count_limit": "1 つのチャットに付けられるタグは最大 {max} 個です。",
+  "derived_popover_title": "派生・関連タスク",
+  "derived_search_placeholder": "派生セッションや Todo を検索",
+  "derived_filter_all": "すべて",
+  "derived_filter_active": "実行中",
+  "derived_filter_todos": "Todo",
+  "derived_current_batch": "現在のバッチ",
+  "derived_section_workers": "派生セッション",
+  "derived_status_working": "実行中",
+  "derived_status_needs": "要確認",
+  "derived_view_todos": "関連 Todo を開く",
+  "derived_view_task": "タスク詳細を開く",
+  "derived_view_all_todos": "すべての Todo（{count}）を見る",
+  "derived_summary": "{total} 件派生",
+  "derived_summary_active": "{active}/{total} 実行中"
 }

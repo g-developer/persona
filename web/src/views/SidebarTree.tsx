@@ -31,7 +31,8 @@ import type { TermSpace } from "../lib/terminals";
 import { useFolded } from "../lib/use-folded";
 import { stateCount, type WaitReason } from "../lib/state-labels";
 import { neverConnected } from "../lib/add-computer";
-import { type GoFn, GroupCount, holdsRow, type NodeMenuFn, type RegFn, rowKey, type RowMenuFn, Section, SidebarGroup } from "./SidebarParts";
+import { type GoFn, GROUP_FILL, GroupCount, holdsRow, type NodeMenuFn, type RegFn, rowKey, type RowMenuFn, Section, SidebarGroup } from "./SidebarParts";
+export { GROUP_FILL } from "./SidebarParts";
 import { InGroupFill, SessionRow, ShellRow } from "./SidebarRows";
 import { WindowedRows } from "./WindowedRows";
 import { workspacePin, type WorkspaceTarget } from "../lib/workspace-catalog";
@@ -675,7 +676,6 @@ export function AtsSidebarSessions({ rows, machine, reg, hover, activeKey, go, o
 /** A group's Agents on one rounded fill a step off the sidebar (white in light, a shade up in dark), with no frame and no
  *  rules between the rows: the phone's grouped list, which tells the groups apart without the boxes a card draws. */
 // Its corners are concentric with the rows' highlight inside it: the rows' 7 px radius plus its 4 px padding.
-export const GROUP_FILL = "mt-1 flex flex-col gap-px rounded-[11px] bg-surface p-1";
 /** State cards are cards of their own: no fill around them, a little room between them. */
 export const groupFill = (style: AgentRowStyle) => (style === "cards" ? "mt-1 flex flex-col gap-1.5" : GROUP_FILL);
 
