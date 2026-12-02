@@ -34,6 +34,22 @@ func TestLarkGateATSReadLoops(t *testing.T) {
 			command: `timeout 20 zsh -o pipefail -c 'for id in task_97 task_99; do ats GET "/tasks/$id/evidence" | jq -c .data || exit; done'`,
 			paths:   []string{"/tasks/task_97/evidence", "/tasks/task_99/evidence"},
 		},
+		{
+			name:    "set -e with pair suffix/prefix trim and jq args",
+			command: `set -e; for pair in 130:1 131:1 132:1 133:1 134:2; do id=${pair%:*}; n=${pair#*:}; ats GET "/tasks/task_${id}/evidence?attempt=${n}" | jq -c --arg id "task_${id}" --arg attempt "$n" '{id:$id, attempt:$attempt, verified, state, verdict, report:(.report | {exit_code, acceptance_exit_code, commit, head, full_reply_chars:(.full_reply // "" | length)})}'; done`,
+			paths: []string{
+				"/tasks/task_130/evidence",
+				"/tasks/task_131/evidence",
+				"/tasks/task_132/evidence",
+				"/tasks/task_133/evidence",
+				"/tasks/task_134/evidence",
+			},
+		},
+		{
+			name:    "set -euo pipefail with greedy and shortest trims",
+			command: `set -euo pipefail; for item in a:b:1 c:d:2; do first=${item%%:*}; last=${item##*:}; ats GET "/tasks/${first}/attempts/${last}" | jq -c '.'; done`,
+			paths:   []string{"/tasks/a/attempts/1", "/tasks/c/attempts/2"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cwd := t.TempDir()
@@ -100,6 +116,13 @@ func TestLarkGateATSCompoundCommandsKeepApprovalBoundaries(t *testing.T) {
 		{"opaque pipeline stage", `set -o pipefail; for n in 94 95; do timeout 20 ats GET "/tasks/task_$n" | python3 format.py || exit $?; done`, false},
 		{"non-formatting shell test", `for n in 94 95; do [ "$n" -eq 94 ] && timeout 20 ats GET "/tasks/task_$n" | jq -ce '.data' || exit; done`, false},
 		{"unrecognized shell control", `set -- changed; for n in 94 95; do timeout 20 ats GET "/tasks/task_$n" | jq -ce '.data' || exit $?; done`, false},
+		{"unsupported set flag -x", `set -x; for n in 94 95; do ats GET "/tasks/task_$n" | jq -c '.'; done`, false},
+		{"derived variable used as method", `set -e; for pair in 130:GET 131:HEAD; do m=${pair#*:}; id=${pair%:*}; ats "$m" "/tasks/task_${id}" | jq -c '.'; done`, false},
+		{"derived variable shadowing loop var", `set -e; for pair in 130:1 131:1; do pair=${pair%:*}; ats GET "/tasks/task_${pair}" | jq -c '.'; done`, false},
+		{"derived variable mutating PATH", `set -e; for pair in 130:1 131:1; do PATH=${pair%:*}; ats GET "/tasks/task_130" | jq -c '.'; done`, false},
+		{"dynamic trim pattern", `set -e; for pair in 130:1 131:1; do id=${pair%$SEP*}; ats GET "/tasks/task_${id}" | jq -c '.'; done`, false},
+		{"derived variable leaks after loop", `set -e; for pair in 130:1; do id=${pair%:*}; ats GET "/tasks/task_${id}" | jq -c '.'; done; ats GET "/tasks/task_${id}"`, false},
+		{"set -e loop with write still prompts as write", `set -e; for pair in 130:1 131:1; do id=${pair%:*}; ats POST "/tasks/task_${id}" | jq -c '.'; done`, true},
 		{"unconfigured outbound write", `for n in 94 95; do timeout 20 ats POST /conversations/example/messages | jq -ce '.data' || exit $?; done`, true},
 		{"unconfigured delete", `for n in 94 95; do timeout 20 ats DELETE "/tasks/task_$n" | jq -ce '.data' || exit $?; done`, true},
 		{"GET deletion route", `for n in 94 95; do timeout 20 ats GET "/messages/example_$n/recall" | jq -ce '.data' || exit $?; done`, false},
