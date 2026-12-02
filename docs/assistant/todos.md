@@ -276,6 +276,7 @@ Manager to use the API. The Hub advertises `tasks_contracts_v1` for each Manager
 with the experiment enabled and the routes available. Its common feature
 requires support from every Manager participating in the merged read.
 The Manager handshake advertises route support separately from wire decoding support.
+Core reads report saved execution gates even when `todos_v2` is disabled.
 
 | Read | Response |
 | --- | --- |
@@ -301,8 +302,9 @@ The list's `ETag` identifies one page. `X-Persona-Tasks-Revision`, when present,
 identifies the full snapshot and can be reused in `If-None-Match` on the revision
 route. The Hub includes the participant identities in the merged revision. An
 extension granted `todos.read` can list and read visible tasks and timeline
-events on its own Manager. Its list uses a scoped `ETag`. The revision and image
-routes require device credentials.
+events on its own Manager. Its list uses a scoped `ETag`. If a task's visibility
+is still being resolved, the list returns `503 todo_not_told_yet` with
+`Retry-After`. The revision and image routes require device credentials.
 
 ## API overview
 
@@ -1715,6 +1717,7 @@ Routes under `/api/v1/modules/personal-todos`:
 | `PATCH /items/{id}` | Edit supported fields, including `done`. Omitted fields keep their values. To clear a due date or reminder, send null. |
 | `DELETE /items/{id}` | Delete the item. Returns 204. |
 | `PUT /items/{id}/someday`, `DELETE /items/{id}/someday`, `PUT /items/{id}/restored` | Set or clear the same owner marks the legacy API uses. |
+| `POST /items/{id}/delegate` | Hand the item off to AI. Takes the item ID from the path and returns 200 with `{"task_id": "todo_…"}` for the task on that manager. |
 | `GET /calendar?from=YYYY-MM-DD&to=YYYY-MM-DD` | Due entries on civil dates in the manager's configured time zone, from inclusive to exclusive. All-day dates keep their written date. `show_done=true` includes completed items. |
 | `POST /import/reminders` | The Apple Reminders batch and result documented above. Both routes share the same per-field fingerprints and deletion tombstones. |
 
@@ -1724,8 +1727,37 @@ completion. The manager's `pt_items` table records membership for a note capture
 transaction as its to-do. Membership preserves scheduling access if an older client later takes that note up as a task.
 The `todos` row keeps the content, completion and schedule. Deleting it removes the membership.
 
+Delegating a personal checklist item copies its title and notes into a new Core Task. Each item keeps its own
+completion and schedule. The manager commits the task and its `personal_todo` reference in one transaction. The
+reference can be looked up from either ID and a repeat request returns the same task while it exists. A historical mixed item
+uses its existing ID, including when its execution history exists only in a linked brief. The reference has no
+delivery state. The existing planning and approval flow starts execution on the returned task. New handoffs from
+the route use the manager's main conversation when configured. Handoffs from an Assistant tool use the calling
+conversation.
+
+The module exposes `personal_todo_list`, `personal_todo_create`, `personal_todo_update`, `personal_todo_complete`
+and `personal_todo_delegate` while enabled. They are deferred by default in Assistant sessions with tool discovery,
+use the same checklist operations as the routes, and share the `persona-work` guide with the legacy tools.
+
 Both APIs use one reminder loop with the existing `reminded_at` claim. When the module is off, the manager still runs
 the loop, and older clients can still view and edit their to-dos and import Reminders.
+
+## Task Workspace module
+
+Task Workspace serves people coordinating multiple Agent tasks. It starts off. During the Tasks Kernel experiment
+(#19908), a manager loads it on restart when `tasks_kernel` is on and the standard `modules.enabled` list includes
+`task-workspace`. The manager announces `module.task-workspace` while loaded.
+
+The Hub forwards these full-device routes to the selected manager, or to the default manager when none is selected.
+A connected manager with the module off returns 404 for every route under `/api/v1/modules/task-workspace`.
+
+| Request | Response |
+| --- | --- |
+| `GET /api/v1/modules/task-workspace/capabilities` | `200` with `["module.task-workspace"]` while loaded. |
+| `GET /api/v1/modules/task-workspace/health` | `204` once the shared to-do inventory and Fleet data are ready, or `503` while waiting for them. |
+
+The manager migration adds `tw_attention_prefs` for a future workspace digest window. The table starts empty.
+The existing Assistant settings continue to govern notifications, and legacy to-do clients keep using the same ledger.
 
 ## Calendar
 
