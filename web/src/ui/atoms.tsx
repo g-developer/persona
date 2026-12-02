@@ -181,7 +181,7 @@ export function Button({
 }: {
   children: React.ReactNode;
   tone?: BtnTone;
-  onClick?: () => void;
+  onClick?: (e: React.MouseEvent<HTMLElement>) => void;
   disabled?: boolean;
   type?: "button" | "submit";
   className?: string;
@@ -936,8 +936,8 @@ function MenuRow({ item: it, asking, working, refCb, onHover, onChoose }: { item
         "relative z-10 flex w-full items-center gap-2 rounded-[10px] px-2 pointer-coarse:min-h-11 text-left text-[12.5px] disabled:opacity-40",
         it.wrap || detail ? "min-h-8 py-1.5" : "h-8",
         it.danger ? "text-red" : "text-ink",
-        it.current && "bg-hover font-medium",
         asking && "bg-red-tint font-medium",
+        it.current && !asking && "bg-hover-2 font-medium",
         it.dim && "opacity-55",
       )}
     >

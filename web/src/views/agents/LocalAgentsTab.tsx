@@ -56,6 +56,7 @@ import { Icon, type IconName } from "../../ui/icons";
 import { ListError } from "../../ui/ListError";
 import { SESSION_LIST_STYLE } from "../../ui/list-metrics";
 import type { MenuAt } from "../../ui/menu-model";
+import { SegmentedTrack } from "../../ui/Segmented";
 import { StateTally, StatusMark } from "../../ui/StatusMark";
 import { AgentRowMenu, MarkSeenDialog as MarkSeenDialogContent, NodeMenu, SpaceMenu } from "../AgentMenus";
 import { DeleteSessionDialog, RenameDialog, RenameSpaceDialog } from "../chat/SessionDialogs";
@@ -63,13 +64,13 @@ import { lazyDialog } from "../LazyOverlay";
 import type { LinkTargetSpace } from "../LinkTodoDialog";
 import { reloadPage } from "../PageBoundary";
 import { HerdrNotices } from "../Sidebar";
-import { type GoFn, GroupCount, holdsRow, type NodeMenuFn, type RegFn, rowKey, type RowMenuFn, Section, SidebarGroup, GroupFoldButton, TITLE_ICON_TOUCH, TITLE_ROW_TOUCH } from "../SidebarParts";
+import { type GoFn, GroupCount, holdsRow, type NodeMenuFn, type RegFn, rowKey, type RowMenuFn, Section, SidebarGroup, TITLE_ICON_TOUCH, TITLE_ROW_TOUCH, useGroupFoldItem } from "../SidebarParts";
 import { InGroupFill, NavRow, SessionRow } from "../SidebarRows";
 import { SnapshotMenu, SnapshotNote } from "../SidebarSnapshot";
 import { AtsSidebarSessions, groupFill, LooseSection, MachineSection, RepoMachineSection, SessionTally, ShellSpaceSection, SpaceSection, type SpaceMenuFn, type WorkspaceTreeActions } from "../SidebarTree";
 import { WindowedRows } from "../WindowedRows";
 import { markHighlightsUnsupported, useAgentReposModule, useHighlightsEnabled, useHighlightsModule } from "./agent-chunk-loaders";
-import { AgentChatListRow, AgentFilterButton, AgentFilterChips } from "./AgentChatListControls";
+import { activeFilterCount, AgentChatListRow, AgentFilterChips, agentFilterItem, agentFilterLit, AgentFilterMenuHost, type AgentFilterMenuControl, useAgentFilterMenu } from "./AgentChatListControls";
 import { AgentsAdd } from "./AgentsAdd";
 import type { HeldSeenGroups } from "./GroupedSessions";
 import { PagedSessionList, type PagedQuickFilters } from "./PagedSessionList";
@@ -99,8 +100,18 @@ type InternalBlockProps = LocalAgentsTabProps & { chooseGrouping: (g: AgentGroup
 
 const LinkTodoDialog = memo(lazyDialog(() => import("../LinkTodoDialog").then((m) => m.LinkTodoDialog)));
 const BotmuxModeChip = lazy(() => import("../BotmuxModeChip"));
+const PinnedQuickChip = lazy(() => import("./PinnedQuickChip"));
 const ClearSeenButton = lazy(() => import("./ClearSeenButton"));
 const MarkSeenDialog = memo(MarkSeenDialogContent);
+
+const TITLE_COUNT = "text-[11px] tabular-nums leading-none";
+const PIN_BUTTON = cx("touch-hit relative z-10 flex shrink-0 items-center justify-center gap-0.5 rounded-[5px] hover:bg-hover hover:text-ink-2", TITLE_ICON_TOUCH);
+const TITLE_PILL = "touch-hit relative z-10 flex h-5 shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[5px] px-1.5 text-[11px] font-medium text-ink-2 hover:bg-hover hover:text-ink";
+
+function PinnedAgentsButton({ onNavigate }: { onNavigate?: () => void }) {
+  const hasPinned = useStore((s) => (s.pins?.sessions.length ?? 0) > 0);
+  return hasPinned ? <Suspense fallback={null}><PinnedQuickChip onNavigate={onNavigate} className={PIN_BUTTON} countClassName={TITLE_COUNT} /></Suspense> : null;
+}
 
 const runtimeSessionRow = (s: Session) => s;
 
@@ -205,9 +216,15 @@ function usePagedFacets(machines: readonly Machine[]): AgentFacetCounts {
   }, [summaryAgents, botmuxHidden, machines, pins, rootCounts]);
 }
 
-function PagedFilterButton({ filters, machines, chatList, onToggleChatList }: { filters: AgentDimensionFilters; machines: readonly Machine[]; chatList: boolean; onToggleChatList: () => void }) {
+type PagedFilterProps = { menu: AgentFilterMenuControl; filters: AgentDimensionFilters; machines: readonly Machine[]; chatList: boolean; onToggleChatList: () => void };
+
+function PagedFilterMenu(props: PagedFilterProps) {
+  return props.menu.anchor ? <OpenPagedFilterMenu {...props} /> : null;
+}
+
+function OpenPagedFilterMenu({ menu, filters, machines, chatList, onToggleChatList }: PagedFilterProps) {
   const facets = usePagedFacets(machines);
-  return <AgentFilterButton filters={filters} onChange={setAgentListFilters} facets={facets} chatList={chatList} onToggleChatList={onToggleChatList} />;
+  return <AgentFilterMenuHost menu={menu} filters={filters} onChange={setAgentListFilters} facets={facets} chatList={chatList} onToggleChatList={onToggleChatList} />;
 }
 
 function PagedFilterChips({ filters, machines }: { filters: AgentDimensionFilters; machines: readonly Machine[] }) {
@@ -215,14 +232,25 @@ function PagedFilterChips({ filters, machines }: { filters: AgentDimensionFilter
   return <AgentFilterChips filters={filters} onChange={setAgentListFilters} facets={facets} />;
 }
 
-function ListMenuButton({ open, onClick }: { open: boolean; onClick: React.MouseEventHandler<HTMLButtonElement> }) {
-  const label = t("sidebar.list_menu");
+function ListMenuButton({ open, onClick, buttonRef, filter }: {
+  open: boolean;
+  onClick: React.MouseEventHandler<HTMLButtonElement>;
+  buttonRef?: React.Ref<HTMLButtonElement>;
+  filter?: { filters: AgentDimensionFilters; chatList: boolean };
+}) {
+  const count = filter ? activeFilterCount(filter.filters) : 0;
+  const lit = filter ? agentFilterLit(filter.filters, filter.chatList) : false;
+  const label = count > 0 ? `${t("sidebar.list_menu")}, ${t("lib-agent-filter.filter")} (${count})` : t("sidebar.list_menu");
   return (
-    <button type="button" title={label} aria-label={label} aria-haspopup="menu" aria-expanded={open} onClick={onClick} className={cx("touch-hit relative z-10 flex shrink-0 items-center justify-center rounded-[5px] text-ink-3 hover:bg-hover hover:text-ink-2", TITLE_ICON_TOUCH, open && "bg-hover")}>
+    <button ref={buttonRef} type="button" title={label} aria-label={label} aria-haspopup="menu" aria-expanded={open} onClick={onClick} data-testid="agents-list-menu" className={cx("touch-hit relative z-10 flex shrink-0 items-center justify-center gap-0.5 rounded-[5px] hover:bg-hover hover:text-ink-2", TITLE_ICON_TOUCH, lit ? "font-semibold text-accent" : "text-ink-3", open && "bg-hover")}>
       <Icon name="more" size={12} stroke={2} />
+      {count > 0 && <span className={TITLE_COUNT}>{count}</span>}
     </button>
   );
 }
+
+const listMenuClick = (listMenu: { open: (e: React.MouseEvent<HTMLElement>) => void }, filterMenu: AgentFilterMenuControl) =>
+  (e: React.MouseEvent<HTMLButtonElement>) => (filterMenu.anchor ? filterMenu.close() : listMenu.open(e));
 
 export function LocalAgentsTab(props: LocalAgentsTabProps) {
   const bounded = useStore((s) => supportsPagedAgents(s.features));
@@ -284,7 +312,8 @@ function HighlightsAgentsBlock({
   const archives = useStore((s) => s.features.includes(AGENT_ARCHIVES_FEATURE));
   const sort = useAgentSort();
   const rowStyle = useAgentRowStyle();
-  const listItems = agentListItems({ archives, hover, onNavigate, display: { value: displayValue, sort, rowStyle } });
+  const foldItem = useGroupFoldItem({ groups: groupsRef, onAction: () => hover(null) });
+  const listItems = [...(foldItem ? [foldItem] : []), ...agentListItems({ archives, hover, onNavigate, display: { value: displayValue, sort, rowStyle } })];
   const { mod, error, retry } = useHighlightsModule(true);
   const onViewAll = useCallback(() => chooseGrouping(fallbackGrouping), [chooseGrouping, fallbackGrouping]);
   const onUnsupported = useCallback(() => {
@@ -301,7 +330,6 @@ function HighlightsAgentsBlock({
             <div className="flex min-w-0 flex-1 items-center gap-1">
               <GroupingBar groupings={groupings} selection="highlights" onChoose={chooseGrouping} />
             </div>
-            <GroupFoldButton groups={groupsRef} onAction={() => hover(null)} />
             {listItems.length > 0 && <ListMenuButton open={Boolean(listMenu.anchor)} onClick={listMenu.open} />}
             {add && <AgentsAdd onNewAgent={onNewAgent} onNavigate={onNavigate} className={TITLE_ICON_TOUCH} />}
           </div>
@@ -419,10 +447,17 @@ function BoundedAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate,
   const engaged = useSidebarEngaged(groupsRef);
   const byUpdate = sort === "updated" && grouping !== "state";
   const listMenu = useMenu();
+  const filterMenu = useAgentFilterMenu();
+  const listButton = useRef<HTMLButtonElement>(null);
+  const foldItem = useGroupFoldItem({ groups: groupsRef, onAction: () => hover(null), flat: chatList });
   const machineOrder = useMemo(() => machines.map((m) => m.id), [machines]);
   const rowOrder = useMemo(() => (sort === "priority" && grouping !== "state" ? { compare: priorityOrder() } : machineSessionPresentation(machines)), [machines, sort, grouping]);
   const rowNeedsYou = useCallback((s: Session) => s.view ? s.view.counted === true : runtimeNeedsYou(s) && !rowCards(getState().interactions, s.machine_id, s.session_id).heldOnly, []);
-  const listItems = agentListItems({ archives, hover, onNavigate, display: { value: displayValue, sort, rowStyle } });
+  const listItems = [
+    agentFilterItem(dimFilters, () => filterMenu.openAt(listButton.current)),
+    ...(foldItem ? [foldItem] : []),
+    ...agentListItems({ archives, hover, onNavigate, display: { value: displayValue, sort, rowStyle } }),
+  ];
   const pagedHeldRows = useMemo(() => {
     if (listQuery.trim()) return [];
     return Object.values(visit.snapshots).filter((s) =>
@@ -514,15 +549,15 @@ function BoundedAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate,
     <div ref={groupsRef}>
       <div className={cx("group/sec relative", SESSION_LIST_STYLE.heading, TITLE_ROW_TOUCH)}>
         <div className="flex min-w-0 flex-1 items-center gap-1">
+          <PinnedAgentsButton onNavigate={onNavigate} />
           {!folded && <GroupingBar groupings={groupings} selection={grouping} onChoose={chooseGrouping} />}
         </div>
         {folded && <StateTally counts={tallyCounts} />}
-        <GroupFoldButton groups={groupsRef} onAction={() => hover(null)} flat={chatList} />
-        <PagedFilterButton filters={dimFilters} machines={machines} chatList={chatList} onToggleChatList={() => { setChatList(!chatList); hover(null); }} />
-        {listItems.length > 0 && <ListMenuButton open={Boolean(listMenu.anchor)} onClick={listMenu.open} />}
+        <ListMenuButton buttonRef={listButton} open={Boolean(listMenu.anchor || filterMenu.anchor)} onClick={listMenuClick(listMenu, filterMenu)} filter={{ filters: dimFilters, chatList }} />
         {add && <AgentsAdd onNewAgent={onNewAgent} onNavigate={onNavigate} className={TITLE_ICON_TOUCH} />}
       </div>
       {listMenu.anchor && <Menu anchor={listMenu.anchor} onClose={listMenu.close} align="right" items={listItems} />}
+      <PagedFilterMenu menu={filterMenu} filters={dimFilters} machines={machines} chatList={chatList} onToggleChatList={() => { setChatList(!chatList); hover(null); }} />
       {!folded && (
         <>
           <HerdrNotices />
@@ -881,13 +916,20 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
     } catch { /* ignore storage errors */ }
   }, [arrangedSpaces, filtered, shownGrouping, loaded]);
   const { active, idle } = arrangedSpaces;
+  const filterMenu = useAgentFilterMenu();
+  const listButton = useRef<HTMLButtonElement>(null);
+  const foldItem = useGroupFoldItem({ groups: groupsRef, onAction: () => hover(null), flat: chatList });
   const tree = { machines, reg, hover, activeKey, go, mutes, onSpaceMenu, onRowMenu, onNodeMenu, onNavigate, held: engaged, stale: Boolean(snapshot) };
-  const listItems = agentListItems({
-    archives, hover, onNavigate,
-    display: { value: displayValue, sort, rowStyle },
-    emptyWorkspaces: shownGrouping === "repo" && !chatList ? { show: showEmptyWorkspaces, onToggle: toggleShowEmptyWorkspacesPref } : undefined,
-    includeDispatched: { show: localOnly.includeDispatched, onToggle: localOnly.onToggleIncludeDispatched },
-  });
+  const listItems = [
+    agentFilterItem(dimFilters, () => filterMenu.openAt(listButton.current)),
+    ...(foldItem ? [foldItem] : []),
+    ...agentListItems({
+      archives, hover, onNavigate,
+      display: { value: displayValue, sort, rowStyle },
+      emptyWorkspaces: shownGrouping === "repo" && !chatList ? { show: showEmptyWorkspaces, onToggle: toggleShowEmptyWorkspacesPref } : undefined,
+      includeDispatched: { show: localOnly.includeDispatched, onToggle: localOnly.onToggleIncludeDispatched },
+    }),
+  ];
 
   return (
     <div ref={groupsRef}>
@@ -895,11 +937,10 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
         <div data-sidebar-agents-controls className="pb-1">
           <div className={cx("group/sec relative flex sidebar-heading items-center gap-1 px-2", TITLE_ROW_TOUCH)}>
             <div className="flex min-w-0 flex-1 items-center gap-1">
+              <PinnedAgentsButton onNavigate={onNavigate} />
               <GroupingBar groupings={availableGroupings} selection={shownGrouping} onChoose={chooseGroupingOutOfChatList} />
             </div>
-            <GroupFoldButton groups={groupsRef} onAction={() => hover(null)} flat={chatList} />
-            <AgentFilterButton filters={dimFilters} onChange={setDimFilters} facets={facets} chatList={chatList} onToggleChatList={toggleChatList} />
-            {listItems.length > 0 && <ListMenuButton open={Boolean(listMenu.anchor)} onClick={listMenu.open} />}
+            <ListMenuButton buttonRef={listButton} open={Boolean(listMenu.anchor || filterMenu.anchor)} onClick={listMenuClick(listMenu, filterMenu)} filter={{ filters: dimFilters, chatList }} />
             {add && !snapshot && <AgentsAdd onNewAgent={onNewAgent} onNavigate={onNavigate} className={TITLE_ICON_TOUCH} />}
           </div>
           <FilterBar
@@ -914,6 +955,7 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
         </div>
       }>
         {listMenu.anchor && <Menu anchor={listMenu.anchor} onClose={listMenu.close} align="right" items={listItems} />}
+        <AgentFilterMenuHost menu={filterMenu} filters={dimFilters} onChange={setDimFilters} facets={facets} chatList={chatList} onToggleChatList={toggleChatList} />
         <FoldScope.Provider value={AGENTS_FOLD}>
           <div className={snapshot && !loadingPreview ? "opacity-80" : undefined}>
             {snapshot && !loadingPreview && <SnapshotNote at={snapshot.at} offline={hubUnreachable} />}
@@ -1088,7 +1130,7 @@ const GroupingBar = memo(function GroupingBar({ groupings, selection, onChoose }
         aria-label={`${t("sidebar.grouping_header")}: ${current.label}`}
         title={t("sidebar.grouping_header")}
         onClick={menu.open}
-        className={cx("touch-hit relative z-10 flex h-5 shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[5px] px-1.5 text-[11px] font-medium text-ink-2 hover:bg-hover hover:text-ink", menu.anchor ? "bg-hover" : "bg-field")}
+        className={cx(TITLE_PILL, menu.anchor ? "bg-hover" : "bg-field")}
       >
         {current.label}
         <Icon name="chevron" size={10} stroke={2.4} className="shrink-0" />
@@ -1112,7 +1154,7 @@ const FilterBar = memo(function FilterBar({ selection, counts, onChoose, unreadC
   return (
     <div className="mt-1.5 flex items-center gap-1 px-1">
       <div className="scrollbar-none flex min-w-0 flex-1 gap-0.5 overflow-x-auto" style={CHIPS_FADE}>
-        {keys.length > 1 && <div role="radiogroup" aria-label={t("sidebar.quick_filters")} className="contents">
+        {keys.length > 1 && <SegmentedTrack role="radiogroup" label={t("sidebar.quick_filters")} className="inline-flex shrink-0 items-center gap-0.5 rounded-full p-0.5" thumbClassName="rounded-full">
         {keys.map((k) => {
           const f = AGENT_FILTERS.find((x) => x.key === k)!;
           const on = k === selection;
@@ -1123,12 +1165,13 @@ const FilterBar = memo(function FilterBar({ selection, counts, onChoose, unreadC
               type="button"
               role="radio"
               aria-checked={on}
+              data-selected={on}
               aria-label={n === undefined ? f.label : `${f.label} ${n}`}
               title={f.label}
               onClick={() => onChoose(k)}
               className={cx(
-                "touch-hit relative z-10 flex h-6 items-center gap-1 whitespace-nowrap rounded-full px-[7px] text-[11.5px] transition-[background-color,color,box-shadow] duration-150",
-                on ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-2 hover:bg-hover hover:text-ink",
+                "touch-hit relative z-[1] flex h-6 items-center gap-1 whitespace-nowrap rounded-full px-[7px] text-[11.5px] transition-colors duration-150",
+                on ? "font-medium text-ink" : "text-ink-2 hover:text-ink",
               )}
             >
               {f.state && <StatusMark state={f.state} size="sm" waiting={k === "bg_waiting"} />}
@@ -1137,7 +1180,7 @@ const FilterBar = memo(function FilterBar({ selection, counts, onChoose, unreadC
             </button>
           );
         })}
-        </div>}
+        </SegmentedTrack>}
         {showBotmuxChip && <Suspense fallback={null}><BotmuxModeChip mode={botmuxMode} disabled={!editable} /></Suspense>}
         <span aria-hidden className="w-4 shrink-0" />
       </div>
