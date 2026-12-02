@@ -428,6 +428,10 @@ type SessionRowProps = { menuLabel?: string; /** The mark at the start of a row 
   keepTrailing?: boolean;
   /** Quiet fallback subtitle (e.g. Highlights reason label) shown only when no draft or active rowLine is present. */
   subline?: string;
+  /** Optional plain-click callback (e.g. toggling DerivedChatsPopover beside a Persona conversation row). */
+  onRowClick?: (s: Session, anchor: HTMLElement) => void;
+  hasPopover?: boolean;
+  popoverOpen?: boolean;
   /** Session-pinned indicator shown alongside row trailing metadata (used by Highlights). */
   pinned?: boolean };
 
@@ -440,7 +444,7 @@ function sameProps<P extends { to: Route | null }>(a: P, b: P): boolean {
   return keys.every((key) => (key === "to" ? (a.to && b.to ? routePath(a.to) === routePath(b.to) : a.to === b.to) : Object.is(a[key], b[key])));
 }
 
-export const SessionRow = memo(function SessionRow({ s: row, k, reg, hover, active, to, go, tab, tabFallback, label, prefix, prefixClass, hint, hintFull, host, showState = true, showTodoTag, onMenu, menuLabel = t("sidebar.agent_actions"), endRoom, icon = "chat", workingMark = false, keepTrailing = false, subline, pinned = false }: SessionRowProps) {
+export const SessionRow = memo(function SessionRow({ s: row, k, reg, hover, active, to, go, tab, tabFallback, label, prefix, prefixClass, hint, hintFull, host, showState = true, showTodoTag, onMenu, menuLabel = t("sidebar.agent_actions"), endRoom, icon = "chat", workingMark = false, keepTrailing = false, subline, onRowClick, hasPopover = false, popoverOpen = false, pinned = false }: SessionRowProps) {
   // a parent of child sessions in its folded state (#5120): one of them waiting makes it need you, one working makes it
   // work; the rows of the paged list come as the hub sends them, the other lists' folded already (lib/folded-rows.ts)
   // its side sessions' part from their rows when an open chat holds them (#7944): a side seen here shows at once
@@ -544,8 +548,8 @@ export const SessionRow = memo(function SessionRow({ s: row, k, reg, hover, acti
   const aside = active ? undefined : "group-hover/row:invisible";
   // A 常驻 row's counts stay on screen while the ⋯ fades in beside them (#6214).
   const hintAside = keepTrailing ? undefined : aside;
-  // Behind a prefix or beside a lead's full hint, the title keeps room for a few characters: secondary text gives way first.
-  const titleMin = prefix || (hintFull && tail) ? ROW_TITLE_MIN : "min-w-0";
+  // Behind a prefix, the title keeps room for a few characters; with `hintFull`, let the short status hint stay whole.
+  const titleMin = prefix ? ROW_TITLE_MIN : "min-w-0";
   // The tab's name gives way before the session title does.
   const titleFirst = tail ? "basis-auto" : undefined;
   const stateMark = <StatusMark state={leadActive ? "working" : phase === "error" ? "error" : usageLimitLabel(s) && st === "unread" ? "idle" : st} awaiting={awaiting} finished={finished} waiting={backgroundWaiting(s)} />;
@@ -593,7 +597,13 @@ export const SessionRow = memo(function SessionRow({ s: row, k, reg, hover, acti
   const inFill = useContext(InGroupFill);
   const destination = to ? {
     href: href(to),
-    onClick: (event: React.MouseEvent) => { rememberSessionRow(row); go(to)(event); },
+    onClick: (event: React.MouseEvent) => {
+      const plainClick = onRowClick && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
+      const anchor = event.currentTarget as HTMLElement;
+      rememberSessionRow(row);
+      go(to)(event);
+      if (plainClick) onRowClick(row, anchor);
+    },
   } : {};
   const link = (
     <RowTag
@@ -609,6 +619,8 @@ export const SessionRow = memo(function SessionRow({ s: row, k, reg, hover, acti
       onFocus={() => hover(k)}
       onBlur={() => hover(null)}
       aria-current={active ? "page" : undefined}
+      aria-haspopup={hasPopover ? "dialog" : undefined}
+      aria-expanded={hasPopover ? popoverOpen : undefined}
       // a touch screen: rows a finger can hit (44), and room at the end for the ⋯ that is always there; the open row
       // keeps its ⋯ too, so it has room for it
       className={cx("relative z-10 flex w-full gap-2 rounded-[7px] px-2 sidebar-row transition-transform duration-150 active:scale-[0.98] [@media(pointer:coarse)]:min-h-11", style === "list" ? "items-center" : "items-start py-1.5", style === "cards" && "rounded-[9px] pl-3.5 shadow-hairline", style === "cards" && !active && "bg-surface", active && CURRENT_ROW, inFill && !active && !onMenu && "hover:bg-hover", // room for "N agents" and the ⋯ beside it (instead of the ⋯'s own)
@@ -767,7 +779,7 @@ export const SessionRow = memo(function SessionRow({ s: row, k, reg, hover, acti
       {pinned && <Icon name="pin" size={10} stroke={2} className={cx("shrink-0 text-ink-3", aside)} />}
       {origin && <OriginMark origin={origin} size={16} className={aside} session={s} />}
       {/* the row's ⋯ takes the end on hover: what is there steps aside instead of showing half under it */}
-      {tail && <span className={cx(hintFull ? "min-w-0 shrink-[20] truncate tabular-nums" : "max-w-[72px] min-w-6 shrink-[20] truncate", "text-[11px] text-ink-3", hintAside)}>{tail}</span>}
+      {tail && <span className={cx(hintFull ? "shrink-0 whitespace-nowrap tabular-nums" : "max-w-[72px] min-w-6 shrink-[20] truncate", "text-[11px] text-ink-3", hintAside)}>{tail}</span>}
       {/* the row's end says one thing (S-D4): what waits on you when something does (a count, or Awaiting reply, its mark the
           same green), else when it last moved (as the phone's list does);
           a Lark group or desktop app keeps its mark, which opens where it came from, while a terminal (most rows) needs none */}

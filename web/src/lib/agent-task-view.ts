@@ -4,13 +4,33 @@ import { timeMs } from "./times";
 import type { Todo } from "./todos";
 import type { Session } from "./types";
 
-const BATCH_WINDOW_MS = 90 * 60 * 1000;
-const LOCAL_RECENT_WINDOW_MS = 24 * 60 * 60 * 1000;
-const LOCAL_RECENT_CAP = 5;
+export type DispatchedTaskBucket = "active" | "queued" | "done";
 
-const roundTag = (s: Session) => /(?:^|[^A-Za-z0-9])(R\d{1,2})(?=[^0-9A-Za-z]|$)/i.exec(s.title)?.[1].toUpperCase();
+export interface DispatchedTaskItem {
+  key: string;
+  title: string;
+  todo?: Todo;
+  isFallback?: boolean;
+  bucket: DispatchedTaskBucket;
+  sessions: Session[];
+  working: number;
+  needs: number;
+  total: number;
+  latestMs: number;
+}
+
+export interface DispatchedTasksModel {
+  active: DispatchedTaskItem[];
+  queued: DispatchedTaskItem[];
+  done: DispatchedTaskItem[];
+  activeBadgeCount: number;
+  localSessions: Session[];
+  localActiveCount: number;
+  dispatchedKeys: ReadonlySet<string>;
+}
+
 const latestTime = (s: Session) => timeMs(s.updated_at) || timeMs(s.started_at);
-const sessionKey = (s: Session) => `${s.machine_id}/${s.session_id}`;
+const sessionKey = (s: Pick<Session, "machine_id" | "session_id">) => `${s.machine_id}/${s.session_id}`;
 
 export function isAttentionSession(s: Session): "needs_you" | "working" | "done" {
   const act = activityOf(s);
@@ -37,61 +57,35 @@ function titleTokens(text: string): Set<string> {
   return out;
 }
 
-export interface TaskDispatchedGroup {
-  key: string;
-  title: string;
-  todo?: Todo;
-  isFallback?: boolean;
-  recentAndActive: Session[];
-  older: Session[];
-  working: number;
-  needs: number;
-  total: number;
-  latestMs: number;
-}
-
-export interface TaskAgentsModel {
-  dispatched: TaskDispatchedGroup[];
-  dispatchedTotal: number;
-  dispatchedWorking: number;
-  dispatchedNeeds: number;
-  localRecent: Session[];
-  localEarlier: Session[];
-  localTotal: number;
-  localWorking: number;
-  localNeeds: number;
-}
-
-export function buildTaskAgentsModel({
+export function buildDispatchedTasksModel({
   sessions,
   todos,
-  now,
-  activeKey,
 }: {
   sessions: readonly Session[];
   todos: readonly Todo[];
-  now: number;
-  activeKey: string;
-}): TaskAgentsModel {
+}): DispatchedTasksModel {
   const todoById = new Map<string, Todo>();
   const todoByAgentKey = new Map<string, Todo>();
   const todoTokenCache = new Map<string, Set<string>>();
   const atsTodos: Todo[] = [];
+  const buckets = new Map<string, { todo?: Todo; title: string; sessions: Session[]; isFallback?: boolean }>();
 
   for (const td of todos) {
     todoById.set(td.id, td);
+    buckets.set(td.id, { todo: td, title: td.title, sessions: [] });
     const hasAts = Boolean(td.origin) || (td.agents ?? []).some((a) => (a.cwd ?? "").includes("/worktrees/task_"));
     if (hasAts) {
       atsTodos.push(td);
       todoTokenCache.set(td.id, titleTokens(td.title));
     }
     for (const ag of td.agents ?? []) {
-      const k = `${ag.machine_id}/${ag.session_id}`;
+      const k = sessionKey(ag);
       const existing = todoByAgentKey.get(k);
       if (!existing || (!td.done_at && existing.done_at)) todoByAgentKey.set(k, td);
     }
   }
 
+  const deletedKeys = new Set<string>();
   const resolveTodoForSession = (s: Session): Todo | undefined => {
     if (s.todo?.id) return todoById.get(s.todo.id);
     const rev = todoByAgentKey.get(sessionKey(s));
@@ -119,22 +113,25 @@ export function buildTaskAgentsModel({
     return best;
   };
 
-  const buckets = new Map<string, { todo?: Todo; title: string; sessions: Session[]; isFallback?: boolean }>();
-  const localAll: Session[] = [];
+  const dispatchedKeys = new Set<string>();
+  const localSessions: Session[] = [];
+  let localActiveCount = 0;
 
   for (const s of sessions) {
-    if (s.assistant || s.deleted) continue;
+    if (s.deleted) {
+      deletedKeys.add(sessionKey(s));
+      continue;
+    }
+    if (s.assistant) continue;
+    const key = sessionKey(s);
     const matched = resolveTodoForSession(s);
     if (matched) {
-      let b = buckets.get(matched.id);
-      if (!b) {
-        b = { todo: matched, title: matched.title, sessions: [] };
-        buckets.set(matched.id, b);
-      }
-      b.sessions.push(s);
+      dispatchedKeys.add(key);
+      buckets.get(matched.id)!.sessions.push(s);
       continue;
     }
     if (s.todo?.id) {
+      dispatchedKeys.add(key);
       const id = s.todo.id;
       let b = buckets.get(id);
       if (!b) {
@@ -145,6 +142,7 @@ export function buildTaskAgentsModel({
       continue;
     }
     if (isAtsTaskSession(s) || s.started_by_persona === true) {
+      dispatchedKeys.add(key);
       const fallbackKey = "__other_dispatched__";
       let b = buckets.get(fallbackKey);
       if (!b) {
@@ -154,108 +152,81 @@ export function buildTaskAgentsModel({
       b.sessions.push(s);
       continue;
     }
-    localAll.push(s);
+    localSessions.push(s);
+    if (isAttentionSession(s) !== "done") localActiveCount++;
   }
 
-  let dispatchedTotal = 0;
-  let dispatchedWorking = 0;
-  let dispatchedNeeds = 0;
+  const active: DispatchedTaskItem[] = [];
+  const queued: DispatchedTaskItem[] = [];
+  const done: DispatchedTaskItem[] = [];
 
-  const dispatched: TaskDispatchedGroup[] = [...buckets.entries()].map(([key, bucket]) => {
+  for (const [key, bucket] of buckets) {
+    if (bucket.isFallback && bucket.sessions.length === 0) continue;
     const newestFirst = [...bucket.sessions].sort((a, b) => latestTime(b) - latestTime(a) || sessionKey(a).localeCompare(sessionKey(b)));
-    const newest = newestFirst[0]!;
-    const newestMs = latestTime(newest);
-    const latestRound = roundTag(newest);
-    const active: Session[] = [];
-    const recent: Session[] = [];
-    const older: Session[] = [];
     let working = 0;
     let needs = 0;
-
+    const memberKeys = new Set<string>();
     for (const s of newestFirst) {
+      memberKeys.add(sessionKey(s));
       const att = isAttentionSession(s);
-      const isOpen = `s:${sessionKey(s)}` === activeKey;
-      const at = latestTime(s);
       if (att === "needs_you") needs++;
       else if (att === "working") working++;
-
-      if (att !== "done") {
-        active.push(s);
-      } else if (
-        isOpen
-        || s === newest
-        || (!bucket.isFallback && latestRound && roundTag(s) === latestRound)
-        || (at > 0 && newestMs - at <= BATCH_WINDOW_MS)
-      ) {
-        recent.push(s);
-      } else {
-        older.push(s);
-      }
+    }
+    for (const ag of bucket.todo?.agents ?? []) {
+      const k = sessionKey(ag);
+      if (!deletedKeys.has(k)) memberKeys.add(k);
     }
 
-    dispatchedTotal += newestFirst.length;
-    dispatchedWorking += working;
-    dispatchedNeeds += needs;
+    const total = memberKeys.size;
+    const latestMs = (newestFirst[0] ? latestTime(newestFirst[0]) : 0)
+      || (bucket.todo ? timeMs(bucket.todo.updated_at) || timeMs(bucket.todo.created_at) : 0);
 
-    return {
+    const td = bucket.todo;
+    const phase = td?.view?.phase;
+    const isDone = Boolean(td?.done_at) || (Boolean(bucket.isFallback) && working === 0 && needs === 0);
+    const isActive = !isDone && (
+      needs > 0
+      || working > 0
+      || phase === "needs_you"
+      || phase === "working"
+      || (total > 0 && !td?.wait && !(td?.prerequisite_blockers?.length))
+    );
+    const taskBucket: DispatchedTaskBucket = isDone ? "done" : isActive ? "active" : "queued";
+
+    const item: DispatchedTaskItem = {
       key,
       title: bucket.title,
-      todo: bucket.todo,
+      todo: td,
       isFallback: bucket.isFallback,
-      recentAndActive: [...active, ...recent],
-      older,
+      bucket: taskBucket,
+      sessions: newestFirst,
       working,
       needs,
-      total: newestFirst.length,
-      latestMs: newestMs,
+      total,
+      latestMs,
     };
-  });
+    if (taskBucket === "done") done.push(item);
+    else if (taskBucket === "active") active.push(item);
+    else queued.push(item);
+  }
 
-  dispatched.sort((a, b) =>
-    Number(Boolean(a.isFallback)) - Number(Boolean(b.isFallback))
-    || Number(b.needs > 0) - Number(a.needs > 0)
+  active.sort((a, b) =>
+    Number(b.needs > 0) - Number(a.needs > 0)
     || Number(b.working > 0) - Number(a.working > 0)
-    || Number(Boolean(a.todo?.done_at)) - Number(Boolean(b.todo?.done_at))
     || b.latestMs - a.latestMs
     || a.key.localeCompare(b.key),
   );
-
-  localAll.sort((a, b) => {
-    const rank = (s: Session) => {
-      const att = isAttentionSession(s);
-      return att === "needs_you" ? 0 : att === "working" ? 1 : 2;
-    };
-    return rank(a) - rank(b) || latestTime(b) - latestTime(a) || sessionKey(a).localeCompare(sessionKey(b));
-  });
-
-  const localRecent: Session[] = [];
-  const localEarlier: Session[] = [];
-  let localWorking = 0;
-  let localNeeds = 0;
-
-  for (const s of localAll) {
-    const att = isAttentionSession(s);
-    if (att === "needs_you") localNeeds++;
-    else if (att === "working") localWorking++;
-    const isOpen = `s:${sessionKey(s)}` === activeKey;
-    const at = latestTime(s);
-    const isWithinDay = at > 0 && now - at <= LOCAL_RECENT_WINDOW_MS;
-    if (att !== "done" || isOpen || (isWithinDay && localRecent.length < LOCAL_RECENT_CAP)) {
-      localRecent.push(s);
-    } else {
-      localEarlier.push(s);
-    }
-  }
+  const byLatest = (a: DispatchedTaskItem, b: DispatchedTaskItem) => b.latestMs - a.latestMs || a.key.localeCompare(b.key);
+  queued.sort(byLatest);
+  done.sort(byLatest);
 
   return {
-    dispatched,
-    dispatchedTotal,
-    dispatchedWorking,
-    dispatchedNeeds,
-    localRecent,
-    localEarlier,
-    localTotal: localAll.length,
-    localWorking,
-    localNeeds,
+    active,
+    queued,
+    done,
+    activeBadgeCount: active.filter((item) => item.needs > 0 || item.working > 0).length,
+    localSessions,
+    localActiveCount,
+    dispatchedKeys,
   };
 }

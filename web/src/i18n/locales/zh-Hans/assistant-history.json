@@ -41,5 +41,19 @@
   "tags_remove": "移除标签 {tag}",
   "tags_hint": "按 Enter 键添加标签。每个对话最多可添加 {max} 个标签，每个标签不超过 {length} 个字符。",
   "tag_too_long": "单个标签不能超过 {max} 个字符。",
-  "tag_count_limit": "每个对话最多可添加 {max} 个标签。"
+  "tag_count_limit": "每个对话最多可添加 {max} 个标签。",
+  "derived_popover_title": "派生与关联任务",
+  "derived_search_placeholder": "搜索派生会话或待办",
+  "derived_filter_all": "全部",
+  "derived_filter_active": "活跃",
+  "derived_filter_todos": "待办",
+  "derived_current_batch": "当前批次",
+  "derived_section_workers": "派生会话",
+  "derived_status_working": "工作中",
+  "derived_status_needs": "待处理",
+  "derived_view_todos": "查看关联待办",
+  "derived_view_task": "查看任务详情",
+  "derived_view_all_todos": "查看全部 {count} 个待办",
+  "derived_summary": "{total} 项派生",
+  "derived_summary_active": "{active}/{total} 活跃"
 }

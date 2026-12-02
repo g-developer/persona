@@ -4,7 +4,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { t } from "../../i18n";
-import { useCloseOnBack } from "../../lib/back-close";
 import { matchesOrigin, PRIMARY_ORIGIN_FILTERS, primaryOriginLabel } from "../../lib/conversation-origins";
 import { conversationTitle, groupByDay } from "../../lib/conversations";
 import { shortTime } from "../../lib/format";
@@ -34,7 +33,6 @@ export function AllChatsPopover({ open, onClose, anchor, chats, background, acti
   const [filter, setFilter] = useState<(typeof PRIMARY_ORIGIN_FILTERS)[number]>("mine");
   const [at, setAt] = useState(0);
   const [place, setPlace] = useState<{ left: number; top: number; maxHeight: number } | null>(null);
-  useCloseOnBack(open, onClose);
 
   // what the words match (the title or the latest message), newest first, by day as All chats lists them
   const groups = useMemo(() => {

@@ -23,6 +23,15 @@ export interface RelatedSession extends SessionRelationLink {
   key: string;
   machineName?: string;
   state: "working" | "needs_you" | "done";
+  updatedAt?: string;
+}
+
+export interface ConversationDerivedSummary {
+  derivedTodos: DerivedTodoSummary[];
+  derivedTotal: number;
+  derivedActiveCount: number;
+  derivedRecentAndActive: RelatedSession[];
+  derivedOlder: RelatedSession[];
 }
 
 export interface DerivedTodoSummary {
@@ -108,7 +117,13 @@ function partitionBatches(
   for (const row of newestFirst) {
     const key = sessionKey(row);
     const state = relationState(row);
-    const item: RelatedSession = { ...linkOf(row, fallbackTitle), key, state, machineName: machineNames.get(row.machine_id) };
+    const item: RelatedSession = {
+      ...linkOf(row, fallbackTitle),
+      key,
+      state,
+      machineName: machineNames.get(row.machine_id),
+      updatedAt: row.updated_at || row.started_at || undefined,
+    };
     const at = latestTime(row);
     if (state !== "done") active.push(item);
     else if (key === currentKey || row === newest || (round && roundTag(row) === round) || (at && newestMs - at <= BATCH_WINDOW_MS)) recent.push(item);
@@ -117,13 +132,168 @@ function partitionBatches(
   return { recentAndActive: [...active, ...recent], older, activeCount: active.length };
 }
 
-export function resolveSessionRelations({ session, sessions, conversations, todos, main, background, machineNames }: SessionRelationsInput) {
+function buildRelationSessionMap(
+  sessions: readonly Session[],
+  conversations: readonly Session[],
+  current?: Session,
+): Map<string, Session> {
   const byKey = new Map<string, Session>();
   for (const row of conversations) byKey.set(sessionKey(row), { ...row, assistant: true });
-  for (const row of [...sessions, session]) {
+  for (const row of current ? [...sessions, current] : sessions) {
     const key = sessionKey(row);
     byKey.set(key, { ...byKey.get(key), ...row });
   }
+  return byKey;
+}
+
+function resolveDownwardDerived(
+  current: Session,
+  currentKey: string,
+  byKey: ReadonlyMap<string, Session>,
+  todos: readonly Todo[],
+  machineNames: ReadonlyMap<string, string>,
+): ConversationDerivedSummary {
+  if (!current.assistant) {
+    return { derivedTodos: [], derivedTotal: 0, derivedActiveCount: 0, derivedRecentAndActive: [], derivedOlder: [] };
+  }
+  const directOwned = todos.filter((td) => td.origin === current.session_id || td.supervision?.supervisor === current.session_id);
+  const directOwnedIds = new Set(directOwned.map((td) => td.id));
+  const ownedTodos = todos.filter((td) => directOwnedIds.has(td.id) || (td.part_of && directOwnedIds.has(td.part_of)));
+  const ownedTodoIds = new Set(ownedTodos.map((td) => td.id));
+  const ownedTodoTitleById = new Map(ownedTodos.map((td) => [td.id, td.title]));
+  const derivedMap = new Map<string, Session>();
+  for (const td of ownedTodos) {
+    for (const agent of td.agents ?? []) {
+      const key = keyOf({ mid: agent.machine_id, sid: agent.session_id });
+      if (key === currentKey) continue;
+      const row = byKey.get(key);
+      if (row?.deleted) continue;
+      derivedMap.set(key, row ?? {
+        machine_id: agent.machine_id, session_id: agent.session_id,
+        title: cleanWorkerTitle(agent.title, td.title), cwd: agent.cwd ?? "",
+        status: "done", started_at: agent.linked_at, todo: { id: td.id, title: td.title },
+      });
+    }
+  }
+  for (const [key, row] of byKey) {
+    if (key === currentKey || row.deleted) continue;
+    const childOfCurrent = parentAddresses(row).some((ref) => ref.sid === current.session_id);
+    if (childOfCurrent || (row.todo?.id && ownedTodoIds.has(row.todo.id))) {
+      derivedMap.set(key, row);
+    }
+  }
+  const derivedBatches = partitionBatches(derivedMap.values(), currentKey, current, machineNames);
+  // Annotate derived labels with clean worker title + fallback to owned todo title when helpful.
+  const annotateDerived = (item: RelatedSession): RelatedSession => {
+    const raw = derivedMap.get(item.key);
+    const fb = raw?.todo?.id ? ownedTodoTitleById.get(raw.todo.id) ?? raw.todo.title : undefined;
+    return { ...item, label: cleanWorkerTitle(item.label, fb) };
+  };
+  const derivedRecentAndActive = derivedBatches.recentAndActive.map(annotateDerived);
+  const derivedOlder = derivedBatches.older.map(annotateDerived);
+  const derivedTodos: DerivedTodoSummary[] = [...ownedTodos]
+    .sort((a, b) => Number(Boolean(a.done_at)) - Number(Boolean(b.done_at)) || timeMs(b.updated_at) - timeMs(a.updated_at))
+    .map((td) => ({ id: td.id, title: td.title, manager: td.manager, state: todoRelationState(td) }));
+
+  return {
+    derivedTodos,
+    derivedTotal: derivedMap.size,
+    derivedActiveCount: derivedBatches.activeCount,
+    derivedRecentAndActive,
+    derivedOlder,
+  };
+}
+
+export function resolveConversationDerived({
+  conversation,
+  sessions,
+  conversations,
+  todos,
+  machineNames,
+}: {
+  conversation: Session;
+  sessions: readonly Session[];
+  conversations: readonly Session[];
+  todos: readonly Todo[];
+  machineNames: ReadonlyMap<string, string>;
+}): ConversationDerivedSummary {
+  const normalized = { ...conversation, assistant: true };
+  const byKey = buildRelationSessionMap(sessions, conversations, normalized);
+  const currentKey = sessionKey(normalized);
+  const current = { ...(byKey.get(currentKey) ?? normalized), assistant: true };
+  return resolveDownwardDerived(current, currentKey, byKey, todos, machineNames);
+}
+
+/** Resolve derived worker batches and linked todo summary for a sidebar dispatched task row. */
+export function resolveTaskDerived({
+  title,
+  todo,
+  taskSessions,
+  sessions,
+  conversations,
+  machineNames,
+}: {
+  title: string;
+  todo?: Todo;
+  taskSessions: readonly Session[];
+  sessions: readonly Session[];
+  conversations: readonly Session[];
+  machineNames: ReadonlyMap<string, string>;
+}): ConversationDerivedSummary {
+  const byKey = buildRelationSessionMap(sessions, conversations);
+  const derivedMap = new Map<string, Session>();
+  const fallbackTitle = todo?.title || title;
+
+  for (const s of taskSessions) {
+    const key = sessionKey(s);
+    const row = byKey.get(key);
+    if (row?.deleted || s.deleted) continue;
+    derivedMap.set(key, row ?? s);
+  }
+  for (const agent of todo?.agents ?? []) {
+    const key = keyOf({ mid: agent.machine_id, sid: agent.session_id });
+    const row = byKey.get(key);
+    if (row?.deleted) continue;
+    derivedMap.set(key, row ?? {
+      machine_id: agent.machine_id,
+      session_id: agent.session_id,
+      title: cleanWorkerTitle(agent.title, fallbackTitle),
+      cwd: agent.cwd ?? "",
+      status: "done",
+      started_at: agent.linked_at,
+      ...(todo ? { todo: { id: todo.id, title: todo.title } } : {}),
+    });
+  }
+  if (todo?.id) {
+    for (const [key, row] of byKey) {
+      if (row.deleted) continue;
+      if (row.todo?.id === todo.id) derivedMap.set(key, row);
+    }
+  }
+
+  const syntheticCurrent: Session = {
+    machine_id: "",
+    session_id: todo?.id ?? "__task__",
+    title: fallbackTitle,
+    cwd: "",
+    status: "done",
+  };
+  const batches = partitionBatches(derivedMap.values(), "", syntheticCurrent, machineNames, fallbackTitle);
+  const annotate = (item: RelatedSession): RelatedSession => ({
+    ...item,
+    label: cleanWorkerTitle(item.label, fallbackTitle),
+  });
+  return {
+    derivedTodos: todo ? [{ id: todo.id, title: todo.title, manager: todo.manager, state: todoRelationState(todo) }] : [],
+    derivedTotal: derivedMap.size,
+    derivedActiveCount: batches.activeCount,
+    derivedRecentAndActive: batches.recentAndActive.map(annotate),
+    derivedOlder: batches.older.map(annotate),
+  };
+}
+
+export function resolveSessionRelations({ session, sessions, conversations, todos, main, background, machineNames }: SessionRelationsInput) {
+  const byKey = buildRelationSessionMap(sessions, conversations, session);
   const currentKey = sessionKey(session);
   const current = byKey.get(currentKey) ?? session;
   const root = main && main.sid !== current.session_id ? { ...main, assistant: true, label: t("sidebar.main_chat") } : undefined;
@@ -174,50 +344,7 @@ export function resolveSessionRelations({ session, sessions, conversations, todo
   const siblings = partitionBatches(candidates.values(), currentKey, current, machineNames, todo ? todo.title : undefined);
   const at = siblings.recentAndActive.findIndex((item) => item.key === currentKey);
 
-  // Downward resolution: for a conversation, surface its dispatched todos & worker sessions.
-  const directOwned = current.assistant
-    ? todos.filter((td) => td.origin === current.session_id || td.supervision?.supervisor === current.session_id)
-    : [];
-  const directOwnedIds = new Set(directOwned.map((td) => td.id));
-  const ownedTodos = current.assistant
-    ? todos.filter((td) => directOwnedIds.has(td.id) || (td.part_of && directOwnedIds.has(td.part_of)))
-    : [];
-  const ownedTodoIds = new Set(ownedTodos.map((td) => td.id));
-  const ownedTodoTitleById = new Map(ownedTodos.map((td) => [td.id, td.title]));
-  const derivedMap = new Map<string, Session>();
-  for (const td of ownedTodos) {
-    for (const agent of td.agents ?? []) {
-      const key = keyOf({ mid: agent.machine_id, sid: agent.session_id });
-      if (key === currentKey) continue;
-      const row = byKey.get(key);
-      if (row?.deleted) continue;
-      derivedMap.set(key, row ?? {
-        machine_id: agent.machine_id, session_id: agent.session_id,
-        title: cleanWorkerTitle(agent.title, td.title), cwd: agent.cwd ?? "",
-        status: "done", started_at: agent.linked_at, todo: { id: td.id, title: td.title },
-      });
-    }
-  }
-  for (const [key, row] of byKey) {
-    if (key === currentKey || row.deleted) continue;
-    const childOfCurrent = parentAddresses(row).some((ref) => ref.sid === current.session_id);
-    if (childOfCurrent || (row.todo?.id && ownedTodoIds.has(row.todo.id))) {
-      derivedMap.set(key, row);
-    }
-  }
-  const derivedBatches = partitionBatches(derivedMap.values(), currentKey, current, machineNames);
-  // Annotate derived labels with clean worker title + fallback to owned todo title when helpful.
-  const annotateDerived = (item: RelatedSession): RelatedSession => {
-    const raw = derivedMap.get(item.key);
-    const fb = raw?.todo?.id ? ownedTodoTitleById.get(raw.todo.id) ?? raw.todo.title : undefined;
-    return { ...item, label: cleanWorkerTitle(item.label, fb) };
-  };
-  const derivedRecentAndActive = derivedBatches.recentAndActive.map(annotateDerived);
-  const derivedOlder = derivedBatches.older.map(annotateDerived);
-  const derivedTodos: DerivedTodoSummary[] = [...ownedTodos]
-    .sort((a, b) => Number(Boolean(a.done_at)) - Number(Boolean(b.done_at)) || timeMs(b.updated_at) - timeMs(a.updated_at))
-    .slice(0, 6)
-    .map((td) => ({ id: td.id, title: td.title, manager: td.manager, state: todoRelationState(td) }));
+  const derived = resolveDownwardDerived(current, currentKey, byKey, todos, machineNames);
 
   return {
     root,
@@ -229,10 +356,7 @@ export function resolveSessionRelations({ session, sessions, conversations, todo
     older: siblings.older,
     prevSibling: siblings.recentAndActive[at - 1],
     nextSibling: siblings.recentAndActive[at + 1],
-    derivedTodos,
-    derivedTotal: derivedMap.size,
-    derivedActiveCount: derivedBatches.activeCount,
-    derivedRecentAndActive,
-    derivedOlder,
+    ...derived,
+    derivedTodos: derived.derivedTodos.slice(0, 6),
   };
 }
