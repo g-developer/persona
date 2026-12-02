@@ -84,9 +84,11 @@ export function filterCounts(sessions: readonly Session[], mutes: AgentMutes, hi
 
 export const agentIntroducedUnreadCount = (sessions: readonly Session[], mutes: AgentMutes): number => filterCounts(sessions, mutes).agent_introduced_unread ?? 0;
 
-/** "All", and the states that have agents right now; the chosen one stays while it empties, so it can be left. */
+/** "All", and the essential active states right now; "terminal" is omitted from the default chip row to keep it uncluttered. */
 export function shownFilters(selection: AgentFilter, counts: FilterCounts): AgentFilter[] {
-  return AGENT_FILTERS.map((f) => f.key).filter((k) => k === "all" || (k === selection && k !== "feishu") || counts[k] > 0);
+  return AGENT_FILTERS.map((f) => f.key).filter((k) =>
+    k === "all" || (k === selection && k !== "feishu") || (k !== "terminal" && counts[k] > 0),
+  );
 }
 
 /** The tab filter tracks current membership. Other filters can also retain rows shown earlier in the visit. */

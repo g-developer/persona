@@ -58,6 +58,7 @@ export interface RepoMachine {
   machine: Machine;
   foldKey: string;
   repos: RepoTree[];
+  ats?: Session[];
   sessions: Session[];
   needs: number;
 }

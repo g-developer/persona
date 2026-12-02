@@ -281,7 +281,10 @@ export function buildMachineTree(machines: Machine[], sessions: Session[], opts:
     const ats: Session[] = [];
     const regular: Session[] = [];
     for (const s of mine) (isAtsTaskSession(s) ? ats : regular).push(s);
-    const spaces = groupBy(regular.filter((s) => s.space_id), (s) => `${m.id}/${s.space_kind ?? ""}:${s.space_id}`);
+    const spaces = groupBy(regular.filter((s) => s.space_id), (s) => {
+      const path = (s.workspace_cwd || s.cwd || "").trim().replace(/[\\/]+$/, "").toLowerCase();
+      return path ? `${m.id}/path:${path}` : `${m.id}/${s.space_kind ?? ""}:${s.space_id}`;
+    });
     const built = [...spaces].map(([key, list]) => buildSpace(key, m.id, list, opts.pins));
     const index = (sp: HerdrSpace) => sp.sessions[0]!.space_index ?? Number.MAX_SAFE_INTEGER;
     built.sort((a, b) => Number(b.pinned) - Number(a.pinned) || index(a) - index(b) || a.name.localeCompare(b.name) || a.key.localeCompare(b.key));
@@ -306,7 +309,13 @@ const spaceKey = (machineId: string, kind: string | undefined, id: string) => `$
 /** `spaces` (sorted) with each child moved under its parent; a child whose parent is not there, or whose parents
  *  loop back to it, stays where it is. Fills every space's `tree`, `state` and `childStates` from its descendants. */
 function nestChildren(machineId: string, spaces: HerdrSpace[]): HerdrSpace[] {
-  const byKey = new Map(spaces.map((sp) => [sp.key, sp]));
+  const byKey = new Map<string, HerdrSpace>();
+  for (const sp of spaces) {
+    byKey.set(sp.key, sp);
+    for (const s of sp.sessions) {
+      if (s.space_id) byKey.set(spaceKey(machineId, s.space_kind, s.space_id), sp);
+    }
+  }
   const parentOf = (sp: HerdrSpace): HerdrSpace | undefined => {
     const first = sp.sessions[0]!;
     const pid = first.parent_space_id;
@@ -370,7 +379,7 @@ function buildSpace(key: string, machineId: string, list: Session[], pins?: Agen
     // numbers, by the tab's id
     const place = panes[0]!.slot_index ?? slotId;
     const foldKey = `tree:${machineId}/${name}/${place}`;
-    return { key: `${key}/${slotId}`, spaceId: first.space_id!, slotId, label, foldKey, sessions: panes, launcher: launcherOf(panes), lead, state: activityOf(lead) };
+    return { key: `${key}/${panes[0]!.space_id}/${slotId}`, spaceId: first.space_id!, slotId, label, foldKey, sessions: panes, launcher: launcherOf(panes), lead, state: activityOf(lead) };
   });
   const slotIndex = (t: HerdrTab) => t.sessions[0]!.slot_index ?? Number.MAX_SAFE_INTEGER;
   tabs.sort((a, b) => slotIndex(a) - slotIndex(b) || a.slotId.localeCompare(b.slotId));
