@@ -1,0 +1,9 @@
+{
+  "navigation": "セッションの移動",
+  "previous": "同じバッチの前のセッション",
+  "next": "同じバッチの次のセッション",
+  "batch": "同じバッチ · {count}",
+  "older": "過去のバッチ ({count})",
+  "todo": "やること",
+  "unknown_machine": "不明なコンピュータ"
+}

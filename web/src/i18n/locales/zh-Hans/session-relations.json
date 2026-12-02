@@ -1,0 +1,9 @@
+{
+  "navigation": "会话导航",
+  "previous": "上一条同批会话",
+  "next": "下一条同批会话",
+  "batch": "同批 · {count}",
+  "older": "历史批次 ({count})",
+  "todo": "待办",
+  "unknown_machine": "未知电脑"
+}

@@ -49,6 +49,10 @@ export interface MenuItem {
    *  menuitemradio with aria-checked, so screen readers say which is selected. A row that sets only `checked` (an
    *  on/off toggle, a filter) stays a plain menuitem. */
   radio?: boolean;
+  /** This row represents the page already open. */
+  current?: boolean;
+  /** Whether a row expands more items within the same menu. */
+  expanded?: boolean;
   danger?: boolean;
   disabled?: boolean;
   divider?: boolean; // a hairline above this row

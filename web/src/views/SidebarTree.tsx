@@ -4,6 +4,7 @@ import { memo, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } 
 import { t } from "../i18n";
 import { isSpaceMuted } from "../lib/agent-filter";
 import { isQuiet, sessionHost, type AgentMutes, type Space } from "../lib/agent-groups";
+import { AtsSessionGroup } from "./agents/AtsSessionGroup";
 import { engineName } from "../lib/engine-names";
 import { sessionTitle } from "../lib/format";
 import { openNewAgent } from "../lib/new-agent";
@@ -635,6 +636,7 @@ export function MachineSection({ m, shells, ...p }: { m: HerdrMachine; shells?: 
       }>
       <Collapse open={!folded} sidebarFold unclipped>
         <div className="flex flex-col gap-px" inert={folded || undefined}>
+          {m.ats.length > 0 && <AtsSidebarSessions rows={m.ats} {...p} />}
           <WindowedRows items={busy} holds={(sp) => holdsRow(sp.tree, p.activeKey) || holdsSpaceShells(sp, matched, p.activeKey)} render={(sp) => <WorkspaceBlock key={sp.key} sp={sp} online={online} shellsBySpace={matched} foldIdle {...p} />} />
           {unmatched.map((ts) => <ShellWorkspaceBlock key={`${ts.host}/${ts.id}`} mid={m.machine.id} online={online} sp={ts} {...p} />)}
           {m.other.length > 0 && (
@@ -657,6 +659,11 @@ export function MachineSection({ m, shells, ...p }: { m: HerdrMachine; shells?: 
       </Collapse>
     </SidebarGroup>
   );
+}
+
+export function AtsSidebarSessions({ rows, machine, reg, hover, activeKey, go, onRowMenu }: Pick<TreeProps, "reg" | "hover" | "activeKey" | "go" | "onRowMenu"> & { rows: Session[]; machine?: string }) {
+  return <AtsSessionGroup foldKey={`ats:${rows[0]?.machine_id}`} rows={rows} sessionOf={(s) => s} identity={rowKey} isOpen={(s) => rowKey(s) === activeKey} machine={machine}
+    renderRow={(s) => <SessionRow s={s} k={rowKey(s)} reg={reg} hover={hover} active={rowKey(s) === activeKey} to={{ name: "session", mid: s.machine_id, sid: s.session_id }} go={go} onMenu={onRowMenu} />} />;
 }
 
 // A workspace or "Other" in the tree: its title row folds what is under it, the fold kept by machine/space name.

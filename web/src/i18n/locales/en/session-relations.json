@@ -1,0 +1,9 @@
+{
+  "navigation": "Session navigation",
+  "previous": "Previous session in this batch",
+  "next": "Next session in this batch",
+  "batch": "Batch · {count}",
+  "older": "Earlier batches ({count})",
+  "todo": "To-do",
+  "unknown_machine": "Unknown computer"
+}

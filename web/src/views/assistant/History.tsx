@@ -25,7 +25,7 @@ import { Icon } from "../../ui/icons";
 import { arrange, conversationTitle, filterConversations, inUseTags, mergeConversations, normalizeTags, splitTitle, withTag, TAG_MAX_LENGTH, TAGS_MAX, type Conversation } from "./conversations";
 import { Empty, inputClass, SectionTitle } from "./parts";
 import { Chip } from "../inbox/InboxParts";
-import { autoConversations, autoOrigin, matchesOrigin, originLabel, parseOriginFilter, type OriginFilter } from "../../lib/conversation-origins";
+import { autoConversations, autoOrigin, matchesOrigin, originLabel, parseOriginFilter, PRIMARY_ORIGIN_FILTERS, primaryOriginLabel } from "../../lib/conversation-origins";
 import { backgroundSupervisorTitle, isBackgroundSupervisor } from "../../lib/background-supervisor";
 import { t } from "../../i18n";
 import { ASSISTANT_SEARCH_FEATURE, markParts, mergeSearch, useAssistantSearch, type AssistantSearchHit } from "../../lib/assistant-search";
@@ -289,17 +289,19 @@ export function History({ origin, onToggleSidebar }: { origin?: string; onToggle
 
           <HealthArchiveLink />
 
-          {(sources.length > 0 || filter !== "all") && (
-            <div role="group" aria-label={t("assistant-conversations.origin_filter")} className="-mt-2 mb-5 flex flex-wrap gap-1.5">
-              {/* External (the phone tab bar's, lib/phone-nav.ts) is a chip only while it is the filter, so the default list is unchanged */}
-              {(["all", "mine", ...(filter === "external" ? ["external"] : []), ...sources.map((g) => g.origin)] as OriginFilter[]).map((f) => (
-                <Chip key={f} on={filter === f} onClick={() => navigate({ name: "history", origin: f === "all" ? undefined : f }, true)}>
-                  {f === "all" ? t("assistant-conversations.origin_all") : f === "mine" ? t("assistant-conversations.origin_mine") : f === "external" ? t("shellswitch.external") : originLabel(f)}
-                  {f !== "all" && f !== "mine" && f !== "external" && <span className="ml-1 tabular-nums opacity-60">{sources.find((g) => g.origin === f)?.count}</span>}
-                </Chip>
-              ))}
-            </div>
-          )}
+          <div role="group" aria-label={t("assistant-conversations.origin_filter")} className="-mt-2 mb-5 flex flex-wrap gap-1.5">
+            {PRIMARY_ORIGIN_FILTERS.map((f) => (
+              <Chip key={f} on={filter === f} onClick={() => navigate({ name: "history", origin: f === "all" ? undefined : f }, true)}>
+                {primaryOriginLabel(f)}
+              </Chip>
+            ))}
+            {filter === "external" && <Chip on onClick={() => navigate({ name: "history", origin: filter }, true)}>{t("shellswitch.external")}</Chip>}
+            {sources.filter((g) => g.origin !== "task").map(({ origin: f, count }) => (
+              <Chip key={f} on={filter === f} onClick={() => navigate({ name: "history", origin: f }, true)}>
+                {originLabel(f)} <span className="ml-1 tabular-nums opacity-60">{count}</span>
+              </Chip>
+            ))}
+          </div>
 
           <ConversationTagFilterBar
             entries={tagEntries}
