@@ -97,6 +97,8 @@ import { backgroundTurn, waitingOnSubagents } from "../../lib/background-work";
 import { doneOverviewSubagentsAsk, doneSubagentLink, doneSubagentPanelAsk, splitSubagentLink, useOverviewSubagentsAsk, useSubagentLink, useSubagentPanelAsk } from "../../lib/subagent-link";
 import { childCall, childCardKey, childOfCall, childPlaces, childRefOfCall, exchangeStarts, placeChildren, type ChildPlace } from "../../lib/child-cards";
 import { useChildRow, useChildSessions } from "../../lib/use-child-sessions";
+import { hasSessionRelations } from "../../lib/session-relations";
+import { SessionRelationBar } from "./SessionRelationBar";
 import { openExpanded } from "./expanded";
 import { seekCall } from "./jump";
 import { containsInput } from "../../lib/user-input-index";
@@ -2949,6 +2951,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         onContinueTakeover={codexFooterTakeover ? triggerContinueTakeover : undefined}
         takeoverBusy={takeoverPending}
       />}
+      {!embedded && !isMain && !notFound && session && hasSessionRelations(session, Boolean(assistant), mainConversation) &&
+        <SessionRelationBar key={`${mid}/${sid}`} session={session} assistant={assistantInfo} />}
       {isMain && !embedded && <MainRuntimeSlot sid={sid} />}
       {isAssistant && !embedded && <AssistantUpdateSlot mid={mid} manager={session?.manager ?? assistantManager} />}
       {isAssistant && !embedded && !notFound && (

@@ -1,4 +1,11 @@
 {
+  "continuation_chats": "Earlier main chats",
+  "ats_tasks": "ATS derived tasks",
+  "ats_tasks_on_machine": "ATS derived tasks · {machine}",
+  "ats_counts": "{active} active · {done} done",
+  "ats_loaded_counts": "Loaded · {active} active · {done} done",
+  "ats_done": "Done ({count})",
+  "local_session": "Local",
   "labs_unseen": "New Labs experiments",
   "nav_home": "Overview",
   "nav_home_short": "Home",

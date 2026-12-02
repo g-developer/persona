@@ -1395,12 +1395,12 @@ export interface DockAgent {
 }
 
 /**
- * What a conversation's dock shows after its tasks (docs/assistant/unified-entry.md "Manual Agents in the main-chat dock"): in the main
- * conversation, every agent going on that no task stands for — the ones opened by hand on the Agents page — waiting
- * for the user first, then the newest in its state; elsewhere nothing. Persona's own conversations are not agents. A
- * task's agents (a task not done, from any conversation) are its pill already; an agent the hub tags with a todo shows
- * only when that todo was made by hand, so a task the todo list has not caught up with stays out too. A child session
- * folded under one of them is no entry of its own: its parent's entry carries its state (#5120).
+ * What a conversation's dock shows after its tasks (docs/assistant/unified-entry.md "Manual Agents in the main-chat dock"):
+ * in the main conversation, unattached manual ordinary sessions never appear in "In progress" and only surface in
+ * "Needs you" when waiting directly on the owner. Persona's own conversations are not agents. A task's agents (a task
+ * not done, from any conversation) are its pill already; an agent the hub tags with a todo shows only when that todo was
+ * made by hand, so a task the todo list has not caught up with stays out too. A child session folded under one of them
+ * is no entry of its own: its parent's entry carries its state (#5120).
  */
 export function dockAgents(sessions: Session[], todos: Todo[], conversation: string, main: string | undefined): DockAgent[] {
   if (!main || conversation !== main) return [];
@@ -1415,7 +1415,7 @@ export function dockAgents(sessions: Session[], todos: Todo[], conversation: str
   for (const s of sessions) {
     if (s.assistant) continue;
     const state = activityOf(s);
-    if (state !== "needs_you" && state !== "working") continue;
+    if (state !== "needs_you") continue;
     if (taskAgents.has(`${s.machine_id}/${s.session_id}`)) continue;
     if (s.todo && !manual.has(s.todo.id)) continue;
     out.push({ session: s, state });

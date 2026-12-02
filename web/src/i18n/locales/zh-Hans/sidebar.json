@@ -1,4 +1,11 @@
 {
+  "continuation_chats": "主对话续接",
+  "ats_tasks": "ATS 派生任务",
+  "ats_tasks_on_machine": "ATS 派生任务 · {machine}",
+  "ats_counts": "{active} 活跃 · {done} 已完成",
+  "ats_loaded_counts": "已加载 · {active} 活跃 · {done} 已完成",
+  "ats_done": "已完成 ({count})",
+  "local_session": "本机",
   "labs_unseen": "有新的实验功能",
   "nav_home": "总览",
   "nav_home_short": "总览",

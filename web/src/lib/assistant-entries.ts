@@ -1,5 +1,5 @@
 import { backgroundSupervisorTitle } from "./background-supervisor";
-import { backgroundWork, taskBackgroundWork, type BackgroundWork } from "./background-work";
+import { taskBackgroundWork, type BackgroundWork } from "./background-work";
 import { cardDismissed, cardFiled, cardSent, startFailure, type FeedItem, type TaskPlan } from "./feed";
 import { cardBucket, taskCardSlots, type TaskCardMetadata } from "./task-cards";
 import { decisionDismissed, linkedParkInteraction, reviewState, withoutParkInteraction } from "./supervision";
@@ -403,8 +403,6 @@ export function assistantEntries(input: AssistantEntriesInput): AssistantEntries
     const userAsks = agentAsks.filter((ix) => !ix.delegating);
     if (state === "needs_you" && (agentAsks.length === 0 || userAsks.length > 0)) {
       agentsAsking.push({ kind: "agent", key, session, asks: userAsks });
-    } else {
-      agentsRunning.push({ kind: "agent", key, session, activity: backgroundWork(session) });
     }
   }
   if (isMain && backgroundSupervisor && backgroundSupervisor !== conversation) {

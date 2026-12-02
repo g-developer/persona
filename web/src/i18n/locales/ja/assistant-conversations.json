@@ -5,7 +5,7 @@
   "yesterday": "昨日",
   "last_7_days": "過去7日間",
   "origin_inbox": "受信箱",
-  "origin_task": "定期タスク",
+  "origin_task": "定期・派生チャット",
   "origin_lark_agent": "Lark /agent",
   "origin_spawned": "チャットから",
   "origin_extension": "拡張機能",

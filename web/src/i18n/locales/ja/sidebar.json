@@ -1,4 +1,11 @@
 {
+  "continuation_chats": "以前のメインチャット",
+  "ats_tasks": "ATS 派生タスク",
+  "ats_tasks_on_machine": "ATS 派生タスク · {machine}",
+  "ats_counts": "進行中 {active} · 完了 {done}",
+  "ats_loaded_counts": "読み込み済み · 進行中 {active} · 完了 {done}",
+  "ats_done": "完了 ({count})",
+  "local_session": "ローカル",
   "labs_unseen": "新しい試験機能があります",
   "nav_home": "概要",
   "nav_home_short": "概要",

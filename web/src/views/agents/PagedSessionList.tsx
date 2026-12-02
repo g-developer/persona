@@ -3,6 +3,7 @@ import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { t } from "../../i18n";
 import { errorText } from "../../lib/api";
+import { isAtsTaskSession } from "../../lib/agent-groups";
 import { followHinted } from "../../lib/hinted-read";
 import { onShownHint } from "../../lib/shown-hints";
 import { filterQuery, SessionList, type ListCounts, type ListFilters } from "../../lib/session-list";
@@ -11,7 +12,7 @@ import { groupMachines, holdsPlace, JUST_FINISHED_KEY, type GroupDimension, type
 import { SESSION_LIST_METRICS, SESSION_LIST_STYLE } from "../../ui/list-metrics";
 import { SearchField } from "../../ui/SearchField";
 import { STATE_LABEL, stateName } from "../../lib/state-labels";
-import type { AgentState } from "../../lib/types";
+import type { AgentState, Session } from "../../lib/types";
 import type { FilterCounts } from "../../lib/agent-filter";
 import { cx, Menu, sidebarFoldMotion, useMenu, useNow, type MenuItem } from "../../ui/atoms";
 import { ListError } from "../../ui/ListError";
@@ -44,6 +45,8 @@ export interface PagedSessionListProps<T> {
   /** `within` and `group`: the group the row is listed under (Browse by a computer, project or space), so it need not
    *  repeat what the heading says and can say what the heading leaves open (which of a project's computers). */
   renderRow: (row: T, within?: GroupDimension, group?: SessionGroup) => ReactNode;
+  /** Runtime Agent rows eligible for ATS worktree grouping. */
+  sessionOf?: (row: T) => Session;
   personal?: boolean;
   label?: (dimension: string, value: string) => string;
   /** The personal list's Browse by account: the mark drawn before an account's name (its provider's), in its group's
@@ -138,7 +141,7 @@ export function scrollParent(el: HTMLElement | null): HTMLElement | null {
   return null;
 }
 
-export function PagedSessionList<T>({ root, path, identity, compare, removeIdentity, event, renderRow, personal = false, label, accountMark, providerOptions = [], machineOrder, catalog = false, justFinished = false, placeOf, activeAt, needsYou, isOpen, parentOf, excludeIdentities, grouping, failureText = sameText, holdCounts }: PagedSessionListProps<T>) {
+export function PagedSessionList<T>({ root, path, identity, compare, removeIdentity, event, renderRow, sessionOf, personal = false, label, accountMark, providerOptions = [], machineOrder, catalog = false, justFinished = false, placeOf, activeAt, needsYou, isOpen, parentOf, excludeIdentities, grouping, failureText = sameText, holdCounts }: PagedSessionListProps<T>) {
   const [query, setQuery] = useState("");
   const [typed, setTyped] = useState("");
   // the sidebar's groupings take ⌘K's words (#6589); every other list its own field's, once typing pauses
@@ -532,8 +535,8 @@ export function PagedSessionList<T>({ root, path, identity, compare, removeIdent
   };
   const chooseGroup = (key: string) => setPicked(key ? groups.find((g) => g.key === key) ?? null : null);
   // an open section reads the collection as the list above it does
-  const source: GroupedSource<T> = useMemo(() => ({ path, identity, compare, removeIdentity, event, summary: summaryMode, roots: rootsMode, crossMachineHierarchy: crossMachineMode, parentOf, rowOrder, excludeIdentities, hold: Boolean(grouping?.hold) && Boolean(grouping?.byUpdate) }),
-    [path, identity, compare, removeIdentity, event, summaryMode, rootsMode, crossMachineMode, parentOf, rowOrder, excludeIdentities, grouping?.hold, grouping?.byUpdate]);
+  const source: GroupedSource<T> = useMemo(() => ({ path, identity, compare, removeIdentity, event, summary: summaryMode, roots: rootsMode, crossMachineHierarchy: crossMachineMode, parentOf, rowOrder, excludeIdentities, sessionOf, hold: Boolean(grouping?.hold) && Boolean(grouping?.byUpdate) }),
+    [path, identity, compare, removeIdentity, event, summaryMode, rootsMode, crossMachineMode, parentOf, rowOrder, excludeIdentities, sessionOf, grouping?.hold, grouping?.byUpdate]);
   const openRow = sections && isOpen && placeOf ? rootPage.rows.find(isOpen) : undefined;
   const autoMore = useRef(0);
   useEffect(() => {
@@ -546,6 +549,7 @@ export function PagedSessionList<T>({ root, path, identity, compare, removeIdent
     void root.more().catch(() => {});
   }, [sections, isOpen, placeOf, openRow, root, rootPage]);
   const openPlace = useMemo(() => openRow && placeOf ? placeOf(openRow) : undefined, [openRow, placeOf]);
+  const openAts = openRow && sessionOf && isAtsTaskSession(sessionOf(openRow)) && !excludeIdentities?.has(identity(openRow)) ? identity(openRow) : undefined;
   const shownTotal = sections ? grouped.total : visiblePageTotal;
   const states = personal ? ["unread", "idle"] : ["needs_you", "working", "unread", "idle", "offline", "unknown"];
   const loadingLine = <p role="status" className="px-2 py-2 text-xs text-ink-3">{t("sidebar.loading")}</p>;
@@ -613,7 +617,8 @@ export function PagedSessionList<T>({ root, path, identity, compare, removeIdent
       {sections && <>
         {displayGroups && displayGroups.length > 0 && <Suspense fallback={loadingLine}>
           <GroupedSessions groups={displayGroups} dimension={dimension as GroupDimension} kind={personal ? "personal" : "runtime"} scope={groupScope} source={source}
-            renderRow={renderRow} groupName={groupName} groupLead={groupLead} groupTip={groupTip} machineName={machineName} open={openPlace} foldScope={grouping?.foldScope} heldSeen={heldSeen} placeOf={placeOf} justFinished={justFinished} chipless={chipless} byComputer={byComputer} machineOrder={machineOrder} />
+            renderRow={renderRow} groupName={groupName} groupLead={groupLead} groupTip={groupTip} machineName={machineName} open={openPlace} openAts={openAts}
+            machineIds={machines.map(([id]) => id)} foldScope={grouping?.foldScope} heldSeen={heldSeen} placeOf={placeOf} justFinished={justFinished} chipless={chipless} byComputer={byComputer} machineOrder={machineOrder} />
         </Suspense>}
         {!displayGroups && !grouped.error && loadingLine}
         {grouped.error && <ListError text={failureText(grouped.error)} onRetry={grouped.retry} />}

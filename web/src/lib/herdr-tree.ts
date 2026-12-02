@@ -5,7 +5,7 @@
 // space; sessions outside any space go to the machine's "Other". Shell panes never reach the hub, so they are not here.
 // A space the host nests under another (Orca's child worktrees, `parent_space_id`) is listed inside its parent, as
 // Orca's sidebar does with "N children"; when the parent has no live agent the child stays at the top (#2073).
-import { splitAgentSessions } from "./agent-groups";
+import { isAtsTaskSession, splitAgentSessions } from "./agent-groups";
 import { backgroundWaiting, activityOf, stateOf, tabLabel } from "./format";
 import { isSpacePinned, type AgentPins } from "./pins";
 import type { Route, SessionView } from "./router";
@@ -251,6 +251,7 @@ export interface HerdrMachine {
   machine: Machine;
   foldKey: string;
   spaces: HerdrSpace[];
+  ats: Session[];
   /** Sessions outside any space ("Other"), folded by `otherFoldKey`. */
   other: Session[];
   otherFoldKey: string;
@@ -268,17 +269,19 @@ export interface MachineTreeOptions {
   keepMachine?: (machineId: string) => boolean;
 }
 
-/** The live agents (`sessions` may hold any: assistants, offline ones and those of machines that are away are left
- *  out, as in splitAgentSessions) as machine → space → tab, every level in herdr's order; pinned spaces lead their
- *  machine. Machines keep the hub's order; an offline one is listed empty unless `hideEmpty`. */
+/** The live agents as machine → space → tab in herdr's order, with pinned spaces first. ATS sessions have a group
+ *  of their own, including offline rows. Machines keep the hub's order. */
 export function buildMachineTree(machines: Machine[], sessions: Session[], opts: MachineTreeOptions = {}): HerdrMachine[] {
-  const { live } = splitAgentSessions(sessions, machines);
+  const { live } = splitAgentSessions(sessions, machines, isAtsTaskSession);
   const byMachine = groupBy(live, (s) => s.machine_id);
   const out: HerdrMachine[] = [];
   for (const m of machines) {
     const mine = byMachine.get(m.id) ?? [];
     if (opts.hideEmpty && !mine.length && !opts.keepMachine?.(m.id)) continue;
-    const spaces = groupBy(mine.filter((s) => s.space_id), (s) => `${m.id}/${s.space_kind ?? ""}:${s.space_id}`);
+    const ats: Session[] = [];
+    const regular: Session[] = [];
+    for (const s of mine) (isAtsTaskSession(s) ? ats : regular).push(s);
+    const spaces = groupBy(regular.filter((s) => s.space_id), (s) => `${m.id}/${s.space_kind ?? ""}:${s.space_id}`);
     const built = [...spaces].map(([key, list]) => buildSpace(key, m.id, list, opts.pins));
     const index = (sp: HerdrSpace) => sp.sessions[0]!.space_index ?? Number.MAX_SAFE_INTEGER;
     built.sort((a, b) => Number(b.pinned) - Number(a.pinned) || index(a) - index(b) || a.name.localeCompare(b.name) || a.key.localeCompare(b.key));
@@ -287,7 +290,8 @@ export function buildMachineTree(machines: Machine[], sessions: Session[], opts:
       machine: m,
       foldKey: `tree:${m.id}`,
       spaces: nestChildren(m.id, built),
-      other: mine.filter((s) => !s.space_id).sort(paneOrder),
+      ats,
+      other: regular.filter((s) => !s.space_id).sort(paneOrder),
       otherFoldKey: `tree:${m.id}/其他`, // i18n-ignore: a stored fold key, not text
       sessions: mine,
       state: summaryState(mine),

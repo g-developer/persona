@@ -2,7 +2,7 @@
 // agents. Imports only SidebarParts among the sidebar's files.
 import { createContext, memo, useCallback, useContext, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { formatList, t } from "../i18n";
-import { awaitsReply, justFinished, sessionSource, sourceName } from "../lib/agent-groups";
+import { awaitsReply, isLocalExternalSession, justFinished, sessionSource, sourceName } from "../lib/agent-groups";
 import { addSection, arrangeSessions, assignSection, GROUP_LABEL, isDefaultView, providerLabel, refreshAgentSessions, removeSection, resetView, setView, SHOW_LABEL, SORT_LABEL, toggleProvider, togglePin, totalUnread, updateAgentPrefs, useAgentList, useAgentPrefs, viewOf, type AgentPrefs, type AgentSession, type GroupBy, type ShowMode, type SortBy } from "../lib/agents";
 import { stateName } from "../lib/state-labels";
 import { useAgentRowStyle } from "../lib/agents-display";
@@ -333,6 +333,10 @@ function SourceTag({ s, className }: { s: Session; className?: string }) {
   return <span data-source={source} role="img" title={label} aria-label={label} className={cls}>{mark}</span>;
 }
 
+export function LocalSessionBadge() {
+  return <span className="shrink-0 rounded bg-hover px-1 text-submeta text-ink-3">{t("sidebar.local_session")}</span>;
+}
+
 /** A row's line under its title (rowLine, or draftLine): the red lead, then the words. */
 function SecondLine({ line, draft }: { line: { lead?: string; text: string; tone?: "needs" | "reply" }; draft: boolean }) {
   return (
@@ -458,6 +462,7 @@ export const SessionRow = memo(function SessionRow({ s: row, k, reg, hover, acti
   const preferTab = useHerdrTabName();
   const title = sessionTitle(s, preferTab);
   const displayTitle = label ?? title;
+  const local = isLocalExternalSession(s) && <LocalSessionBadge />;
   const st = activityOf(s);
   // The mark draws the activity, which tells Unread, Just finished and Awaiting reply apart within `done`; an `error`
   // phase (a refused start, a usage limit, an interrupted session) has no activity of its own, so it draws the phase.
@@ -638,6 +643,7 @@ export const SessionRow = memo(function SessionRow({ s: row, k, reg, hover, acti
               <span className={cx("min-w-0 truncate text-[13px]", active ? "font-medium text-ink" : "text-ink-2", st === "unread" && !active && !usageLimitLabel(s) && "font-medium text-ink")}>
                 {displayTitle}
               </span>
+              {local}
               <UltraMark size={10} />
               {after}
             </span>
@@ -646,6 +652,7 @@ export const SessionRow = memo(function SessionRow({ s: row, k, reg, hover, acti
               <span className={cx("min-w-0 truncate text-[13px]", active ? "font-medium text-ink" : st === "offline" ? "text-ink-3" : "text-ink", (st === "unread" && !usageLimitLabel(s) || st === "needs_you") && !active && "font-medium text-ink")}>
                 {displayTitle}
               </span>
+              {local}
               {after}
             </span>
           )}
@@ -726,11 +733,12 @@ export const SessionRow = memo(function SessionRow({ s: row, k, reg, hover, acti
         <span className={cx("flex-1 truncate text-meta", titleMin, titleFirst, active || unread ? "font-medium text-ink" : "text-ink-2")}>
           {displayTitle}
         </span>
-      ) : after ? (
+      ) : after || local ? (
         <span className={cx("flex flex-1 items-baseline gap-1.5", titleMin, titleFirst)}>
           <span className={cx("min-w-0 truncate text-meta", active ? "font-medium text-ink" : st === "offline" ? "text-ink-3" : "text-ink", ((st === "unread" && !usageLimitLabel(s)) || st === "needs_you") && !active && "font-medium text-ink")}>
             {displayTitle}
           </span>
+          {local}
           {after}
         </span>
       ) : (

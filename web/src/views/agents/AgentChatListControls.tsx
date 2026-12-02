@@ -12,7 +12,8 @@ import {
   type EvalContext,
   type SearchPlan,
 } from "../../lib/agent-chatlist-filter";
-import { awaitsReply, justFinished, sessionSource, sourceName, type AgentMutes } from "../../lib/agent-groups";
+import { awaitsReply, isLocalExternalSession, justFinished, sessionSource, sourceName, type AgentMutes } from "../../lib/agent-groups";
+import { LocalSessionBadge } from "../SidebarRows";
 import { activityOf, backgroundWaiting, sessionPreview, sessionTitle, stateOf, tabLabel } from "../../lib/format";
 import { rowCards } from "../../lib/supervisor-held";
 import { ownRow } from "../../lib/folded-rows";
@@ -356,6 +357,7 @@ export const AgentChatListRow = memo(function AgentChatListRow({
             >
               {title}
             </span>
+            {isLocalExternalSession(s) && <LocalSessionBadge />}
             {ultra && <UltraMark size={10} />}
           </span>
 
