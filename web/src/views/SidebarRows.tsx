@@ -2,7 +2,7 @@
 // agents. Imports only SidebarParts among the sidebar's files.
 import { createContext, memo, useCallback, useContext, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { formatList, t } from "../i18n";
-import { awaitsReply, isLocalExternalSession, justFinished, sessionSource, sourceName } from "../lib/agent-groups";
+import { awaitsReply, cleanWorkerTitle, isAtsTaskSession, isLocalExternalSession, justFinished, sessionSource, sourceName } from "../lib/agent-groups";
 import { addSection, arrangeSessions, assignSection, GROUP_LABEL, isDefaultView, providerLabel, refreshAgentSessions, removeSection, resetView, setView, SHOW_LABEL, SORT_LABEL, toggleProvider, togglePin, totalUnread, updateAgentPrefs, useAgentList, useAgentPrefs, viewOf, type AgentPrefs, type AgentSession, type GroupBy, type ShowMode, type SortBy } from "../lib/agents";
 import { stateName } from "../lib/state-labels";
 import { useAgentRowStyle } from "../lib/agents-display";
@@ -67,17 +67,20 @@ import { deliverySummary } from "../lib/undelivered";
 // its waiting count a badge on it, its state a mark when nothing waits. The shortcut is in its tooltip, not on the row.
 // Its menu (Copy session ID, End…: iOS's long press on the main row) opens on a right click or the menu key.
 // Memoized like SessionRow: a push that leaves the main conversation as it was does not render it again.
-export const PersonaRow = memo(function PersonaRow({ active, go, main, chord, waiting, onMenu: menuOf, row = false }: { active: boolean; go: GoFn; main?: Session; /** The "Open Persona" shortcut as bound now ("": none). */ chord?: string; /** The main conversation's exact direct-user waiting count. */ waiting?: number; /** The conversation rows' menu, opened on `main`: none without it. */ onMenu?: RowMenuFn; /** The first row of Persona chats, pinned (the owner, 2026-12-01), not the head's icon (a phone's drawer keeps that). */ row?: boolean }) {
+export const PersonaRow = memo(function PersonaRow({ active, go, main, chord, waiting, onMenu: menuOf, row = false, unarchivedCount, allChatsOpen = false, onToggleAllChats }: { active: boolean; go: GoFn; main?: Session; /** The "Open Persona" shortcut as bound now ("": none). */ chord?: string; /** The main conversation's exact direct-user waiting count. */ waiting?: number; /** The conversation rows' menu, opened on `main`: none without it. */ onMenu?: RowMenuFn; /** The first row of Persona chats, pinned (the owner, 2026-12-01), not the head's icon (a phone's drawer keeps that). */ row?: boolean; unarchivedCount?: number; allChatsOpen?: boolean; onToggleAllChats?: (anchor: HTMLElement) => void }) {
   const to: Route = { name: "persona" };
   const st = main ? activityOf(main) : undefined;
   const pending = waiting ?? main?.pending_interactions ?? 0;
   const onMenu = main && menuOf ? (anchor: HTMLElement, at?: MenuAt) => menuOf(main, anchor, at) : undefined;
   // words left unsent in the main conversation's box, once you are not in it (#5568): its hover card says them
   const draft = draftLine(useLeftDraft(main ? `${main.machine_id}/${main.session_id}` : null));
-  const open = (e: React.MouseEvent) => {
+  const open = (e: React.MouseEvent<HTMLAnchorElement>) => {
+    const plainClick = e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey;
+    const anchor = e.currentTarget;
     // set to Full page, picked from another place it opens the page the conversation kept over it (#13164)
     go(to, () => pickMainChat(active))(e);
     if (e.defaultPrevented && main && pending > 0 && needsYouAutoOpen()) requestDirectWaiting(main.session_id);
+    if (plainClick && onToggleAllChats) onToggleAllChats(anchor);
   };
   const label = t("sidebar.main_chat");
   const mark = pending > 0 ? (
@@ -91,6 +94,8 @@ export const PersonaRow = memo(function PersonaRow({ active, go, main, chord, wa
       {...(onMenu ? contextMenuProps((at, el) => onMenu(el, at)) : {})}
       {...(main && sidebarRowHover(() => ({ title: sessionTitle(main), session: main, draft })))}
       aria-current={active ? "page" : undefined}
+      aria-haspopup={onToggleAllChats ? "dialog" : undefined}
+      aria-expanded={onToggleAllChats ? allChatsOpen : undefined}
       aria-keyshortcuts={chord ? ariaKeyshortcuts(chord) : undefined}
       aria-label={pending > 0 ? `${label} ${pending}` : label}
       aria-description={t("sidebar.persona_main")}
@@ -101,6 +106,9 @@ export const PersonaRow = memo(function PersonaRow({ active, go, main, chord, wa
       <PersonaAvatar size={18} className="shrink-0" />
       <span className="min-w-0 flex-1 truncate text-meta font-medium text-ink">{label}</span>
       {mark}
+      {unarchivedCount !== undefined && unarchivedCount > 0 && (
+        <span className="shrink-0 text-submeta tabular-nums text-ink-3" title={t("sidebar.unarchived_chat_count", { count: unarchivedCount })}>{unarchivedCount}</span>
+      )}
     </a>
   );
   return (
@@ -461,7 +469,7 @@ export const SessionRow = memo(function SessionRow({ s: row, k, reg, hover, acti
   const s = !base.view && heldOnly && stateOf(base) === "needs_you" ? { ...base, state: "working" as const, pending_interactions: 0 } : base;
   const preferTab = useHerdrTabName();
   const title = sessionTitle(s, preferTab);
-  const displayTitle = label ?? title;
+  const displayTitle = label ?? (!s.assistant && isAtsTaskSession(s) ? cleanWorkerTitle(title, s.todo?.title) : title);
   const local = isLocalExternalSession(s) && <LocalSessionBadge />;
   const st = activityOf(s);
   // The mark draws the activity, which tells Unread, Just finished and Awaiting reply apart within `done`; an `error`

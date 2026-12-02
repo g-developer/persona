@@ -1,5 +1,5 @@
 import { t } from "../i18n";
-import { isAtsTaskSession } from "./agent-groups";
+import { cleanWorkerTitle, isAtsTaskSession } from "./agent-groups";
 import { autoOrigin } from "./conversation-origins";
 import { conversationTitle } from "./conversations";
 import { sessionTitle } from "./format";
@@ -23,6 +23,13 @@ export interface RelatedSession extends SessionRelationLink {
   key: string;
   machineName?: string;
   state: "working" | "needs_you" | "done";
+}
+
+export interface DerivedTodoSummary {
+  id: string;
+  title: string;
+  manager?: string;
+  state: RelatedSession["state"];
 }
 
 interface SessionRelationsInput {
@@ -67,14 +74,47 @@ function relationState(s: Session): RelatedSession["state"] {
   return "done";
 }
 
-function linkOf(s: Session): SessionRelationLink {
+function linkOf(s: Session, fallbackTitle?: string): SessionRelationLink {
   return {
     ...address(s),
-    label: s.assistant ? conversationTitle(s) : sessionTitle(s),
+    label: s.assistant ? conversationTitle(s) : cleanWorkerTitle(sessionTitle(s), fallbackTitle),
     assistant: s.assistant,
     manager: s.manager,
     space: s.space,
   };
+}
+
+function todoRelationState(todo: Todo): RelatedSession["state"] {
+  const phase = todo.view?.phase;
+  if (phase === "needs_you") return "needs_you";
+  if (phase === "working") return "working";
+  return "done";
+}
+
+function partitionBatches(
+  list: Iterable<Session>,
+  currentKey: string,
+  current: Session,
+  machineNames: ReadonlyMap<string, string>,
+  fallbackTitle?: string,
+) {
+  const newestFirst = [...list].sort((a, b) => latestTime(b) - latestTime(a) || sessionKey(a).localeCompare(sessionKey(b)));
+  const newest = newestFirst[0];
+  const newestMs = newest ? latestTime(newest) : 0;
+  const round = (newest && roundTag(newest)) ?? roundTag(current);
+  const active: RelatedSession[] = [];
+  const recent: RelatedSession[] = [];
+  const older: RelatedSession[] = [];
+  for (const row of newestFirst) {
+    const key = sessionKey(row);
+    const state = relationState(row);
+    const item: RelatedSession = { ...linkOf(row, fallbackTitle), key, state, machineName: machineNames.get(row.machine_id) };
+    const at = latestTime(row);
+    if (state !== "done") active.push(item);
+    else if (key === currentKey || row === newest || (round && roundTag(row) === round) || (at && newestMs - at <= BATCH_WINDOW_MS)) recent.push(item);
+    else older.push(item);
+  }
+  return { recentAndActive: [...active, ...recent], older, activeCount: active.length };
 }
 
 export function resolveSessionRelations({ session, sessions, conversations, todos, main, background, machineNames }: SessionRelationsInput) {
@@ -89,13 +129,18 @@ export function resolveSessionRelations({ session, sessions, conversations, todo
   const root = main && main.sid !== current.session_id ? { ...main, assistant: true, label: t("sidebar.main_chat") } : undefined;
   const parents = parentAddresses(current);
   const knownParent = parents.map((p) => byKey.get(keyOf(p))).find((p) => p && !p.deleted);
-  const parent = knownParent?.session_id === main?.sid ? undefined : knownParent;
-  const parentRef = knownParent ? address(knownParent) : parents[0];
   const attached = current.todo;
   const fullTodo = (attached && todos.find((todo) => todo.id === attached.id))
     ?? todos.find((todo) => (todo.agents ?? []).some((agent) => agent.machine_id === current.machine_id && agent.session_id === current.session_id));
   const attachedId = attached?.id ?? fullTodo?.id;
   const todo = attachedId && { id: attachedId, title: fullTodo?.title || attached?.title || "", manager: fullTodo ? fullTodo.manager : current.manager };
+  const parentTodo = fullTodo?.part_of ? todos.find((td) => td.id === fullTodo.part_of) : undefined;
+  const todoOriginSid = fullTodo?.origin || fullTodo?.supervision?.supervisor || parentTodo?.origin || parentTodo?.supervision?.supervisor;
+  const todoOriginConv = todoOriginSid && todoOriginSid !== main?.sid && todoOriginSid !== current.session_id
+    ? [...byKey.values()].find((row) => row.session_id === todoOriginSid && row.assistant && !row.deleted)
+    : undefined;
+  const directParent = (knownParent?.session_id === main?.sid ? undefined : knownParent) ?? todoOriginConv;
+  const parentRef = knownParent ? address(knownParent) : parents[0];
   const taskConversation = current.assistant && current.session_id !== main?.sid && autoOrigin(current, background) === "task";
   const candidates = new Map<string, Session>();
   if (attachedId) {
@@ -126,28 +171,68 @@ export function resolveSessionRelations({ session, sessions, conversations, todo
   }
   candidates.set(currentKey, current);
 
-  const newestFirst = [...candidates.values()].sort((a, b) => latestTime(b) - latestTime(a) || sessionKey(a).localeCompare(sessionKey(b)));
-  const newest = newestFirst[0];
-  const newestMs = latestTime(newest);
-  const round = roundTag(newest) ?? roundTag(current);
-  const active: RelatedSession[] = [];
-  const recent: RelatedSession[] = [];
-  const older: RelatedSession[] = [];
-  for (const row of newestFirst) {
-    const key = sessionKey(row);
-    const state = relationState(row);
-    const item: RelatedSession = { ...linkOf(row), key, state, machineName: machineNames.get(row.machine_id) };
-    const at = latestTime(row);
-    if (state !== "done") active.push(item);
-    else if (key === currentKey || row === newest || round && roundTag(row) === round || at && newestMs - at <= BATCH_WINDOW_MS) recent.push(item);
-    else older.push(item);
+  const siblings = partitionBatches(candidates.values(), currentKey, current, machineNames, todo ? todo.title : undefined);
+  const at = siblings.recentAndActive.findIndex((item) => item.key === currentKey);
+
+  // Downward resolution: for a conversation, surface its dispatched todos & worker sessions.
+  const directOwned = current.assistant
+    ? todos.filter((td) => td.origin === current.session_id || td.supervision?.supervisor === current.session_id)
+    : [];
+  const directOwnedIds = new Set(directOwned.map((td) => td.id));
+  const ownedTodos = current.assistant
+    ? todos.filter((td) => directOwnedIds.has(td.id) || (td.part_of && directOwnedIds.has(td.part_of)))
+    : [];
+  const ownedTodoIds = new Set(ownedTodos.map((td) => td.id));
+  const ownedTodoTitleById = new Map(ownedTodos.map((td) => [td.id, td.title]));
+  const derivedMap = new Map<string, Session>();
+  for (const td of ownedTodos) {
+    for (const agent of td.agents ?? []) {
+      const key = keyOf({ mid: agent.machine_id, sid: agent.session_id });
+      if (key === currentKey) continue;
+      const row = byKey.get(key);
+      if (row?.deleted) continue;
+      derivedMap.set(key, row ?? {
+        machine_id: agent.machine_id, session_id: agent.session_id,
+        title: cleanWorkerTitle(agent.title, td.title), cwd: agent.cwd ?? "",
+        status: "done", started_at: agent.linked_at, todo: { id: td.id, title: td.title },
+      });
+    }
   }
-  const recentAndActive = [...active, ...recent];
-  const at = recentAndActive.findIndex((item) => item.key === currentKey);
+  for (const [key, row] of byKey) {
+    if (key === currentKey || row.deleted) continue;
+    const childOfCurrent = parentAddresses(row).some((ref) => ref.sid === current.session_id);
+    if (childOfCurrent || (row.todo?.id && ownedTodoIds.has(row.todo.id))) {
+      derivedMap.set(key, row);
+    }
+  }
+  const derivedBatches = partitionBatches(derivedMap.values(), currentKey, current, machineNames);
+  // Annotate derived labels with clean worker title + fallback to owned todo title when helpful.
+  const annotateDerived = (item: RelatedSession): RelatedSession => {
+    const raw = derivedMap.get(item.key);
+    const fb = raw?.todo?.id ? ownedTodoTitleById.get(raw.todo.id) ?? raw.todo.title : undefined;
+    return { ...item, label: cleanWorkerTitle(item.label, fb) };
+  };
+  const derivedRecentAndActive = derivedBatches.recentAndActive.map(annotateDerived);
+  const derivedOlder = derivedBatches.older.map(annotateDerived);
+  const derivedTodos: DerivedTodoSummary[] = [...ownedTodos]
+    .sort((a, b) => Number(Boolean(a.done_at)) - Number(Boolean(b.done_at)) || timeMs(b.updated_at) - timeMs(a.updated_at))
+    .slice(0, 6)
+    .map((td) => ({ id: td.id, title: td.title, manager: td.manager, state: todoRelationState(td) }));
+
   return {
-    root, parent: parent ? linkOf(parent) : undefined, todo, currentKey,
-    siblingsTotal: candidates.size, recentAndActive, older,
-    prevSibling: recentAndActive[at - 1],
-    nextSibling: recentAndActive[at + 1],
+    root,
+    parent: directParent ? linkOf(directParent) : undefined,
+    todo,
+    currentKey,
+    siblingsTotal: candidates.size,
+    recentAndActive: siblings.recentAndActive,
+    older: siblings.older,
+    prevSibling: siblings.recentAndActive[at - 1],
+    nextSibling: siblings.recentAndActive[at + 1],
+    derivedTodos,
+    derivedTotal: derivedMap.size,
+    derivedActiveCount: derivedBatches.activeCount,
+    derivedRecentAndActive,
+    derivedOlder,
   };
 }

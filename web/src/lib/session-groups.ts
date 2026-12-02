@@ -128,14 +128,37 @@ export function catalogGroups(catalog: SessionCatalog, dimension: "project" | "g
     }).sort(byGroupPlace);
   }
   // A space and a computer's sessions in no space (No project) are that computer's: listed under it when the list is
-  // on several computers (`computerSections`, #13522), the latter last among its spaces.
-  return qualifySpaces(catalog.spaces.filter((s) => s.total > 0).map((s): SessionGroup => {
+  // on several computers (`computerSections`, #13522), the latter last among its spaces. Merge spaces on the same
+  // machine sharing the same normalized path (e.g. terminal + desktop runtime in the user's home directory).
+  const rawSpaces = catalog.spaces.filter((s) => s.total > 0);
+  const merged: SessionGroup[] = [];
+  const byMachinePath = new Map<string, SessionGroup>();
+  for (const s of rawSpaces) {
     const pair = listPair(s.machine_id, s.id);
-    return {
-      key: pair, name: s.id ? s.name || s.id : t("paged-agents.no_space"), count: s.total, needs: s.needs_you ?? 0, rest: !s.id || undefined,
-      spaceId: s.id || undefined, members: [pair], filters: { space: [pair] }, places: [{ machine: s.machine_id, path: s.id ? s.path ?? "" : "", count: s.total }],
+    const rest = !s.id || undefined;
+    const path = s.id ? s.path ?? "" : "";
+    const normPath = path.trim().replace(/[\\/]+$/, "").toLowerCase();
+    const name = s.id ? s.name || s.id : t("paged-agents.no_space");
+    const isAts = /^task_\d+(?:-\d+)?$/.test(name) || normPath.includes("/worktrees/task_");
+    const dedupKey = !rest && !isAts && normPath ? `${s.machine_id}\u0000${normPath}` : undefined;
+    const existing = dedupKey ? byMachinePath.get(dedupKey) : undefined;
+    if (existing) {
+      existing.count += s.total;
+      existing.needs += s.needs_you ?? 0;
+      if (!existing.members?.includes(pair)) existing.members = [...(existing.members ?? []), pair];
+      const spaceList = existing.filters.space ?? [];
+      if (!spaceList.includes(pair)) existing.filters = { ...existing.filters, space: [...spaceList, pair] };
+      if (existing.places[0]) existing.places[0] = { ...existing.places[0], count: existing.places[0].count + s.total };
+      continue;
+    }
+    const entry: SessionGroup = {
+      key: pair, name, count: s.total, needs: s.needs_you ?? 0, rest,
+      spaceId: s.id || undefined, members: [pair], filters: { space: [pair] }, places: [{ machine: s.machine_id, path, count: s.total }],
     };
-  })).sort(byGroupPlace);
+    merged.push(entry);
+    if (dedupKey) byMachinePath.set(dedupKey, entry);
+  }
+  return qualifySpaces(merged).sort(byGroupPlace);
 }
 
 /** One computer's groups in a list by space on several computers (#13522), as iOS's By Project lists them. */

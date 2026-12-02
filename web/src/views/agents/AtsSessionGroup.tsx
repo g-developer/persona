@@ -37,7 +37,7 @@ export function AtsSessionGroup<T>({ foldKey, rows, sessionOf, identity, isOpen,
         tally={<span className="shrink-0 text-submeta tabular-nums text-ink-3">{tally}</span>} />
       {!folded && <div className="sidebar-indent">
         {active.map(render)}
-        {done.length > 0 && <>
+        {active.length === 0 ? done.map(render) : done.length > 0 && <>
           <SubHeading label={t("sidebar.ats_done", { count: done.length })} folded={doneFolded} onToggle={toggleDone} />
           {!doneFolded && done.map(render)}
         </>}
