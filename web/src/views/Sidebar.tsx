@@ -14,24 +14,22 @@ import { machineWithHub } from "../lib/mesh";
 import { activityOf, baseName, sessionTitle } from "../lib/format";
 import { cardState } from "../lib/card-focus";
 import { firstAndCurrent } from "../lib/persona-nav";
-import { autoOrigin, isContinuation, originLabel, recentConversations } from "../lib/conversation-origins";
+import { autoOrigin, isContinuation, recentConversations } from "../lib/conversation-origins";
 import { groupConversationsByPinnedTags } from "../lib/conversation-tag-groups";
 import { isBackgroundSupervisor } from "../lib/background-supervisor";
 import { useRecentCount } from "../lib/sidebar-recent";
 import { useTagGroupFolds } from "../lib/use-tag-group-folds";
-import { countsLabel, directionHint, directionLabel, useDirectionNames, useLeaderCounts, userCheckLabel, visibleSectionCounts } from "../lib/direction-names";
+import { directionHint, directionLabel, useDirectionNames, useLeaderCounts } from "../lib/direction-names";
 import { sidebarConversations } from "./SidebarDirections";
 import { conversationPage } from "../lib/conversation-page";
 import { href, onLinkClick, showsSession, type Route } from "../lib/router";
 import { useScrollMemory } from "../lib/scroll-memory";
 import { useAgentSessions, useFullAgentSessions } from "../lib/sessions";
-import type { FoldedCounts } from "../lib/folded-counts";
 import { useHubUnreachable, useStore } from "../lib/store";
 import { conversationTitle, newestFirst } from "./assistant/conversations";
 import { sameManager, useShownManager } from "../lib/manager-choice";
 import type { Session } from "../lib/types";
 import { cx, EASE, Menu } from "../ui/atoms";
-import { StateTally, StatusMark } from "../ui/StatusMark";
 import { Icon } from "../ui/icons";
 import { HubNoticeLine as HubNoticeLineContent } from "./agents/HubNoticeRow";
 import type { MenuAt } from "../ui/menu-model";
@@ -50,9 +48,9 @@ import { useAgentListFilters } from "../lib/agent-list-filters";
 import { indexDerivedByConversation } from "../lib/conversation-derived";
 import { NoComputers, useAddComputer } from "./machines/AddComputerEntry";
 import { SectionAdd } from "./SectionAdd";
-import { BADGE_CLASS, DOT_CLASS, type GoFn, GROUP_FILL, GroupCount, HISTORY_ICON, morePagesMenu, type NavPage, pageIconStyle, pageLabel, type RegFn, type RowMenuFn, Section, SECTION_TITLE, TITLE_ICON_TOUCH, useActiveKey, useGo, useNavPages } from "./SidebarParts";
+import { BADGE_CLASS, DOT_CLASS, type GoFn, GROUP_FILL, HISTORY_ICON, morePagesMenu, type NavPage, pageIconStyle, pageLabel, type RegFn, type RowMenuFn, Section, TITLE_ICON_TOUCH, useActiveKey, useGo, useNavPages } from "./SidebarParts";
 import { NavPageIcon } from "./extensions/NavPageIcon";
-import { InGroupFill, InSidebarRoot, NavRow, PersonalAgents, PersonaRow, SessionRow, SubHeading, unreadShown } from "./SidebarRows";
+import { InGroupFill, InSidebarRoot, NavRow, PersonalAgents, PersonaRow, SessionRow, unreadShown } from "./SidebarRows";
 import type { WorkspaceTreeActions } from "./SidebarTree";
 import { CollapseButton, PagesTally } from "./SidebarRail";
 import type { PageSection } from "../lib/sidebar-pages";
@@ -252,38 +250,9 @@ function personaChatState(c: Session) {
   return state;
 }
 
-function priorityConversation(c: Session, activeKey: string): boolean {
-  const state = personaChatState(c);
-  return state === "working" || state === "needs_you" || activeKey === `j:${c.session_id}`;
-}
-
-function PersonaChatFold({ label, rows, activeKey, renderRow }: { label: string; rows: Session[]; activeKey: string; renderRow: (c: Session) => React.ReactNode }) {
-  const priority = rows.filter((c) => priorityConversation(c, activeKey));
-  const [expanded, setExpanded] = useState<boolean>();
-  const open = expanded ?? priority.length > 0;
-  if (!rows.length) return null;
-  const counts: FoldedCounts = { needs_you: 0, working: 0, unread: 0, bg_waiting: 0 };
-  for (const row of rows) {
-    const state = personaChatState(row);
-    if (state === "needs_you" || state === "working" || state === "unread") counts[state]++;
-  }
-  const shown = open ? [...priority, ...rows.filter((c) => !priorityConversation(c, activeKey))] : priority;
-  return (
-    <div className="sidebar-indent">
-      <SubHeading label={label} folded={!open} onToggle={() => setExpanded(!open)} tally={
-        <>
-          <StateTally counts={counts} chats />
-          <GroupCount n={rows.length} label={t("sidebar.unarchived_chat_count", { count: rows.length })} />
-        </>
-      } />
-      {shown.map(renderRow)}
-    </div>
-  );
-}
-
-function UnreadTally({ n }: { n: number }) {
-  return n > 0 ? <StateTally chats counts={{ needs_you: 0, working: 0, bg_waiting: 0, unread: n }} /> : null;
-}
+const SIDEBAR_PRIMARY_TAB_KEY = "persona.sidebarPrimaryTab";
+type PrimaryTab = "chats" | "dispatched" | "local";
+type ChatSubTab = "mine" | "continuations" | "tasks";
 
 export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActions, active = true, hideCollapse = false }: { route: Route; onSearch: () => void; onNewAgent: () => void; onNavigate?: () => void; workspaceActions?: WorkspaceTreeActions; active?: boolean; hideCollapse?: boolean }) {
   const bindings = useBindings();
@@ -395,27 +364,73 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
     return { ...tgt, todo: freshTodo, title: freshTodo?.title || tgt.title };
   }, [derivedPopover, conversationOf, scopedTodos]);
   const chats = !!assistant;
+  const todosSupported = useStore((s) => s.todosSupported);
+  const hubUnreachable = useHubUnreachable();
+  const dimFilters = useAgentListFilters();
+  const hasDimFilter = hasActiveDimensionFilters(dimFilters);
+  const [includeDispatched, setIncludeDispatched] = useState(false);
+  const toggleIncludeDispatched = useCallback(() => setIncludeDispatched((v) => !v), []);
+  const fullWorkTab = useFullAgentSessions(true);
+  const rawWorkSessions = fullWorkTab.loaded || fullWorkTab.sessions.length > 0 ? fullWorkTab.sessions : agentSessions;
+  const scopedWorkSessions = useScoped(rawWorkSessions);
+  const dispatchedModel = useMemo(
+    () => buildDispatchedTasksModel({ sessions: scopedWorkSessions, todos: scopedTodos }),
+    [scopedWorkSessions, scopedTodos],
+  );
+  const localOnly = useMemo(
+    () => ({ includeDispatched, onToggleIncludeDispatched: toggleIncludeDispatched, dispatchedKeys: dispatchedModel.dispatchedKeys }),
+    [includeDispatched, toggleIncludeDispatched, dispatchedModel.dispatchedKeys],
+  );
   const [convMenu, setConvMenu] = useState<{ s: Session; anchor: HTMLElement; at?: MenuAt; main?: boolean } | null>(null);
   const onConvMenu = useCallback<RowMenuFn>((s, anchor, at) => setConvMenu((m) => (!at && m?.anchor === anchor ? null : { s, anchor, at })), []);
   const onMainMenu = useCallback<RowMenuFn>((s, anchor, at) => setConvMenu((m) => (!at && m?.anchor === anchor ? null : { s, anchor, at, main: true })), []);
   if (convMenu?.main && convMenu.s.session_id !== assistant?.main) setConvMenu(null);
-  const groupedChats = [...continuations, ...tasks];
   const mainlineShown = [...pinnedChats, ...pinnedTagGroups.flatMap((g) => g.items), ...recent];
-  const [personaFolded, togglePersona] = useFolded("persona", false, {
-    holds: activeKey === "history"
-      || activeKey === "j:new"
-      || mainlineShown.some((c) => activeKey === `j:${c.session_id}`)
-      || groupedChats.some((c) => priorityConversation(c, activeKey)),
-  });
   const [recentFolded, toggleRecent] = useFolded("recent-chats", false, { holds: recent.some((c) => activeKey === `j:${c.session_id}`) });
-  const unreadChats = mainlineShown.filter(unreadShown).length;
-  const visibleChatIds = [
-    ...pinnedTagGroups.flatMap((g) => (isTagGroupFolded(g.tag) ? [] : g.items.map((c) => c.session_id))),
-    ...(recentFolded ? [] : recent.map((c) => c.session_id)),
-  ];
-  const leaderTotal = visibleSectionCounts(counts, pinnedChats.map((c) => c.session_id), visibleChatIds);
+  const [chatSubTab, setChatSubTab] = useState<ChatSubTab>("mine");
+  const effectiveChatSubTab: ChatSubTab = chatSubTab === "continuations" && continuations.length === 0
+    ? "mine"
+    : chatSubTab === "tasks" && tasks.length === 0
+      ? "mine"
+      : chatSubTab;
+  const { chatsActiveCount, chatsBadgeCount } = useMemo(() => {
+    const activeCount = listedChats.filter((c) => {
+      const st = personaChatState(c);
+      return st === "working" || st === "needs_you";
+    }).length;
+    const unreadCount = listedChats.filter(unreadShown).length;
+    return { chatsActiveCount: activeCount, chatsBadgeCount: activeCount > 0 ? activeCount : unreadCount };
+  }, [listedChats]);
   const { nav, track, reg, hover, highlight } = useGlide(activeKey);
   const go = useGo(onNavigate);
+  const [savedPrimaryTab, setSavedPrimaryTab] = useState<PrimaryTab>(() => {
+    if (hasDimFilter) return "local";
+    const raw = storedValue(SIDEBAR_PRIMARY_TAB_KEY);
+    if (raw === "chats" || raw === "dispatched" || raw === "local") return raw;
+    return chats ? "chats" : "dispatched";
+  });
+  const prevDimFilter = useRef(hasDimFilter);
+  useEffect(() => {
+    const was = prevDimFilter.current;
+    prevDimFilter.current = hasDimFilter;
+    if (!was && hasDimFilter) {
+      storeValue(SIDEBAR_PRIMARY_TAB_KEY, "local");
+      setSavedPrimaryTab("local");
+    }
+  }, [hasDimFilter]);
+  const showWorkTabs = active && !(narrow && route.name === "agent-list");
+  const primaryTab: PrimaryTab = !chats && savedPrimaryTab === "chats"
+    ? (todosSupported === false ? "local" : "dispatched")
+    : !showWorkTabs && chats
+      ? "chats"
+      : todosSupported === false && savedPrimaryTab === "dispatched"
+        ? "local"
+        : savedPrimaryTab;
+  const choosePrimaryTab = useCallback((tab: PrimaryTab) => {
+    storeValue(SIDEBAR_PRIMARY_TAB_KEY, tab);
+    setSavedPrimaryTab(tab);
+    hover(null);
+  }, [hover]);
 
   const chatRow = (c: Session, showState = false) => {
     const count = counts.get(c.session_id);
@@ -444,8 +459,7 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
     allChatsOpen: allChats !== null,
     onToggleAllChats: narrow ? undefined : toggleAllChats,
   };
-  const continuationFold = <PersonaChatFold label={t("sidebar.continuation_chats")} rows={continuations} activeKey={activeKey} renderRow={(c) => chatRow(c, true)} />;
-  const taskFold = <PersonaChatFold label={originLabel("task")} rows={tasks} activeKey={activeKey} renderRow={(c) => chatRow(c, true)} />;
+  const showPrimaryTabBar = (chats ? 1 : 0) + (showWorkTabs ? (todosSupported !== false ? 2 : 1) : 0) > 1;
 
   return (
     <InSidebarRoot.Provider value>
@@ -484,78 +498,234 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
           .filter((g) => g.id && g.pages.length > 0)
           .map((g) => <PageGroup showHubNotice={active} key={g.id} group={g} reg={reg} hover={hover} activeKey={activeKey} go={go} />)}
 
-        {chats && (
-          <div className="mt-2 border-t border-line pt-2">
-          <Section
-            top
-            first
-            title={<span className={SECTION_TITLE}>{t("sidebar.persona_chats")}</span>}
-            folded={personaFolded}
-            onToggle={togglePersona}
-            pinned={<>
-              <div className="mb-1"><PersonaRow {...mainChat} row /></div>
-              {(!personaFolded || continuations.some((c) => priorityConversation(c, activeKey))) && continuationFold}
-              {personaFolded && tasks.some((c) => priorityConversation(c, activeKey)) && taskFold}
-            </>}
-            right={
-              <>
-                {(countsLabel(leaderTotal, t) || userCheckLabel(leaderTotal, t) || (personaFolded && leaderTotal.running)) && (
-                  <span data-direction-counts data-running={leaderTotal.running || undefined} className="flex min-w-0 items-center gap-1 text-[11px] tabular-nums text-ink-3">
-                    {leaderTotal.running && <StatusMark state="working" size="sm" />}
-                    {countsLabel(leaderTotal, t) && <span className="truncate font-semibold text-attention">{countsLabel(leaderTotal, t)}</span>}
-                    {countsLabel(leaderTotal, t) && userCheckLabel(leaderTotal, t) && <span aria-hidden>·</span>}
-                    {userCheckLabel(leaderTotal, t) && <span data-direction-user-check className="truncate">{userCheckLabel(leaderTotal, t)}</span>}
-                  </span>
-                )}
-                {personaFolded && <UnreadTally n={unreadChats} />}
-                {tagFiltersSupported && (
-                  <SectionAdd
-                    icon="tag"
-                    label={t("sidebar.tag_groups_customize")}
-                    active={editingTagGroups}
-                    className={!hasPinnedTags && !editingTagGroups ? "opacity-0 group-hover/sec:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100" : undefined}
-                    onClick={() => {
-                      if (personaFolded) togglePersona();
-                      setArranging(false);
-                      setEditingTagGroups((v) => !v);
-                    }}
-                  />
-                )}
+        {(chats || showWorkTabs) && (
+          <div data-sidebar-workspace className="mt-2 border-t border-line pt-2">
+            {chats && (
+              <div className="mb-1.5 flex items-center gap-0.5">
+                <div className="min-w-0 flex-1"><PersonaRow {...mainChat} row /></div>
                 <SectionAdd icon="compose" label={t("sidebar.new_chat")} to={{ name: "persona-new" }} go={go} active={activeKey === "j:new"} />
-              </>
-            }
-          >
-            {editingTagGroups && tagFiltersSupported && (
-              <Suspense fallback={null}>
-                <SidebarTagGroupsEditor filters={assistant?.conversation_tag_filters} chats={ownChats} customized={tagFiltersCustomized} onClose={() => setEditingTagGroups(false)} />
-              </Suspense>
-            )}
-            {mainlineShown.length > 0 && <InGroupFill.Provider value>
-              <div className={GROUP_FILL}>
-                {pinnedChats.map((c) => chatRow(c))}
-                {arranging && ownChats.length > 0 ? (
-                  <Suspense fallback={null}>
-                    <SidebarConversationArrange rows={ownChats} row={chatRow} onClose={() => setArranging(false)} />
-                  </Suspense>
-                ) : hasPinnedTags ? (
-                  <Suspense fallback={null}>
-                    <SidebarTagGroups
-                      groups={pinnedTagGroups}
-                      recent={recent}
-                      isGroupFolded={isTagGroupFolded}
-                      onToggleGroup={toggleTagGroup}
-                      recentFolded={recentFolded}
-                      onToggleRecent={toggleRecent}
-                      counts={counts}
-                      renderRow={(c) => chatRow(c)}
-                      allChatsRow={null}
-                    />
-                  </Suspense>
-                ) : recent.map((c) => chatRow(c))}
               </div>
-            </InGroupFill.Provider>}
-            {!personaFolded && taskFold}
-          </Section>
+            )}
+
+            {showPrimaryTabBar && (
+              <div role="tablist" data-primary-tabs className="mb-1.5 flex min-w-0 items-center gap-0.5 rounded-[8px] bg-hover p-0.5">
+                {chats && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={primaryTab === "chats"}
+                    data-primary-tab="chats"
+                    onClick={() => choosePrimaryTab("chats")}
+                    className={cx(
+                      "flex h-7 min-w-0 flex-[0.82] items-center justify-center gap-1 rounded-[6px] px-1.5 text-[12px] transition-colors",
+                      primaryTab === "chats" ? "bg-surface font-medium text-ink shadow-hairline" : "text-ink-2 hover:text-ink",
+                    )}
+                  >
+                    <span className="truncate">{t("sidebar.camp_chats")}</span>
+                    {chatsBadgeCount > 0 && (
+                      <span className={cx("shrink-0 rounded-full bg-field px-1.5 text-[10.5px] font-medium tabular-nums", chatsActiveCount > 0 ? "text-orange" : "text-ink-2")}>
+                        {chatsBadgeCount}
+                      </span>
+                    )}
+                  </button>
+                )}
+                {showWorkTabs && todosSupported !== false && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={primaryTab === "dispatched"}
+                    data-primary-tab="dispatched"
+                    data-work-tab="dispatched"
+                    onClick={() => choosePrimaryTab("dispatched")}
+                    className={cx(
+                      "flex h-7 min-w-0 flex-[1.09] items-center justify-center gap-1 rounded-[6px] px-1.5 text-[12px] transition-colors",
+                      primaryTab === "dispatched" ? "bg-surface font-medium text-ink shadow-hairline" : "text-ink-2 hover:text-ink",
+                    )}
+                  >
+                    <span className="truncate">{t("sidebar.camp_dispatched")}</span>
+                    {dispatchedModel.activeBadgeCount > 0 && (
+                      <span className="shrink-0 rounded-full bg-field px-1.5 text-[10.5px] font-medium text-ink-2 tabular-nums">
+                        {dispatchedModel.activeBadgeCount}
+                      </span>
+                    )}
+                  </button>
+                )}
+                {showWorkTabs && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={primaryTab === "local"}
+                    data-primary-tab="local"
+                    data-work-tab="local"
+                    onClick={() => choosePrimaryTab("local")}
+                    className={cx(
+                      "flex h-7 min-w-0 flex-[1.09] items-center justify-center gap-1 rounded-[6px] px-1.5 text-[12px] transition-colors",
+                      primaryTab === "local" ? "bg-surface font-medium text-ink shadow-hairline" : "text-ink-2 hover:text-ink",
+                    )}
+                  >
+                    <span className="truncate">{t("sidebar.camp_local")}</span>
+                    {dispatchedModel.localActiveCount > 0 && (
+                      <span className="shrink-0 rounded-full bg-field px-1.5 text-[10.5px] font-medium text-ink-2 tabular-nums">
+                        {dispatchedModel.localActiveCount}
+                      </span>
+                    )}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {chats && primaryTab === "chats" && (
+              <div data-sidebar-chats-panel className="flex flex-col gap-1.5">
+                <div className="flex items-center gap-1 border-b border-line/70 px-1">
+                  <div role="tablist" data-chat-sub-tabs className="flex min-w-0 flex-1 items-center gap-3">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={effectiveChatSubTab === "mine"}
+                      data-chat-sub-tab="mine"
+                      onClick={() => setChatSubTab("mine")}
+                      className={cx(
+                        "relative -mb-px flex h-7 shrink-0 items-center gap-1 border-b-2 px-0.5 text-[12px] transition-colors",
+                        effectiveChatSubTab === "mine" ? "border-ink font-medium text-ink" : "border-transparent text-ink-3 hover:text-ink-2",
+                      )}
+                    >
+                      <span>{t("sidebar.chat_tab_mine")}</span>
+                    </button>
+                    {continuations.length > 0 && (
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={effectiveChatSubTab === "continuations"}
+                        data-chat-sub-tab="continuations"
+                        onClick={() => setChatSubTab("continuations")}
+                        className={cx(
+                          "relative -mb-px flex h-7 shrink-0 items-center gap-1 border-b-2 px-0.5 text-[12px] transition-colors",
+                          effectiveChatSubTab === "continuations" ? "border-ink font-medium text-ink" : "border-transparent text-ink-3 hover:text-ink-2",
+                        )}
+                      >
+                        <span>{t("sidebar.chat_tab_continuations")}</span>
+                        <span className={cx("text-[11px] tabular-nums", effectiveChatSubTab === "continuations" ? "text-ink-2" : "text-ink-3/80")}>{continuations.length}</span>
+                      </button>
+                    )}
+                    {tasks.length > 0 && (
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={effectiveChatSubTab === "tasks"}
+                        data-chat-sub-tab="tasks"
+                        onClick={() => setChatSubTab("tasks")}
+                        className={cx(
+                          "relative -mb-px flex h-7 shrink-0 items-center gap-1 border-b-2 px-0.5 text-[12px] transition-colors",
+                          effectiveChatSubTab === "tasks" ? "border-ink font-medium text-ink" : "border-transparent text-ink-3 hover:text-ink-2",
+                        )}
+                      >
+                        <span>{t("sidebar.chat_tab_tasks")}</span>
+                        <span className={cx("text-[11px] tabular-nums", effectiveChatSubTab === "tasks" ? "text-ink-2" : "text-ink-3/80")}>{tasks.length}</span>
+                      </button>
+                    )}
+                  </div>
+                  {tagFiltersSupported && effectiveChatSubTab === "mine" && (
+                    <SectionAdd
+                      icon="tag"
+                      label={t("sidebar.tag_groups_customize")}
+                      active={editingTagGroups}
+                      className={!hasPinnedTags && !editingTagGroups ? "opacity-0 group-hover/sec:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100" : undefined}
+                      onClick={() => {
+                        setArranging(false);
+                        setEditingTagGroups((v) => !v);
+                      }}
+                    />
+                  )}
+                </div>
+
+                {effectiveChatSubTab === "mine" && (
+                  <>
+                    {editingTagGroups && tagFiltersSupported && (
+                      <Suspense fallback={null}>
+                        <SidebarTagGroupsEditor filters={assistant?.conversation_tag_filters} chats={ownChats} customized={tagFiltersCustomized} onClose={() => setEditingTagGroups(false)} />
+                      </Suspense>
+                    )}
+                    {mainlineShown.length > 0 ? (
+                      <InGroupFill.Provider value>
+                        <div className={GROUP_FILL}>
+                          {pinnedChats.map((c) => chatRow(c))}
+                          {arranging && ownChats.length > 0 ? (
+                            <Suspense fallback={null}>
+                              <SidebarConversationArrange rows={ownChats} row={chatRow} onClose={() => setArranging(false)} />
+                            </Suspense>
+                          ) : hasPinnedTags ? (
+                            <Suspense fallback={null}>
+                              <SidebarTagGroups
+                                groups={pinnedTagGroups}
+                                recent={recent}
+                                isGroupFolded={isTagGroupFolded}
+                                onToggleGroup={toggleTagGroup}
+                                recentFolded={recentFolded}
+                                onToggleRecent={toggleRecent}
+                                counts={counts}
+                                renderRow={(c) => chatRow(c)}
+                                allChatsRow={null}
+                              />
+                            </Suspense>
+                          ) : recent.map((c) => chatRow(c))}
+                        </div>
+                      </InGroupFill.Provider>
+                    ) : (
+                      <p className="px-2 py-3 text-center text-[12px] text-ink-3">{t("sidebar.no_match")}</p>
+                    )}
+                  </>
+                )}
+
+                {effectiveChatSubTab === "continuations" && (
+                  <InGroupFill.Provider value>
+                    <div className={GROUP_FILL}>
+                      {continuations.map((c) => chatRow(c, true))}
+                    </div>
+                  </InGroupFill.Provider>
+                )}
+
+                {effectiveChatSubTab === "tasks" && (
+                  <InGroupFill.Provider value>
+                    <div className={GROUP_FILL}>
+                      {tasks.map((c) => chatRow(c, true))}
+                    </div>
+                  </InGroupFill.Provider>
+                )}
+              </div>
+            )}
+
+            {showWorkTabs && primaryTab === "dispatched" && (
+              <div data-sidebar-agents>
+                <DispatchedTasksPanel
+                  model={dispatchedModel}
+                  activeKey={activeKey}
+                  activePopoverKey={derivedPopover?.target.kind === "task" ? derivedPopover.target.key : undefined}
+                  onOpenTask={narrow ? undefined : onOpenTaskPopover}
+                  onNavigate={onNavigate}
+                  trailing={!workBrowserReady ? <AgentsAdd onNewAgent={onNewAgent} onNavigate={onNavigate} className={TITLE_ICON_TOUCH} /> : undefined}
+                />
+              </div>
+            )}
+
+            {showWorkTabs && primaryTab === "local" && (
+              <div data-sidebar-agents>
+                <Suspense fallback={<p className="px-2 py-2 text-[12px] text-ink-3">{t("sidebar.loading")}</p>}>
+                  <LocalAgentsTab
+                    workspaceActions={workspaceActions}
+                    reg={reg}
+                    hover={hover}
+                    activeKey={activeKey}
+                    go={go}
+                    onNewAgent={onNewAgent}
+                    onNavigate={onNavigate}
+                    add={!workBrowserReady}
+                    foldable
+                    localOnly={localOnly}
+                    hubUnreachable={hubUnreachable}
+                  />
+                </Suspense>
+              </div>
+            )}
           </div>
         )}
 
@@ -565,23 +735,6 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
         <PersonalAgents reg={reg} hover={hover} activeKey={activeKey} go={go} />
 
         {active && workBrowserReady && <PendingAgents route={route} reg={reg} hover={hover} go={go} onNewAgent={onNewAgent} onNavigate={onNavigate} />}
-        {active && !(narrow && route.name === "agent-list") && (
-          <div className="mt-4 border-t border-line pt-2">
-            <AgentsBlock
-              reg={reg}
-              hover={hover}
-              activeKey={activeKey}
-              go={go}
-              onNewAgent={onNewAgent}
-              onNavigate={onNavigate}
-              workspaceActions={workspaceActions}
-              foldable
-              add={!workBrowserReady}
-              onOpenTaskPopover={narrow ? undefined : onOpenTaskPopover}
-              activeTaskPopoverKey={derivedPopover?.target.kind === "task" ? derivedPopover.target.key : undefined}
-            />
-          </div>
-        )}
         {!workBrowserReady && <NavRow k="terminal" reg={reg} hover={hover} active={activeKey === "terminal"} to={{ name: "terminal" }} go={go} label={t("work-entry.title")} icon={HISTORY_ICON} />}
         </div>
       </div>
@@ -599,8 +752,8 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
               at={convMenu.at}
               onClose={() => setConvMenu(null)}
               onNavigate={onNavigate}
-              onArrange={ownChats.includes(activeSession) ? () => { setEditingTagGroups(false); setArranging(true); } : undefined}
-              onEditTagGroups={tagFiltersSupported ? () => { if (personaFolded) togglePersona(); setArranging(false); setEditingTagGroups(true); } : undefined}
+              onArrange={ownChats.includes(activeSession) ? () => { setChatSubTab("mine"); setEditingTagGroups(false); setArranging(true); } : undefined}
+              onEditTagGroups={tagFiltersSupported ? () => { setChatSubTab("mine"); setArranging(false); setEditingTagGroups(true); } : undefined}
             />
           </Suspense>
         );
@@ -853,6 +1006,7 @@ function AgentsBlock(props: AgentsBlockProps) {
           activePopoverKey={props.activeTaskPopoverKey}
           onOpenTask={props.onOpenTaskPopover}
           onNavigate={props.onNavigate}
+          trailing={props.add ? <AgentsAdd onNewAgent={props.onNewAgent} onNavigate={props.onNavigate} className={TITLE_ICON_TOUCH} /> : undefined}
         />
       </div>
     );

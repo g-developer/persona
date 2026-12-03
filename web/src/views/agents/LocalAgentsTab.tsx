@@ -5,7 +5,7 @@ import { t } from "../../i18n";
 import { AGENT_ARCHIVES_FEATURE } from "../../lib/agent-archives";
 import { applyDimensionFilters, buildAgentFacets, DEFAULT_DIMENSION_FILTERS, hasActiveDimensionFilters, type AgentDimensionFilters, type AgentFacetCounts } from "../../lib/agent-chatlist-filter";
 import { setChatList, useChatList } from "../../lib/agent-chat-list";
-import { AGENT_FILTERS, agentFilter, applyFilter, arrangeSpaces, extendKept, filterCounts, isAgentIntroduced, isBotmux, isSpaceMuted, matchesFilter, matchingKeys, removeKept, shownFilters, unreadOf, withoutBotmux, type AgentFilter, type FilterCounts } from "../../lib/agent-filter";
+import { AGENT_FILTERS, applyFilter, arrangeSpaces, extendKept, filterCounts, isAgentIntroduced, isBotmux, isSpaceMuted, matchesFilter, matchingKeys, removeKept, shownFilters, unreadOf, withoutBotmux, type AgentFilter, type FilterCounts } from "../../lib/agent-filter";
 import { agentGrouping, AGENT_GROUPINGS, buildAgentGroups, buildSpaces, heldPlace, HIGHLIGHTS_GROUPING, isAtsTaskSession, isHeldSeen, isQuiet, needsSeenOf, sessionHost, splitAgentSessions, type AgentGroup, type AgentGrouping, type OrdinaryAgentGrouping, type Space } from "../../lib/agent-groups";
 import { pagedFilterOf, setAgentListFilters, useAgentListFilters } from "../../lib/agent-list-filters";
 import { activityOrder, priorityOrder, priorityTrees, useActivityDates, useActivityRanks } from "../../lib/agent-sort";
@@ -56,7 +56,6 @@ import { Icon, type IconName } from "../../ui/icons";
 import { ListError } from "../../ui/ListError";
 import { SESSION_LIST_STYLE } from "../../ui/list-metrics";
 import type { MenuAt } from "../../ui/menu-model";
-import { SegmentedTrack } from "../../ui/Segmented";
 import { StateTally, StatusMark } from "../../ui/StatusMark";
 import { AgentRowMenu, MarkSeenDialog as MarkSeenDialogContent, NodeMenu, SpaceMenu } from "../AgentMenus";
 import { DeleteSessionDialog, RenameDialog, RenameSpaceDialog } from "../chat/SessionDialogs";
@@ -80,6 +79,9 @@ export interface LocalOnlyOptions {
   onToggleIncludeDispatched: () => void;
   dispatchedKeys: ReadonlySet<string>;
 }
+
+// Default to active/running sessions on every fresh load rather than "all" (and remember within the page session).
+let sessionAgentFilter: AgentFilter = "working";
 
 export interface LocalAgentsTabProps {
   workspaceActions?: WorkspaceTreeActions;
@@ -413,13 +415,13 @@ function BoundedAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate,
   const heldAt = useHeldVersion();
   // eslint-disable-next-line react-hooks/exhaustive-deps -- heldAt: heldSidesOf reads the held rows, which it versions
   const holdCounts = useCallback((counts: ListCounts, rows: readonly Session[]) => heldCounts(counts, rows, seenMarks, Date.now(), heldSidesOf), [seenMarks, heldAt]);
-  const [savedFilter, setFilter] = useState(() => agentFilter(storedValue("persona.agentFilter")));
+  const [savedFilter, setFilter] = useState<AgentFilter>(() => sessionAgentFilter);
   const [larkCount, setLarkCount] = useState<number>();
   const [confirmSeen, setConfirmSeen] = useState<{ list: Session[]; release?: Session[] } | null>(null);
   const reportCounts = useCallback((counts: FilterCounts | undefined) => setLarkCount(counts?.feishu), []);
   const filter = (botmuxHidden || larkCount === 0) && savedFilter === "feishu" ? "all" : savedFilter;
   const chooseFilter = useCallback((f: AgentFilter) => {
-    storeValue("persona.agentFilter", f);
+    sessionAgentFilter = f;
     setFilter(f);
     releaseAllSeen(needsSeenOf(runtimeAgents.getSnapshot().rows, getState().mutes));
     hover(null);
@@ -711,7 +713,7 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
   const agentRepos = useAgentReposModule(shownGrouping === "repo");
   const availableGroupings = useGroupings();
   const listMenu = useMenu();
-  const [savedFilter, setFilter] = useState(() => agentFilter(storedValue("persona.agentFilter")));
+  const [savedFilter, setFilter] = useState<AgentFilter>(() => sessionAgentFilter);
   const [kept, setKept] = useState<ReadonlySet<string>>(() => new Set());
   const showEmptyWorkspaces = useShowEmptyWorkspaces();
   const botmuxHidden = useBotmuxHidden();
@@ -843,7 +845,7 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
   const filterInputs = useRef({ live, mutes, needsSeen });
   useLayoutEffect(() => { filterInputs.current = { live, mutes, needsSeen }; }, [live, mutes, needsSeen]);
   const choose = useCallback((f: AgentFilter) => {
-    storeValue("persona.agentFilter", f);
+    sessionAgentFilter = f;
     setFilter(f);
     const hideNext = f === "unread";
     setKept(matchingKeys(filterInputs.current.live, f, filterInputs.current.mutes, hideNext));
@@ -1152,9 +1154,8 @@ const FilterBar = memo(function FilterBar({ selection, counts, onChoose, unreadC
   const showMarkSeen = Boolean(onMarkAllSeen && unreadCount > 0);
   if (keys.length < 2 && !showBotmuxChip && !showMarkSeen) return null;
   return (
-    <div className="mt-1.5 flex items-center gap-1 px-1">
-      <div className="scrollbar-none flex min-w-0 flex-1 gap-0.5 overflow-x-auto" style={CHIPS_FADE}>
-        {keys.length > 1 && <SegmentedTrack role="radiogroup" label={t("sidebar.quick_filters")} className="inline-flex shrink-0 items-center gap-0.5 rounded-full p-0.5" thumbClassName="rounded-full">
+    <div className="mt-1 flex items-center gap-1 border-b border-line/70 px-1">
+      <div role="radiogroup" aria-label={t("sidebar.quick_filters")} className="scrollbar-none flex min-w-0 flex-1 items-center gap-2.5 overflow-x-auto" style={CHIPS_FADE}>
         {keys.map((k) => {
           const f = AGENT_FILTERS.find((x) => x.key === k)!;
           const on = k === selection;
@@ -1166,21 +1167,23 @@ const FilterBar = memo(function FilterBar({ selection, counts, onChoose, unreadC
               role="radio"
               aria-checked={on}
               data-selected={on}
+              data-filter-key={k}
               aria-label={n === undefined ? f.label : `${f.label} ${n}`}
               title={f.label}
               onClick={() => onChoose(k)}
               className={cx(
-                "touch-hit relative z-[1] flex h-6 items-center gap-1 whitespace-nowrap rounded-full px-[7px] text-[11.5px] transition-colors duration-150",
-                on ? "font-medium text-ink" : "text-ink-2 hover:text-ink",
+                "touch-hit relative -mb-px flex h-7 shrink-0 items-center gap-1 whitespace-nowrap border-b-2 px-0.5 text-[12px] transition-colors",
+                on ? "border-ink font-medium text-ink" : "border-transparent text-ink-3 hover:text-ink-2",
               )}
             >
               {f.state && <StatusMark state={f.state} size="sm" waiting={k === "bg_waiting"} />}
-              {(on || !f.state) && f.label}
-              {n !== undefined && <span className={cx("tabular-nums", on ? "text-ink-2" : "text-ink-3")}>{n}</span>}
+              <span>{f.label}</span>
+              {n !== undefined && (n > 0 || k === "working") && (
+                <span className={cx("tabular-nums text-[11px]", on ? "text-ink-2" : "text-ink-3/80")}>{n}</span>
+              )}
             </button>
           );
         })}
-        </SegmentedTrack>}
         {showBotmuxChip && <Suspense fallback={null}><BotmuxModeChip mode={botmuxMode} disabled={!editable} /></Suspense>}
         <span aria-hidden className="w-4 shrink-0" />
       </div>

@@ -22,7 +22,6 @@ import { useChildSessions } from "../../lib/use-child-sessions";
 import { cx } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { StatusMark } from "../../ui/StatusMark";
-import { Chip } from "../inbox/InboxParts";
 
 const WIDTH = 340;
 const GAP = 6;
@@ -65,7 +64,7 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
   const panel = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<FilterKind>("all");
+  const [filter, setFilter] = useState<FilterKind>("active");
   const [olderOpen, setOlderOpen] = useState(false);
   const [at, setAt] = useState(0);
   const [place, setPlace] = useState<{ left: number; top: number; maxHeight: number } | null>(null);
@@ -156,7 +155,7 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
     const top = Math.max(8, Math.min(row.top - 24, innerHeight - tall - 8));
     setPlace({ left: Math.min(side.right + GAP, innerWidth - WIDTH - 8), top, maxHeight: innerHeight - top - 8 });
     setQuery("");
-    setFilter("all");
+    setFilter("active");
     setOlderOpen(false);
     setAt(0);
   }, [open, anchor, targetKey]);
@@ -310,15 +309,59 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
           />
         </label>
       </div>
-      {(derivedActiveCount > 0 || showTodosSection) && (
-        <div role="group" aria-label={t("assistant-history.derived_popover_title")} className="flex flex-wrap gap-1.5 px-2 pb-1">
-          <Chip on={filter === "all"} onClick={() => { setFilter("all"); setAt(0); }}>{t("assistant-history.derived_filter_all")}</Chip>
-          {derivedActiveCount > 0 && (
-            <Chip on={filter === "active"} onClick={() => { setFilter("active"); setAt(0); }}>{t("assistant-history.derived_filter_active")}</Chip>
-          )}
+      {(derivedTotal > 0 || derivedTodos.length > 0) && (
+        <div role="tablist" data-derived-filter-tabs aria-label={t("assistant-history.derived_popover_title")} className="flex items-center gap-3 border-b border-line/70 px-3">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={filter === "active"}
+            data-derived-tab="active"
+            onClick={() => { setFilter("active"); setAt(0); }}
+            className={cx(
+              "relative -mb-px flex h-7 shrink-0 items-center gap-1 border-b-2 px-0.5 text-[12px] transition-colors",
+              filter === "active" ? "border-ink font-medium text-ink" : "border-transparent text-ink-3 hover:text-ink-2",
+            )}
+          >
+            <StatusMark state="working" size="sm" />
+            <span>{t("assistant-history.derived_filter_active")}</span>
+            {derivedActiveCount > 0 && (
+              <span className={cx("text-[11px] tabular-nums", filter === "active" ? "text-ink-2" : "text-ink-3/80")}>{derivedActiveCount}</span>
+            )}
+          </button>
           {showTodosSection && (
-            <Chip on={filter === "todos"} onClick={() => { setFilter("todos"); setAt(0); }}>{t("assistant-history.derived_filter_todos")}</Chip>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={filter === "todos"}
+              data-derived-tab="todos"
+              onClick={() => { setFilter("todos"); setAt(0); }}
+              className={cx(
+                "relative -mb-px flex h-7 shrink-0 items-center gap-1 border-b-2 px-0.5 text-[12px] transition-colors",
+                filter === "todos" ? "border-ink font-medium text-ink" : "border-transparent text-ink-3 hover:text-ink-2",
+              )}
+            >
+              <span>{t("assistant-history.derived_filter_todos")}</span>
+              {derivedTodos.length > 0 && (
+                <span className={cx("text-[11px] tabular-nums", filter === "todos" ? "text-ink-2" : "text-ink-3/80")}>{derivedTodos.length}</span>
+              )}
+            </button>
           )}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={filter === "all"}
+            data-derived-tab="all"
+            onClick={() => { setFilter("all"); setAt(0); }}
+            className={cx(
+              "relative -mb-px flex h-7 shrink-0 items-center gap-1 border-b-2 px-0.5 text-[12px] transition-colors",
+              filter === "all" ? "border-ink font-medium text-ink" : "border-transparent text-ink-3 hover:text-ink-2",
+            )}
+          >
+            <span>{t("assistant-history.derived_filter_all")}</span>
+            {summaryCount > 0 && (
+              <span className={cx("text-[11px] tabular-nums", filter === "all" ? "text-ink-2" : "text-ink-3/80")}>{summaryCount}</span>
+            )}
+          </button>
         </div>
       )}
       <div role="listbox" aria-label={t("assistant-history.derived_popover_title")} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-1.5 pb-1.5">
@@ -351,7 +394,23 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
             {shownTodos.map(renderTodoRow)}
           </div>
         )}
-        {entries.length === 0 && <p className="px-2 py-6 text-center text-meta text-ink-3">{t("sidebar.no_match")}</p>}
+        {entries.length === 0 && (
+          filter === "active" && !query.trim() && (derivedTotal > 0 || derivedTodos.length > 0) ? (
+            <div className="flex items-center justify-center gap-2 px-2 py-6 text-meta text-ink-3">
+              <span>{t("assistant-history.derived_active_empty")}</span>
+              <button
+                type="button"
+                data-derived-show-all
+                onClick={() => { setFilter("all"); setAt(0); }}
+                className="touch-hit rounded-control px-1.5 py-0.5 text-meta font-medium text-accent-ink hover:bg-hover"
+              >
+                {t("sidebar.show_all")}
+              </button>
+            </div>
+          ) : (
+            <p className="px-2 py-6 text-center text-meta text-ink-3">{t("sidebar.no_match")}</p>
+          )
+        )}
       </div>
       {footerRoute && (
         <a
