@@ -56,5 +56,6 @@
   "derived_view_task": "查看任务详情",
   "derived_view_all_todos": "查看全部 {count} 个待办",
   "derived_summary": "{total} 项派生",
-  "derived_summary_active": "{active}/{total} 活跃"
+  "derived_summary_active": "{active}/{total} 活跃",
+  "derived_from_chat": "来自对话：{title}"
 }

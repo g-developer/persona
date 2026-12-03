@@ -107,7 +107,7 @@ const MarkSeenDialog = memo(MarkSeenDialogContent);
 
 const TITLE_COUNT = "text-[11px] tabular-nums leading-none";
 const PIN_BUTTON = cx("touch-hit relative z-10 flex shrink-0 items-center justify-center gap-0.5 rounded-[5px] hover:bg-hover hover:text-ink-2", TITLE_ICON_TOUCH);
-const GROUPING_TEXT_BTN = "touch-hit relative z-10 flex h-6 shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[5px] px-1.5 text-[11.5px] font-medium text-ink-3 transition-colors hover:bg-hover hover:text-ink-2";
+const GROUPING_TEXT_BTN = "touch-hit relative z-10 flex h-6 shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[5px] px-1 text-[11px] font-medium text-ink-3 transition-colors hover:bg-hover hover:text-ink-2";
 
 function PinnedAgentsButton({ onNavigate }: { onNavigate?: () => void }) {
   const hasPinned = useStore((s) => (s.pins?.sessions.length ?? 0) > 0);
@@ -557,7 +557,7 @@ function BoundedAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate,
           <PinnedAgentsButton onNavigate={onNavigate} />
           {!folded && quickFilters && <InlineStatusTabs selection={filter} counts={quickCounts} onChoose={chooseFilter} />}
         </div>
-        <div className="flex shrink-0 items-center gap-0.5">
+        <div className="flex shrink-0 items-center gap-0">
           {folded && <StateTally counts={tallyCounts} />}
           {!folded && <GroupingBar groupings={groupings} selection={grouping} onChoose={chooseGrouping} />}
           {!folded && (quickFilters || botmuxHidden) && <BotmuxInlineChip count={quickCounts.feishu} />}
@@ -952,7 +952,7 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
               <PinnedAgentsButton onNavigate={onNavigate} />
               <InlineStatusTabs selection={filter} counts={filterTotals} onChoose={choose} />
             </div>
-            <div className="flex shrink-0 items-center gap-0.5">
+            <div className="flex shrink-0 items-center gap-0">
               <GroupingBar groupings={availableGroupings} selection={shownGrouping} onChoose={chooseGroupingOutOfChatList} />
               <BotmuxInlineChip count={filterTotals.feishu} />
               {!snapshot && (filter === "unread" ? unreadShown.length : unreadLive.length) > 0 && (
@@ -1170,7 +1170,7 @@ const InlineStatusTabs = memo(function InlineStatusTabs({
       role="radiogroup"
       aria-label={t("sidebar.quick_filters")}
       data-local-status-tabs
-      className="flex min-w-0 flex-1 items-center gap-3 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
     >
       {keys.map((k) => {
         const f = AGENT_FILTERS.find((x) => x.key === k)!;

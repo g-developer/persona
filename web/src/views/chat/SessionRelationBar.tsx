@@ -55,10 +55,10 @@ export function SessionRelationBar({ session, assistant }: SessionRelationBarPro
   const derivedMenu = useMenu();
   const [olderOpen, setOlderOpen] = useState(false);
   const [derivedOlderOpen, setDerivedOlderOpen] = useState(false);
-  const crumbs: { label: string; to: Route; main?: boolean }[] = [];
-  if (root) crumbs.push({ label: root.label, to: relationRoute(root), main: true });
-  if (direct) crumbs.push({ label: direct.label, to: relationRoute(direct) });
-  if (todo) crumbs.push({ label: todo.title || t("session-relations.todo"), to: { name: "todos", id: todo.id, manager: todo.manager } });
+  const crumbs: { label: string; to: Route; kind: "main" | "chat" | "todo" }[] = [];
+  if (root) crumbs.push({ label: root.label, to: relationRoute(root), kind: "main" });
+  if (direct) crumbs.push({ label: direct.label, to: relationRoute(direct), kind: "chat" });
+  if (todo) crumbs.push({ label: todo.title || t("session-relations.todo"), to: { name: "todos", id: todo.id, manager: todo.manager }, kind: "todo" });
   const hasDerived = derivedTotal > 0 || derivedTodos.length > 0;
   if (!crumbs.length && siblingsTotal <= 1 && !hasDerived) return null;
 
@@ -119,12 +119,14 @@ export function SessionRelationBar({ session, assistant }: SessionRelationBarPro
   return (
     <nav aria-label={t("session-relations.navigation")} className="flex h-8 min-h-8 shrink-0 items-center justify-between gap-1 border-b border-line bg-page px-2 text-submeta">
       <ol className="flex min-w-0 flex-1 items-center gap-0.5">
-        {crumbs.map(({ label, to, main }, i) => (
+        {crumbs.map(({ label, to, kind }, i) => (
           <li key={href(to)} className="flex min-w-0 items-center gap-0.5">
             {i > 0 && <Icon name="chevronRight" size={11} className="shrink-0 text-ink-3" />}
             <a href={href(to)} onClick={(e) => onLinkClick(e, to)} title={label}
               className="flex h-7 min-w-0 items-center gap-1 rounded-control bg-field px-1.5 text-ink-2 hover:bg-hover hover:text-ink">
-              {main && <Icon name="arrowLeft" size={12} className="shrink-0" />}
+              {kind === "main" && <Icon name="arrowLeft" size={12} className="shrink-0" />}
+              {kind === "chat" && <Icon name="chat" size={11} className="shrink-0 text-ink-3" />}
+              {kind === "todo" && <Icon name="todo" size={11} className="shrink-0 text-ink-3" />}
               <span className="min-w-0 truncate">{label}</span>
             </a>
           </li>

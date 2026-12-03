@@ -56,5 +56,6 @@
   "derived_view_task": "タスク詳細を開く",
   "derived_view_all_todos": "すべての Todo（{count}）を見る",
   "derived_summary": "{total} 件派生",
-  "derived_summary_active": "{active}/{total} 実行中"
+  "derived_summary_active": "{active}/{total} 実行中",
+  "derived_from_chat": "派生元：{title}"
 }

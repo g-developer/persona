@@ -56,5 +56,6 @@
   "derived_view_task": "Open to-do details",
   "derived_view_all_todos": "View all {count} to-dos",
   "derived_summary": "{total} derived",
-  "derived_summary_active": "{active}/{total} active"
+  "derived_summary_active": "{active}/{total} active",
+  "derived_from_chat": "From chat: {title}"
 }
