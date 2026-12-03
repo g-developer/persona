@@ -231,6 +231,24 @@ func (c *runtimeCompaction) settle(failure string) {
 	}
 }
 
+// waitSilentCompaction waits for an in-flight silent runtime compaction to finish so callers
+// checking session status or delivering input do not race against background auto-compaction.
+func (n *Node) waitSilentCompaction(ctx context.Context, id string) error {
+	if n.runtimes == nil || id == "" {
+		return nil
+	}
+	active := n.runtimes.activeCompaction(id)
+	if active == nil || !active.silent {
+		return nil
+	}
+	select {
+	case <-active.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func (b *runtimeRegistry) settleCompaction(h *runtimeConn, id, failure string) bool {
 	if b == nil || h == nil || id == "" {
 		return false
@@ -240,6 +258,17 @@ func (b *runtimeRegistry) settleCompaction(h *runtimeConn, id, failure string) b
 	compact := b.compactions[id]
 	if compact == nil || compact.runtime != h || compact.state == nil || compact.state.State != proto.CompactionRunning {
 		return false
+	}
+	if compact.silent && compact.prevStatus != "" {
+		// Restore the idle status before unblocking waiters if session.compaction.settled arrived ahead of runtime.sessions.
+		h.mu.Lock()
+		for i := range h.sessions {
+			if h.sessions[i].SessionID == id && h.sessions[i].Status == proto.StatusWorking {
+				h.sessions[i].Status = compact.prevStatus
+				break
+			}
+		}
+		h.mu.Unlock()
 	}
 	compact.settle(failure)
 	return true

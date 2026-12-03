@@ -347,6 +347,104 @@ func TestAgyIdleAutoCompactWaitsForInFlightSweepBeforeAssistantInput(t *testing.
 	}
 }
 
+func TestAgyIdleAutoCompactWithPolicyChangeWaitsAndDelivers(t *testing.T) {
+	const newPolicy = "## Task supervision\nFollow up on open tasks."
+	for _, settleMode := range []string{"runtime_sessions", "compaction_settled_event"} {
+		t.Run(settleMode, func(t *testing.T) {
+			base := time.Date(2026, 12, 3, 8, 22, 0, 0, time.UTC)
+			n, hub := runtimeNode(t)
+			hub.mu.Lock()
+			hub.answer = func(method string, _ json.RawMessage) (any, error, bool) {
+				return map[string]string{"text": "- Example snapshot"}, nil, method == "assistant.context"
+			}
+			hub.mu.Unlock()
+			hello := assistantRuntimeHello()
+			hello["runtime"], hello["name"], hello["launcher"] = "agy", "Antigravity", "agy"
+			hello["caps"].(map[string]any)["supervision_policy"] = true
+			host := dialRuntime(t, n, hello)
+
+			clock := setAgyIdleClock(n, base)
+			sameAgyIdleThresholds(n)
+			cwd := filepath.Join(n.home, ".persona", "assistant")
+			n.state.put(runtimeCompactTestID, sessionState{Launcher: "agy", Cwd: cwd})
+			pushAgyRow(t, n, host, proto.Session{
+				SessionID: runtimeCompactTestID, Cwd: cwd, Status: proto.StatusDone, Rev: 1, ContextTokens: 250_000, UpdatedAt: base,
+			})
+
+			clock.set(base.Add(11 * time.Minute))
+			n.sweepAgyIdleCompactions(t.Context(), clock.get())
+			waitFor(t, "sweep started silent compaction", func() bool {
+				return n.runtimes.compacting(runtimeCompactTestID)
+			})
+			// Simulate Antigravity reporting StatusWorking while the background silent /compact executes.
+			pushAgyRow(t, n, host, proto.Session{
+				SessionID: runtimeCompactTestID, Cwd: cwd, Status: proto.StatusWorking, Rev: 1, ContextTokens: 250_000, UpdatedAt: base,
+			})
+
+			done := make(chan error, 1)
+			go func() {
+				_, err := nodeCall(t, n, "assistant.send", map[string]any{
+					"session_id":               runtimeCompactTestID,
+					"text":                     "follow-up after becoming supervisor",
+					"launcher":                 "agy",
+					"supervision_instructions": newPolicy,
+				})
+				done <- err
+			}()
+
+			waitFor(t, "assistant.send waiting on in-flight silent sweep despite policy change", func() bool {
+				unlock, ok := n.typing.tryLock(runtimeCompactTestID)
+				if ok {
+					unlock()
+					return false
+				}
+				return true
+			})
+			select {
+			case err := <-done:
+				t.Fatalf("assistant.send returned early instead of waiting for silent compaction: %v", err)
+			default:
+			}
+
+			switch settleMode {
+			case "runtime_sessions":
+				if err := host.peer.Notify("runtime.sessions", map[string]any{"sessions": []proto.Session{{
+					SessionID: runtimeCompactTestID, Cwd: cwd, Status: proto.StatusDone, Rev: 2, ContextTokens: 35_000, UpdatedAt: clock.get(),
+				}}}); err != nil {
+					t.Fatal(err)
+				}
+			case "compaction_settled_event":
+				if err := host.peer.Notify("session.compaction.settled", map[string]any{
+					"session_id": runtimeCompactTestID,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if err := <-done; err != nil {
+				t.Fatalf("assistant.send failed after silent compaction settled: %v", err)
+			}
+			sends := host.got("session.send")
+			if len(sends) != 2 {
+				t.Fatalf("expected 1 sweep /compact + 1 follow-up message, got %d: %s", len(sends), sends)
+			}
+			var followUp struct {
+				Text                    string `json:"text"`
+				SupervisionInstructions string `json:"supervision_instructions"`
+			}
+			if err := json.Unmarshal(sends[1], &followUp); err != nil {
+				t.Fatal(err)
+			}
+			if followUp.Text != "follow-up after becoming supervisor" || followUp.SupervisionInstructions != newPolicy {
+				t.Fatalf("follow-up send = %+v, want text & new policy", followUp)
+			}
+			if st, _ := n.state.get(runtimeCompactTestID); st.SupervisionInstructions != newPolicy {
+				t.Fatalf("persisted supervision policy = %q, want %q", st.SupervisionInstructions, newPolicy)
+			}
+		})
+	}
+}
+
 func TestAgyIdleAutoCompactBeforeInputFailureStillDelivers(t *testing.T) {
 	base := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
 
