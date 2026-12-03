@@ -473,6 +473,8 @@ func (s *Service) toolTodoCreate(ctx context.Context, machine, self string, args
 		return "", err
 	} else if conv != "" {
 		plan.ConversationID = &conv
+	} else if cur := strings.TrimSpace(self); cur != "" {
+		plan.ConversationID = &cur
 	}
 	wk, err := todoWaitingKind(a.WaitingKind)
 	if err != nil {

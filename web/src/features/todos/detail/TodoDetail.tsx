@@ -4,12 +4,15 @@ import { TodoParentPicker } from "../../../components/TodoParentPicker";
 import { t } from "../../../i18n";
 import { api, credentialOwner, enc, errorText } from "../../../lib/api";
 import { retryKey, retryTask, useFeed } from "../../../lib/feed";
+import { conversationPage, spacePage } from "../../../lib/conversation-page";
 import { activityOf, ago, clock, shortPath, tabLabel } from "../../../lib/format";
 import { openFromPage } from "../../../lib/handoff";
 import { lazyPage } from "../../../lib/lazy-page";
 import { defaultManager, MANAGER_HEADER, sameManager } from "../../../lib/manager-choice";
 import { plainMarkdown } from "../../../lib/plain-markdown";
+import { href, onLinkClick, type Route } from "../../../lib/router";
 import { composing } from "../../../lib/send-history";
+import { resolveTodoOriginConversation } from "../../../lib/session-relations";
 import { useAgentSessions } from "../../../lib/sessions";
 import { planTaskOf, retryLauncher, retryOnLauncher } from "../../../lib/start-retry";
 import { getState, putTodo, refresh, refreshTodos, useStore } from "../../../lib/store";
@@ -469,6 +472,43 @@ export function TodoDetail({
     () => new Map(allTodos.map((td) => [td.id, td] as const)),
     [allTodos],
   );
+  const assistant = useStore((s) => s.assistant);
+  const sessionMap = useStore((s) => s.sessions);
+  const sessionSummaries = useStore((s) => s.sessionSummaries);
+  const originConversation = useMemo(
+    () =>
+      resolveTodoOriginConversation({
+        todo,
+        todos: allTodos,
+        conversations: assistant?.conversations ?? [],
+        sessions: [...Object.values(sessionMap).flat(), ...sessionSummaries],
+        main: assistant?.main
+          ? { sid: assistant.main, mid: assistant.main_machine_id || assistant.machine_id, manager: assistant.manager }
+          : undefined,
+      }),
+    [todo, allTodos, assistant, sessionMap, sessionSummaries],
+  );
+  const originRoute: Route | null = originConversation && originConversation.sid && originConversation.mid
+    ? originConversation.assistant === false
+      ? { name: "session" as const, mid: originConversation.mid, sid: originConversation.sid }
+      : originConversation.space
+        ? spacePage(originConversation.space, originConversation.sid)
+        : conversationPage(originConversation.sid, originConversation.mid, originConversation.manager, undefined, true)
+    : null;
+  const originNode = originConversation && originRoute ? (
+    <a
+      key="origin-conversation"
+      href={href(originRoute)}
+      onClick={(e) => onLinkClick(e, originRoute)}
+      data-testid="todo-detail-origin-link"
+      title={t("todos.detail_origin_label", { title: originConversation.label })}
+      className="touch-hit inline-flex min-w-0 max-w-[260px] items-center gap-1 font-medium text-accent-ink hover:underline focus-visible:outline-2 focus-visible:outline-accent"
+    >
+      <Icon name="chat" size={12} stroke={2} className="shrink-0" />
+      <span className="truncate">{t("todos.detail_origin_label", { title: originConversation.label })}</span>
+      <Icon name="arrowUpRight" size={11} stroke={2.2} className="shrink-0 opacity-75" />
+    </a>
+  ) : null;
   const hasLinkedAgents = activeAgents.length > 0 || releasedAgents.length > 0;
   // Agents: on v1 a chip while none was ever linked (D-6): Hand to agent while it is open, else the section that says why not
   const agentsShown = todosV2 === true ? !isPersonalV2 || activeAgents.length > 0 : hasLinkedAgents || agentsOpen;
@@ -476,12 +516,16 @@ export function TodoDetail({
   const hasChildSummary = Boolean(todo.child_summary && todo.child_summary.total > 0);
   const hasOwnershipData =
     todosV2 === true &&
-    (Boolean(effectiveDirectionId) ||
+    (Boolean(originNode) ||
+      Boolean(effectiveDirectionId) ||
       Boolean(todo.part_of) ||
       childTodos.length > 0 ||
       hasChildSummary);
   const overviewItems: ReactNode[] = [];
   if (hasOwnershipData) {
+    if (originNode) {
+      overviewItems.push(originNode);
+    }
     const dirLabel = effectiveDirectionId ? (resolvedDirectionLabel || effectiveDirectionId) : undefined;
     const parentTitle = parentTodo?.title || todo.parent_title;
     const parentNode = todo.part_of ? (
@@ -883,6 +927,12 @@ export function TodoDetail({
                 </>
               )}
               <span>{t("todos.created_at", { time: clock(todo.created_at) })}</span>
+              {originNode && (
+                <>
+                  <span aria-hidden>·</span>
+                  {originNode}
+                </>
+              )}
             </div>
           </div>
           <IconButton icon="more" label={t("todos.more_options")} onClick={menu.open} active={Boolean(menu.anchor)} />

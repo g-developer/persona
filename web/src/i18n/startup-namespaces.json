@@ -424,6 +424,7 @@
   "todos.ask_chat_route",
   "todos.concern",
   "todos.delivery_",
+  "todos.detail_origin_fallback",
   "todos.detail_subtasks_section",
   "todos.kicker_",
   "todos.section_parked",

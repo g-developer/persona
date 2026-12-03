@@ -73,6 +73,7 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
   const summaries = useStore((s) => s.sessionSummaries);
   const todos = useStore((s) => s.todos);
   const machines = useStore((s) => s.machines);
+  const assistant = useStore((s) => s.assistant);
   const isConversation = target.kind === "conversation";
   const targetKey = isConversation ? `c:${target.conversation.session_id}` : `t:${target.key}`;
   const headerTitle = isConversation ? conversationTitle(target.conversation) : target.title;
@@ -91,6 +92,7 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
     derivedActiveCount,
     derivedRecentAndActive,
     derivedOlder,
+    originConversation,
   } = useMemo(() => {
     const mergedSessions = [...cached, ...summaries, ...children];
     if (target.kind === "conversation") {
@@ -105,12 +107,16 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
     return resolveTaskDerived({
       title: target.title,
       todo: target.todo,
+      todos,
       taskSessions: target.sessions,
       sessions: mergedSessions,
       conversations,
+      main: assistant?.main
+        ? { sid: assistant.main, mid: assistant.main_machine_id || assistant.machine_id, manager: assistant.manager }
+        : undefined,
       machineNames,
     });
-  }, [target, cached, summaries, children, conversations, todos, machineNames]);
+  }, [target, cached, summaries, children, conversations, todos, machineNames, assistant]);
 
   const showTodosSection = isConversation && derivedTodos.length > 0;
 
@@ -293,6 +299,25 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
         <span className="min-w-0 flex-1 truncate text-meta font-semibold text-ink">{headerTitle}</span>
         <span className="shrink-0 rounded-full bg-field px-2 py-0.5 text-submeta font-medium text-ink-2 tabular-nums">{summaryText}</span>
       </div>
+      {target.kind === "task" && originConversation && originConversation.mid && (
+        <div className="px-2 pt-0.5">
+          <a
+            href={href(workerRoute(originConversation))}
+            data-derived-origin-link
+            onClick={(e) => {
+              if (e.metaKey || e.ctrlKey || e.shiftKey) return;
+              e.preventDefault();
+              go(workerRoute(originConversation));
+            }}
+            title={t("assistant-history.derived_from_chat", { title: originConversation.label })}
+            className="flex h-7 items-center gap-1.5 rounded-[7px] px-2 text-submeta font-medium text-accent-ink hover:bg-hover"
+          >
+            <Icon name="chat" size={12} stroke={2} className="shrink-0" />
+            <span className="min-w-0 flex-1 truncate">{t("assistant-history.derived_from_chat", { title: originConversation.label })}</span>
+            <Icon name="chevronRight" size={11} stroke={2.2} className="shrink-0 opacity-75" />
+          </a>
+        </div>
+      )}
       <div className="px-2 pt-1 pb-1">
         <label className="flex h-8 items-center gap-2 rounded-chip bg-field px-2.5 text-ink-3">
           <Icon name="search" size={13} stroke={2} />
