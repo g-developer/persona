@@ -178,7 +178,16 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 		policy = ""
 	}
 	if supportsPolicy && id != "" && known && st.SupervisionInstructions != policy && n.runtimeStatus(h, id) == proto.StatusWorking {
-		return "", refusal(assistantwire.CodeConversationBusy, i18n.T(i18n.From(ctx), "rpc-errors.assistant_supervision_busy"), nil)
+		// Silent idle auto-compaction temporarily sets runtimeStatus to working while the conversation is idle.
+		// Wait for it to settle before treating the session as actively working on a turn.
+		if hasInput {
+			if err := n.waitSilentCompaction(ctx, id); err != nil {
+				return "", err
+			}
+		}
+		if n.runtimeStatus(h, id) == proto.StatusWorking {
+			return "", refusal(assistantwire.CodeConversationBusy, i18n.T(i18n.From(ctx), "rpc-errors.assistant_supervision_busy"), nil)
+		}
 	}
 	var agyChannel *agyChannelSpec
 	isAgy := h.agent() == agyAgent

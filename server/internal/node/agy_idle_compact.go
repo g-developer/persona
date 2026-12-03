@@ -805,12 +805,8 @@ func (n *Node) agyIdleCompactBeforeInput(ctx context.Context, h *runtimeConn, id
 	}
 	// If an automatic silent compaction is already running (e.g. triggered by the idle sweep right before this input),
 	// wait for it to finish before taking the input lock or delivering the message.
-	if active := n.runtimes.activeCompaction(id); active != nil && active.silent {
-		select {
-		case <-active.done:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
+	if err := n.waitSilentCompaction(ctx, id); err != nil {
+		return err
 	}
 	if !lockHeld {
 		unlock := n.typing.lock(id)
@@ -818,12 +814,8 @@ func (n *Node) agyIdleCompactBeforeInput(ctx context.Context, h *runtimeConn, id
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if active := n.runtimes.activeCompaction(id); active != nil && active.silent {
-			select {
-			case <-active.done:
-			case <-ctx.Done():
-				return ctx.Err()
-			}
+		if err := n.waitSilentCompaction(ctx, id); err != nil {
+			return err
 		}
 	}
 	if runtimeConnClosed(h) || (n.runtimes != nil && n.runtimes.ownerOf(id) != h) {
