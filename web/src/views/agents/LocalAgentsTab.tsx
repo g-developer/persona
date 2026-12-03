@@ -54,7 +54,6 @@ import { useWorkspaceCatalog } from "../../lib/workspace-catalog";
 import { cx, Menu, useMenu, useNow, type MenuItem } from "../../ui/atoms";
 import { Icon, type IconName } from "../../ui/icons";
 import { ListError } from "../../ui/ListError";
-import { SESSION_LIST_STYLE } from "../../ui/list-metrics";
 import type { MenuAt } from "../../ui/menu-model";
 import { StateTally, StatusMark } from "../../ui/StatusMark";
 import { AgentRowMenu, MarkSeenDialog as MarkSeenDialogContent, NodeMenu, SpaceMenu } from "../AgentMenus";
@@ -108,7 +107,7 @@ const MarkSeenDialog = memo(MarkSeenDialogContent);
 
 const TITLE_COUNT = "text-[11px] tabular-nums leading-none";
 const PIN_BUTTON = cx("touch-hit relative z-10 flex shrink-0 items-center justify-center gap-0.5 rounded-[5px] hover:bg-hover hover:text-ink-2", TITLE_ICON_TOUCH);
-const TITLE_PILL = "touch-hit relative z-10 flex h-5 shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[5px] px-1.5 text-[11px] font-medium text-ink-2 hover:bg-hover hover:text-ink";
+const GROUPING_TEXT_BTN = "touch-hit relative z-10 flex h-6 shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[5px] px-1.5 text-[11.5px] font-medium text-ink-3 transition-colors hover:bg-hover hover:text-ink-2";
 
 function PinnedAgentsButton({ onNavigate }: { onNavigate?: () => void }) {
   const hasPinned = useStore((s) => (s.pins?.sessions.length ?? 0) > 0);
@@ -553,19 +552,21 @@ function BoundedAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate,
 
   return (
     <div ref={groupsRef}>
-      <div className={cx("group/sec relative", SESSION_LIST_STYLE.heading, TITLE_ROW_TOUCH)}>
-        <div className="flex min-w-0 flex-1 items-center gap-1">
+      <div className={cx("group/sec relative mb-1 flex items-center gap-1 px-1 after:pointer-events-none after:absolute after:inset-x-1 after:bottom-0 after:h-px after:bg-line/70", TITLE_ROW_TOUCH)}>
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
           <PinnedAgentsButton onNavigate={onNavigate} />
-          {!folded && <GroupingBar groupings={groupings} selection={grouping} onChoose={chooseGrouping} />}
-          {!folded && quickFilters && <StatusFilterPill selection={filter} counts={quickCounts} onChoose={chooseFilter} />}
+          {!folded && quickFilters && <InlineStatusTabs selection={filter} counts={quickCounts} onChoose={chooseFilter} />}
         </div>
-        {folded && <StateTally counts={tallyCounts} />}
-        {!folded && (quickFilters || botmuxHidden) && <BotmuxInlineChip count={quickCounts.feishu} />}
-        {!folded && quickFilters && unreadRows.length > 0 && (
-          <MarkSeenButton unreadCount={quickCounts.unread || unreadRows.length} onMarkAllSeen={() => setConfirmSeen({ list: unreadRows })} />
-        )}
-        <ListMenuButton buttonRef={listButton} open={Boolean(listMenu.anchor || filterMenu.anchor)} onClick={listMenuClick(listMenu, filterMenu)} filter={{ filters: dimFilters, chatList }} />
-        {add && <AgentsAdd onNewAgent={onNewAgent} onNavigate={onNavigate} className={TITLE_ICON_TOUCH} />}
+        <div className="flex shrink-0 items-center gap-0.5">
+          {folded && <StateTally counts={tallyCounts} />}
+          {!folded && <GroupingBar groupings={groupings} selection={grouping} onChoose={chooseGrouping} />}
+          {!folded && (quickFilters || botmuxHidden) && <BotmuxInlineChip count={quickCounts.feishu} />}
+          {!folded && quickFilters && unreadRows.length > 0 && (
+            <MarkSeenButton unreadCount={quickCounts.unread || unreadRows.length} onMarkAllSeen={() => setConfirmSeen({ list: unreadRows })} />
+          )}
+          <ListMenuButton buttonRef={listButton} open={Boolean(listMenu.anchor || filterMenu.anchor)} onClick={listMenuClick(listMenu, filterMenu)} filter={{ filters: dimFilters, chatList }} />
+          {add && <AgentsAdd onNewAgent={onNewAgent} onNavigate={onNavigate} className={TITLE_ICON_TOUCH} />}
+        </div>
       </div>
       {listMenu.anchor && <Menu anchor={listMenu.anchor} onClose={listMenu.close} align="right" items={listItems} />}
       <PagedFilterMenu menu={filterMenu} filters={dimFilters} machines={machines} chatList={chatList} onToggleChatList={() => { setChatList(!chatList); hover(null); }} />
@@ -946,21 +947,23 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
     <div ref={groupsRef}>
       <SidebarGroup className="mt-1.5" heading={
         <div data-sidebar-agents-controls className="pb-1">
-          <div className={cx("group/sec relative flex sidebar-heading items-center gap-1 px-2", TITLE_ROW_TOUCH)}>
-            <div className="flex min-w-0 flex-1 items-center gap-1">
+          <div className={cx("group/sec relative flex items-center gap-1 px-1 after:pointer-events-none after:absolute after:inset-x-1 after:bottom-0 after:h-px after:bg-line/70", TITLE_ROW_TOUCH)}>
+            <div className="flex min-w-0 flex-1 items-center gap-1.5">
               <PinnedAgentsButton onNavigate={onNavigate} />
-              <GroupingBar groupings={availableGroupings} selection={shownGrouping} onChoose={chooseGroupingOutOfChatList} />
-              <StatusFilterPill selection={filter} counts={filterTotals} onChoose={choose} />
+              <InlineStatusTabs selection={filter} counts={filterTotals} onChoose={choose} />
             </div>
-            <BotmuxInlineChip count={filterTotals.feishu} />
-            {!snapshot && (filter === "unread" ? unreadShown.length : unreadLive.length) > 0 && (
-              <MarkSeenButton
-                unreadCount={filterTotals.unread}
-                onMarkAllSeen={() => setConfirmSeen({ list: filter === "unread" ? unreadShown : unreadLive, release: shown })}
-              />
-            )}
-            <ListMenuButton buttonRef={listButton} open={Boolean(listMenu.anchor || filterMenu.anchor)} onClick={listMenuClick(listMenu, filterMenu)} filter={{ filters: dimFilters, chatList }} />
-            {add && !snapshot && <AgentsAdd onNewAgent={onNewAgent} onNavigate={onNavigate} className={TITLE_ICON_TOUCH} />}
+            <div className="flex shrink-0 items-center gap-0.5">
+              <GroupingBar groupings={availableGroupings} selection={shownGrouping} onChoose={chooseGroupingOutOfChatList} />
+              <BotmuxInlineChip count={filterTotals.feishu} />
+              {!snapshot && (filter === "unread" ? unreadShown.length : unreadLive.length) > 0 && (
+                <MarkSeenButton
+                  unreadCount={filterTotals.unread}
+                  onMarkAllSeen={() => setConfirmSeen({ list: filter === "unread" ? unreadShown : unreadLive, release: shown })}
+                />
+              )}
+              <ListMenuButton buttonRef={listButton} open={Boolean(listMenu.anchor || filterMenu.anchor)} onClick={listMenuClick(listMenu, filterMenu)} filter={{ filters: dimFilters, chatList }} />
+              {add && !snapshot && <AgentsAdd onNewAgent={onNewAgent} onNavigate={onNavigate} className={TITLE_ICON_TOUCH} />}
+            </div>
           </div>
         </div>
       }>
@@ -1135,59 +1138,68 @@ const GroupingBar = memo(function GroupingBar({ groupings, selection, onChoose }
     <>
       <button
         type="button"
+        data-grouping-trigger
         aria-haspopup="menu"
         aria-expanded={Boolean(menu.anchor)}
         aria-label={`${t("sidebar.grouping_header")}: ${current.label}`}
         title={t("sidebar.grouping_header")}
         onClick={menu.open}
-        className={cx(TITLE_PILL, menu.anchor ? "bg-hover" : "bg-field")}
+        className={cx(GROUPING_TEXT_BTN, menu.anchor && "bg-hover text-ink-2")}
       >
         {current.label}
-        <Icon name="chevron" size={10} stroke={2.4} className="shrink-0" />
+        <Icon name="chevron" size={10} stroke={2.2} className="shrink-0 opacity-75" />
       </button>
       {menu.anchor && <Menu anchor={menu.anchor} onClose={menu.close} align="right" width={180} header={t("sidebar.grouping_header")} items={items} />}
     </>
   );
 });
 
-const StatusFilterPill = memo(function StatusFilterPill({ selection, counts, onChoose }: { selection: AgentFilter; counts: FilterCounts; onChoose: (f: AgentFilter) => void }) {
-  const menu = useMenu();
+const InlineStatusTabs = memo(function InlineStatusTabs({
+  selection,
+  counts,
+  onChoose,
+}: {
+  selection: AgentFilter;
+  counts: FilterCounts;
+  onChoose: (f: AgentFilter) => void;
+}) {
   const keys = shownFilters(selection, counts);
-  const current = AGENT_FILTERS.find((x) => x.key === selection) ?? AGENT_FILTERS[0]!;
-  const currentCount = selection === "all" ? undefined : counts[selection];
   if (keys.length < 2) return null;
-  const items: MenuItem[] = keys.map((k) => {
-    const f = AGENT_FILTERS.find((x) => x.key === k)!;
-    const n = k === "all" ? undefined : counts[k];
-    return {
-      key: k,
-      label: f.label,
-      hint: n !== undefined && (n > 0 || k === "working") ? String(n) : undefined,
-      radio: true,
-      checked: k === selection,
-      onSelect: () => onChoose(k),
-    };
-  });
-  const countText = currentCount !== undefined && (currentCount > 0 || selection === "working") ? currentCount : undefined;
   return (
-    <>
-      <button
-        type="button"
-        aria-haspopup="menu"
-        aria-expanded={Boolean(menu.anchor)}
-        data-status-filter-pill
-        data-filter-key={selection}
-        aria-label={countText === undefined ? `${t("sidebar.quick_filters")}: ${current.label}` : `${t("sidebar.quick_filters")}: ${current.label} ${countText}`}
-        title={t("sidebar.quick_filters")}
-        onClick={menu.open}
-        className={cx(TITLE_PILL, menu.anchor ? "bg-hover" : "bg-field")}
-      >
-        <span>{current.label}</span>
-        {countText !== undefined && <span className="tabular-nums text-ink-3">{countText}</span>}
-        <Icon name="chevron" size={10} stroke={2.4} className="shrink-0" />
-      </button>
-      {menu.anchor && <Menu anchor={menu.anchor} onClose={menu.close} width={160} header={t("sidebar.quick_filters")} items={items} />}
-    </>
+    <div
+      role="radiogroup"
+      aria-label={t("sidebar.quick_filters")}
+      data-local-status-tabs
+      className="flex min-w-0 flex-1 items-center gap-3 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+    >
+      {keys.map((k) => {
+        const f = AGENT_FILTERS.find((x) => x.key === k)!;
+        const selected = k === selection;
+        const n = k === "all" ? undefined : counts[k];
+        const countText = n !== undefined && (n > 0 || k === "working") ? n : undefined;
+        return (
+          <button
+            key={k}
+            type="button"
+            role="radio"
+            aria-checked={selected}
+            data-filter-key={k}
+            onClick={() => onChoose(k)}
+            className={cx(
+              "relative z-10 flex h-7 shrink-0 items-center gap-1 whitespace-nowrap border-b-2 px-0.5 text-[12px] transition-colors",
+              selected ? "border-ink font-medium text-ink" : "border-transparent text-ink-3 hover:text-ink-2",
+            )}
+          >
+            <span>{f.label}</span>
+            {countText !== undefined && (
+              <span className={cx("shrink-0 text-[11px] tabular-nums", selected ? "text-ink-2" : "text-ink-3/80")}>
+                {countText}
+              </span>
+            )}
+          </button>
+        );
+      })}
+    </div>
   );
 });
 
