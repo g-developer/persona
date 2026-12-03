@@ -47,6 +47,7 @@
   "derived_filter_all": "All",
   "derived_filter_active": "Active",
   "derived_filter_todos": "To-dos",
+  "derived_active_empty": "No active derived sessions",
   "derived_current_batch": "Current batch",
   "derived_section_workers": "Derived sessions",
   "derived_status_working": "Working",

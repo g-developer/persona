@@ -47,6 +47,7 @@
   "derived_filter_all": "すべて",
   "derived_filter_active": "実行中",
   "derived_filter_todos": "Todo",
+  "derived_active_empty": "進行中の派生セッションはありません",
   "derived_current_batch": "現在のバッチ",
   "derived_section_workers": "派生セッション",
   "derived_status_working": "実行中",

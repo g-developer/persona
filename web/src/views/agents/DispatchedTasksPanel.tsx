@@ -1,4 +1,4 @@
-import { memo, useState } from "react";
+import { memo, useState, type ReactNode } from "react";
 import { t } from "../../i18n";
 import type { DispatchedTaskBucket, DispatchedTaskItem, DispatchedTasksModel } from "../../lib/agent-task-view";
 import { href, navigate, type Route } from "../../lib/router";
@@ -13,6 +13,7 @@ interface DispatchedTasksPanelProps {
   activePopoverKey?: string;
   onOpenTask?: (item: DispatchedTaskItem, anchor: HTMLElement) => void;
   onNavigate?: () => void;
+  trailing?: ReactNode;
 }
 
 const DONE_VISIBLE_CAP = 20;
@@ -23,6 +24,7 @@ export const DispatchedTasksPanel = memo(function DispatchedTasksPanel({
   activePopoverKey,
   onOpenTask,
   onNavigate,
+  trailing,
 }: DispatchedTasksPanelProps) {
   const [bucket, setBucket] = useState<DispatchedTaskBucket>("active");
   const tabs: { key: DispatchedTaskBucket; label: string; count: number }[] = [
@@ -36,27 +38,37 @@ export const DispatchedTasksPanel = memo(function DispatchedTasksPanel({
 
   return (
     <div data-dispatched-panel className="mt-1.5 flex flex-col gap-1.5">
-      <div role="tablist" data-task-status-tabs className="grid grid-cols-3 gap-1 rounded-[8px] bg-hover/60 p-0.5">
-        {tabs.map((tab) => {
-          const selected = bucket === tab.key;
-          return (
-            <button
-              key={tab.key}
-              type="button"
-              role="tab"
-              aria-selected={selected}
-              data-task-status-tab={tab.key}
-              onClick={() => setBucket(tab.key)}
-              className={cx(
-                "flex h-6 min-w-0 items-center justify-center gap-1 rounded-[6px] px-1 text-[11.5px] transition-colors",
-                selected ? "bg-surface font-medium text-ink shadow-hairline" : "text-ink-3 hover:text-ink-2",
-              )}
-            >
-              <span className="truncate">{tab.label}</span>
-              {tab.count > 0 && <span className="shrink-0 text-[10.5px] opacity-75 tabular-nums">{tab.count}</span>}
-            </button>
-          );
-        })}
+      <div className="flex items-center gap-1 border-b border-line/70 px-1">
+        <div role="tablist" data-task-status-tabs className="flex min-w-0 flex-1 items-center gap-3">
+          {tabs.map((tab) => {
+            const selected = bucket === tab.key;
+            return (
+              <button
+                key={tab.key}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                data-task-status-tab={tab.key}
+                onClick={() => setBucket(tab.key)}
+                className={cx(
+                  "relative -mb-px flex h-7 shrink-0 items-center gap-1 border-b-2 px-0.5 text-[12px] transition-colors",
+                  selected ? "border-ink font-medium text-ink" : "border-transparent text-ink-3 hover:text-ink-2",
+                )}
+              >
+                {tab.key === "active" && (
+                  <StatusMark state={model.active.some((i) => i.needs > 0) ? "needs_you" : "working"} size="sm" />
+                )}
+                <span className="truncate">{tab.label}</span>
+                {tab.count > 0 && (
+                  <span className={cx("shrink-0 text-[11px] tabular-nums", selected ? "text-ink-2" : "text-ink-3/80")}>
+                    {tab.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+        {trailing}
       </div>
 
       {shown.length > 0 ? (
@@ -120,6 +132,17 @@ export const DispatchedTasksPanel = memo(function DispatchedTasksPanel({
               </a>
             );
           })}
+        </div>
+      ) : bucket === "active" && (model.queued.length > 0 || model.done.length > 0) ? (
+        <div className="flex items-center justify-center gap-2 px-2 py-3 text-[12px] text-ink-3">
+          <span>{t("sidebar.no_match")}</span>
+          <button
+            type="button"
+            onClick={() => setBucket(model.done.length > 0 ? "done" : "queued")}
+            className="touch-hit rounded-control px-1.5 py-0.5 text-[12px] font-medium text-accent-ink hover:bg-hover"
+          >
+            {model.done.length > 0 ? t("sidebar.task_tab_done") : t("sidebar.task_tab_queued")}
+          </button>
         </div>
       ) : (
         <p className="px-2 py-3 text-center text-[12px] text-ink-3">{t("sidebar.no_match")}</p>

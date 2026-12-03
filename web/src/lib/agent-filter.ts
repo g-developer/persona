@@ -14,19 +14,19 @@ import { stateName } from "./state-labels";
 export type AgentFilter = "all" | "needs" | "unread" | "working" | "bg_waiting" | "feishu" | "terminal";
 
 export const AGENT_FILTERS: { key: AgentFilter; label: string; state?: AgentState }[] = [
-  { key: "all", label: t("lib-agent-filter.all") },
+  { key: "working", label: stateName("working"), state: "working" },
   { key: "needs", label: stateName("needs_you"), state: "needs_you" },
   { key: "unread", label: stateName("unread"), state: "unread" },
-  { key: "working", label: stateName("working"), state: "working" },
   // working only on background commands that wait (#6045): its own chip, out of "Working"
   { key: "bg_waiting", label: stateName("bg_waiting"), state: "working" },
   // where the agent was opened (#2526): a botmux session (its Feishu group) or a terminal engine's pane
   { key: "feishu", label: t("lib-agent-filter.feishu") },
   { key: "terminal", label: t("lib-agent-filter.terminal") },
+  { key: "all", label: t("lib-agent-filter.all") },
 ];
 
-export function agentFilter(value: string | null): AgentFilter {
-  return AGENT_FILTERS.find((f) => f.key === value)?.key ?? "all";
+export function agentFilter(value: string | null, fallback: AgentFilter = "all"): AgentFilter {
+  return AGENT_FILTERS.find((f) => f.key === value)?.key ?? fallback;
 }
 
 export const isBotmux = (s: Session) => sessionHost(s) === "botmux";
@@ -87,7 +87,7 @@ export const agentIntroducedUnreadCount = (sessions: readonly Session[], mutes: 
 export function shownFilters(selection: AgentFilter, counts: FilterCounts): AgentFilter[] {
   // In a tab is no longer offered (the owner, 2026-12-02): nearly every Agent runs in a terminal tab, so it hardly
   // narrows the list; one chosen before stays on the bar while chosen, to switch back from
-  return AGENT_FILTERS.map((f) => f.key).filter((k) => k === "all" || (k === selection && k !== "feishu") || (k !== "terminal" && counts[k] > 0));
+  return AGENT_FILTERS.map((f) => f.key).filter((k) => k === "working" || k === "all" || (k === selection && k !== "feishu") || (k !== "terminal" && counts[k] > 0));
 }
 
 /** The tab filter tracks current membership. Other filters can also retain rows shown earlier in the visit. */
