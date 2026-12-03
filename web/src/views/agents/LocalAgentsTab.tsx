@@ -416,9 +416,13 @@ function BoundedAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate,
   // eslint-disable-next-line react-hooks/exhaustive-deps -- heldAt: heldSidesOf reads the held rows, which it versions
   const holdCounts = useCallback((counts: ListCounts, rows: readonly Session[]) => heldCounts(counts, rows, seenMarks, Date.now(), heldSidesOf), [seenMarks, heldAt]);
   const [savedFilter, setFilter] = useState<AgentFilter>(() => sessionAgentFilter);
+  const [quickCounts, setQuickCounts] = useState<FilterCounts>(NO_COUNTS);
   const [larkCount, setLarkCount] = useState<number>();
   const [confirmSeen, setConfirmSeen] = useState<{ list: Session[]; release?: Session[] } | null>(null);
-  const reportCounts = useCallback((counts: FilterCounts | undefined) => setLarkCount(counts?.feishu), []);
+  const reportCounts = useCallback((counts: FilterCounts | undefined) => {
+    setQuickCounts(counts ?? NO_COUNTS);
+    setLarkCount(counts?.feishu);
+  }, []);
   const filter = (botmuxHidden || larkCount === 0) && savedFilter === "feishu" ? "all" : savedFilter;
   const chooseFilter = useCallback((f: AgentFilter) => {
     sessionAgentFilter = f;
@@ -439,8 +443,8 @@ function BoundedAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate,
     exclude: botmuxHidden ? HIDE_BOTMUX : SHOW_ALL,
     onCounts: reportCounts,
     hideAgentIntroducedUnread: effectiveHideAgentIntroduced,
-    bar: (counts) => quickFilters ? <FilterBar selection={filter} counts={counts ?? NO_COUNTS} onChoose={chooseFilter} unreadCount={counts?.unread ?? unreadRows.length} onMarkAllSeen={unreadRows.length > 0 ? () => setConfirmSeen({ list: unreadRows }) : undefined} /> : null,
-  } : undefined, [quickFilters, filter, effectiveHideAgentIntroduced, botmuxHidden, chooseFilter, reportCounts, unreadRows]);
+    bar: () => null,
+  } : undefined, [quickFilters, filter, effectiveHideAgentIntroduced, botmuxHidden, reportCounts]);
   const groupsRef = useRef<HTMLDivElement>(null);
   const listQuery = dimFilters.query;
   const narrowed = useMemo(() => pagedFilterOf(dimFilters) ?? {}, [dimFilters]);
@@ -553,8 +557,13 @@ function BoundedAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate,
         <div className="flex min-w-0 flex-1 items-center gap-1">
           <PinnedAgentsButton onNavigate={onNavigate} />
           {!folded && <GroupingBar groupings={groupings} selection={grouping} onChoose={chooseGrouping} />}
+          {!folded && quickFilters && <StatusFilterPill selection={filter} counts={quickCounts} onChoose={chooseFilter} />}
         </div>
         {folded && <StateTally counts={tallyCounts} />}
+        {!folded && (quickFilters || botmuxHidden) && <BotmuxInlineChip count={quickCounts.feishu} />}
+        {!folded && quickFilters && unreadRows.length > 0 && (
+          <MarkSeenButton unreadCount={quickCounts.unread || unreadRows.length} onMarkAllSeen={() => setConfirmSeen({ list: unreadRows })} />
+        )}
         <ListMenuButton buttonRef={listButton} open={Boolean(listMenu.anchor || filterMenu.anchor)} onClick={listMenuClick(listMenu, filterMenu)} filter={{ filters: dimFilters, chatList }} />
         {add && <AgentsAdd onNewAgent={onNewAgent} onNavigate={onNavigate} className={TITLE_ICON_TOUCH} />}
       </div>
@@ -941,19 +950,18 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
             <div className="flex min-w-0 flex-1 items-center gap-1">
               <PinnedAgentsButton onNavigate={onNavigate} />
               <GroupingBar groupings={availableGroupings} selection={shownGrouping} onChoose={chooseGroupingOutOfChatList} />
+              <StatusFilterPill selection={filter} counts={filterTotals} onChoose={choose} />
             </div>
+            <BotmuxInlineChip count={filterTotals.feishu} />
+            {!snapshot && (filter === "unread" ? unreadShown.length : unreadLive.length) > 0 && (
+              <MarkSeenButton
+                unreadCount={filterTotals.unread}
+                onMarkAllSeen={() => setConfirmSeen({ list: filter === "unread" ? unreadShown : unreadLive, release: shown })}
+              />
+            )}
             <ListMenuButton buttonRef={listButton} open={Boolean(listMenu.anchor || filterMenu.anchor)} onClick={listMenuClick(listMenu, filterMenu)} filter={{ filters: dimFilters, chatList }} />
             {add && !snapshot && <AgentsAdd onNewAgent={onNewAgent} onNavigate={onNavigate} className={TITLE_ICON_TOUCH} />}
           </div>
-          <FilterBar
-            selection={filter}
-            counts={filterTotals}
-            onChoose={choose}
-            unreadCount={filterTotals.unread}
-            onMarkAllSeen={!snapshot && (filter === "unread" ? unreadShown.length : unreadLive.length) > 0
-              ? () => setConfirmSeen({ list: filter === "unread" ? unreadShown : unreadLive, release: shown })
-              : undefined}
-          />
         </div>
       }>
         {listMenu.anchor && <Menu anchor={listMenu.anchor} onClose={listMenu.close} align="right" items={listItems} />}
@@ -1142,64 +1150,69 @@ const GroupingBar = memo(function GroupingBar({ groupings, selection, onChoose }
   );
 });
 
-const CHIPS_FADE = { maskImage: "linear-gradient(to right, #000 calc(100% - 16px), transparent)" };
-
-const FilterBar = memo(function FilterBar({ selection, counts, onChoose, unreadCount = 0, onMarkAllSeen }: { selection: AgentFilter; counts: FilterCounts; onChoose: (f: AgentFilter) => void; unreadCount?: number; onMarkAllSeen?: () => void }) {
+const StatusFilterPill = memo(function StatusFilterPill({ selection, counts, onChoose }: { selection: AgentFilter; counts: FilterCounts; onChoose: (f: AgentFilter) => void }) {
+  const menu = useMenu();
   const keys = shownFilters(selection, counts);
+  const current = AGENT_FILTERS.find((x) => x.key === selection) ?? AGENT_FILTERS[0]!;
+  const currentCount = selection === "all" ? undefined : counts[selection];
+  if (keys.length < 2) return null;
+  const items: MenuItem[] = keys.map((k) => {
+    const f = AGENT_FILTERS.find((x) => x.key === k)!;
+    const n = k === "all" ? undefined : counts[k];
+    return {
+      key: k,
+      label: f.label,
+      hint: n !== undefined && (n > 0 || k === "working") ? String(n) : undefined,
+      radio: true,
+      checked: k === selection,
+      onSelect: () => onChoose(k),
+    };
+  });
+  const countText = currentCount !== undefined && (currentCount > 0 || selection === "working") ? currentCount : undefined;
+  return (
+    <>
+      <button
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={Boolean(menu.anchor)}
+        data-status-filter-pill
+        data-filter-key={selection}
+        aria-label={countText === undefined ? `${t("sidebar.quick_filters")}: ${current.label}` : `${t("sidebar.quick_filters")}: ${current.label} ${countText}`}
+        title={t("sidebar.quick_filters")}
+        onClick={menu.open}
+        className={cx(TITLE_PILL, menu.anchor ? "bg-hover" : "bg-field")}
+      >
+        <span>{current.label}</span>
+        {countText !== undefined && <span className="tabular-nums text-ink-3">{countText}</span>}
+        <Icon name="chevron" size={10} stroke={2.4} className="shrink-0" />
+      </button>
+      {menu.anchor && <Menu anchor={menu.anchor} onClose={menu.close} width={160} header={t("sidebar.quick_filters")} items={items} />}
+    </>
+  );
+});
+
+const BotmuxInlineChip = memo(function BotmuxInlineChip({ count }: { count: number }) {
   const format = useBotmuxMode();
   const shown = useBotmuxShown();
   const editable = useAgentsDisplayEditable();
+  if (!(count > 0 || shown === false)) return null;
   const botmuxMode = shown !== true ? "hide" : format;
-  const showBotmuxChip = counts.feishu > 0 || shown === false;
-  const showMarkSeen = Boolean(onMarkAllSeen && unreadCount > 0);
-  if (keys.length < 2 && !showBotmuxChip && !showMarkSeen) return null;
+  return <Suspense fallback={null}><BotmuxModeChip mode={botmuxMode} disabled={!editable} /></Suspense>;
+});
+
+const MarkSeenButton = memo(function MarkSeenButton({ unreadCount, onMarkAllSeen }: { unreadCount: number; onMarkAllSeen: () => void }) {
+  if (unreadCount <= 0) return null;
   return (
-    <div className="mt-1 flex items-center gap-1 border-b border-line/70 px-1">
-      <div role="radiogroup" aria-label={t("sidebar.quick_filters")} className="scrollbar-none flex min-w-0 flex-1 items-center gap-2.5 overflow-x-auto" style={CHIPS_FADE}>
-        {keys.map((k) => {
-          const f = AGENT_FILTERS.find((x) => x.key === k)!;
-          const on = k === selection;
-          const n = k === "all" ? undefined : counts[k];
-          return (
-            <button
-              key={k}
-              type="button"
-              role="radio"
-              aria-checked={on}
-              data-selected={on}
-              data-filter-key={k}
-              aria-label={n === undefined ? f.label : `${f.label} ${n}`}
-              title={f.label}
-              onClick={() => onChoose(k)}
-              className={cx(
-                "touch-hit relative -mb-px flex h-7 shrink-0 items-center gap-1 whitespace-nowrap border-b-2 px-0.5 text-[12px] transition-colors",
-                on ? "border-ink font-medium text-ink" : "border-transparent text-ink-3 hover:text-ink-2",
-              )}
-            >
-              {f.state && <StatusMark state={f.state} size="sm" waiting={k === "bg_waiting"} />}
-              <span>{f.label}</span>
-              {n !== undefined && (n > 0 || k === "working") && (
-                <span className={cx("tabular-nums text-[11px]", on ? "text-ink-2" : "text-ink-3/80")}>{n}</span>
-              )}
-            </button>
-          );
-        })}
-        {showBotmuxChip && <Suspense fallback={null}><BotmuxModeChip mode={botmuxMode} disabled={!editable} /></Suspense>}
-        <span aria-hidden className="w-4 shrink-0" />
-      </div>
-      {showMarkSeen && (
-        <button
-          type="button"
-          data-mark-all-seen-inline
-          onClick={onMarkAllSeen}
-          title={markAllSeenLabel(unreadCount)}
-          aria-label={markAllSeenLabel(unreadCount)}
-          className="touch-hit flex size-6 shrink-0 items-center justify-center rounded-full text-green hover:bg-hover active:scale-[0.96]"
-        >
-          <Icon name="check" size={13} stroke={2.4} />
-        </button>
-      )}
-    </div>
+    <button
+      type="button"
+      data-mark-all-seen-inline
+      onClick={onMarkAllSeen}
+      title={markAllSeenLabel(unreadCount)}
+      aria-label={markAllSeenLabel(unreadCount)}
+      className="touch-hit flex size-6 shrink-0 items-center justify-center rounded-full text-green hover:bg-hover active:scale-[0.96]"
+    >
+      <Icon name="check" size={13} stroke={2.4} />
+    </button>
   );
 });
 
