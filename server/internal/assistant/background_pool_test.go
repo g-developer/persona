@@ -175,23 +175,6 @@ func TestSearchLoopUsesBackgroundPoolWhenForegroundSaturated(t *testing.T) {
 		}
 		t.Cleanup(database.Close)
 
-		held, release := make(chan struct{}), make(chan struct{})
-		holding := make(chan error, 1)
-		go func() {
-			holding <- database.Transaction(context.Background(), func(pgx.Tx) error {
-				close(held)
-				<-release
-				return nil
-			})
-		}()
-		<-held
-		defer func() {
-			close(release)
-			if err := <-holding; err != nil {
-				t.Errorf("foreground holder tx: %v", err)
-			}
-		}()
-
 		s, f := newQuietServiceOn(t, database)
 		f.setSessions("box", proto.Session{
 			MachineID: "box",
@@ -217,6 +200,24 @@ func TestSearchLoopUsesBackgroundPoolWhenForegroundSaturated(t *testing.T) {
 				}},
 			}, nil
 		}
+
+		// Saturate the sole PoolForeground connection after service bootstrap before starting searchLoop.
+		held, release := make(chan struct{}), make(chan struct{})
+		holding := make(chan error, 1)
+		go func() {
+			holding <- database.Transaction(context.Background(), func(pgx.Tx) error {
+				close(held)
+				<-release
+				return nil
+			})
+		}()
+		<-held
+		defer func() {
+			close(release)
+			if err := <-holding; err != nil {
+				t.Errorf("foreground holder tx: %v", err)
+			}
+		}()
 
 		loopCtx, cancel := context.WithCancel(db.WithRole(ctx, db.PoolForeground))
 		done := make(chan struct{})
@@ -382,6 +383,9 @@ func TestSourceSyncLoopUsesBackgroundPoolWhenForegroundSaturated(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("sourceSyncLoop blocked while PoolForeground was saturated")
 		}
+		waitFor(t, "sourceSyncLoop outbox count refresh", func() bool {
+			return len(outboxStore.rolesFor("OutboxCount")) > 0
+		})
 
 		for _, op := range []string{"OutboxDropSourcePushes", "OutboxCount"} {
 			if roles := outboxStore.rolesFor(op); len(roles) == 0 || slices.Contains(roles, db.PoolForeground) {
@@ -428,6 +432,14 @@ func TestSourceSyncLoopUsesBackgroundPoolWhenForegroundSaturated(t *testing.T) {
 		}
 		t.Cleanup(database.Close)
 
+		ext := newRoleSourceSyncExt(false)
+		b := NewBusHub(BusOptions{Outbox: database})
+		s, _ := newQuietServiceWithOpts(t, database, shortSuperviseTimings, Options{Hub: b})
+		s.SetExtensions(ext)
+		b.svc = s
+		close(b.helloed)
+
+		// Saturate the sole PoolForeground connection after service bootstrap before running sweeps.
 		held, release := make(chan struct{}), make(chan struct{})
 		holding := make(chan error, 1)
 		go func() {
@@ -444,13 +456,6 @@ func TestSourceSyncLoopUsesBackgroundPoolWhenForegroundSaturated(t *testing.T) {
 				t.Errorf("foreground holder tx: %v", err)
 			}
 		}()
-
-		ext := newRoleSourceSyncExt(false)
-		b := NewBusHub(BusOptions{Outbox: database})
-		s, _ := newQuietServiceWithOpts(t, database, shortSuperviseTimings, Options{Hub: b})
-		s.SetExtensions(ext)
-		b.svc = s
-		close(b.helloed)
 
 		if err := s.sweepSourceSync(db.Background(ctx), b, ext, database, ext); err != nil {
 			t.Fatalf("sweepSourceSync(db.Background) failed while PoolForeground saturated: %v", err)
