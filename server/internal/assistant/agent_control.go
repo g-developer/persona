@@ -1163,9 +1163,8 @@ func (s *Service) agentTool(ctx context.Context, machine, session, name string, 
 	return proto.TextResult("unknown tool "+name, true)
 }
 
-// reportToSupervisor turns agent machine/session's report into a signal for the supervisor of the task it works
-// for: in the next Supervision message (a question, a block or a finish soon: they are urgent). A question with urgent
-// false is no signal: it goes into the queue of questions that can wait (later.go) when a briefing will list it.
+// reportToSupervisor records the agent's progress on the task card and notifies its supervisor of a question, block or
+// finish. A question with urgent false goes into the queue of questions that can wait (later.go) when a briefing will list it.
 func (s *Service) reportToSupervisor(ctx context.Context, machine, session string, args json.RawMessage, now time.Time) (string, error) {
 	var a struct {
 		Kind     string                       `json:"kind"`
@@ -1413,7 +1412,7 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 		}
 	}
 	if notUrgent {
-		res = "urgent only applies to a question (kind question); this was sent as usual. " + res
+		res = "urgent only applies to a question (kind question). " + res
 	}
 	return res + receipt, err
 }
@@ -1496,7 +1495,7 @@ func (s *Service) isSpawnedSubagentWithActivePrimary(t Todo, machine, session st
 	return spawned && hasActivePrimary
 }
 
-// reportNow sends a report to the supervisor of task t as a signal, and shows it in its conversation.
+// reportNow records a report on task t and sends a supervision signal for actionable reports.
 func (s *Service) reportNow(ctx context.Context, t Todo, machine, session, kind, text string, evidence []string, step, steps int, now time.Time, immediate bool) (string, error) {
 	return s.reportNowSignal(ctx, t, machine, session, kind, text, text, evidence, step, steps, now, immediate)
 }
@@ -1557,7 +1556,13 @@ func (s *Service) reportNowSignal(ctx context.Context, t Todo, machine, session,
 		return "Noted as subagent progress for your supervisor (the primary agent is still active on this task).", nil
 	}
 	if effectiveKind == upReportProgress {
-		return "Noted for your supervisor: it reads it with its next supervision message. Go on with the work.", nil
+		const guidance = "This progress report does not send a message or wake an idle supervisor. " +
+			"If you need supervisor action now, use kind=\"done\" for completed work, kind=\"blocked\" if you are stuck, " +
+			"or kind=\"question\" with urgent=true for a decision."
+		if noted {
+			return "Noted for your supervisor on the task card only. " + guidance, nil
+		}
+		return "No progress was recorded on the task card. " + guidance, nil
 	}
 	return "Sent to your supervisor: it reads it within minutes and answers you by message. Don't wait idle for it if there is " +
 		"other work in the task; stop when you cannot go on.", nil
