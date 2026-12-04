@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
@@ -236,9 +237,7 @@ func (s *Service) shutdownDrainBudget() time.Duration {
 	return defaultShutdownDrainTimeout
 }
 
-// drainInflight marks the service stopping, cancels pending relay hold timers so no new work starts, and waits
-// up to timeout for in-flight scheduled tasks and relay handlers to finish. It returns true when all tracked
-// work finished before the deadline, or logs the remaining counts honestly and returns false on timeout.
+// drainInflight marks stopping, disarms relay/supervise timers, and waits up to timeout for tracked work.
 func (s *Service) drainInflight(timeout time.Duration) bool {
 	s.stopping.Store(true)
 	b := &s.relays
@@ -250,14 +249,25 @@ func (s *Service) drainInflight(timeout time.Duration) bool {
 		delete(b.holds, id)
 	}
 	b.mu.Unlock()
-
+	s.supervise.mu.Lock()
+	s.supervise.stopped = true
+	if s.supervise.timer != nil {
+		s.supervise.timer.Stop()
+		s.supervise.timer, s.supervise.timerAt = nil, time.Time{}
+	}
+	s.supervise.mu.Unlock()
 	if timeout <= 0 {
 		timeout = defaultShutdownDrainTimeout
 	}
 	done := make(chan struct{})
 	go func() {
-		s.sched.inflight.Wait()
-		s.relays.inflight.Wait()
+		var wg sync.WaitGroup
+		wg.Go(s.sched.inflight.Wait)
+		wg.Go(s.relays.inflight.Wait)
+		wg.Go(s.stopSuperviseTimers)
+		wg.Go(func() { s.parkWatchSweep.Lock(); s.parkWatchSweep.Unlock() })
+		wg.Go(s.notifs.deliveryWG.Wait)
+		wg.Wait()
 		close(done)
 	}()
 	timer := time.NewTimer(timeout)
@@ -266,10 +276,8 @@ func (s *Service) drainInflight(timeout time.Duration) bool {
 	case <-done:
 		return true
 	case <-timer.C:
-		schedLeft := s.sched.inflightCount.Load()
-		relayLeft := s.relays.inflightCount.Load()
 		s.logf("shutdown: timed out after %s waiting for in-flight work (%d scheduled task(s), %d relay handler(s) still running)",
-			timeout, schedLeft, relayLeft)
+			timeout, s.sched.inflightCount.Load(), s.relays.inflightCount.Load())
 		return false
 	}
 }
