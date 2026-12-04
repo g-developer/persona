@@ -10,9 +10,9 @@ import (
 // client attaches — which nobody does to a headless server (#1879). The conversation then just reads "Ended", and the
 // only way to carry on is to dig it out of the history, which is not how the user thinks of it: they had it open.
 //
-// The hub keeps, per session, the pane Persona started it in (state.put, session_state.go). A session with a pane in that
-// record, started before this node ran, that has no live agent now is one the restart cut off. It is listed with
-// StatusInterrupted so the apps can offer "Continue" — and "Continue" is the ordinary path for a session that is not running
+// The hub keeps, per session, the pane Persona started it in (state.put, session_state.go). An offline session started in
+// a pane before this node ran is listed as StatusInterrupted unless its saved stop cause identifies another reason.
+// The apps can offer "Continue" — and "Continue" is the ordinary path for a session that is not running
 // (session.start with resume, herdrresume.go). Nothing is resumed on its own: a restart can land in the middle of a
 // tool call, and continuing that without the user asking is not ours to do.
 
@@ -30,6 +30,11 @@ func (n *Node) markInterrupted(rows []proto.Session, live map[string]bool) {
 		}
 		if !st.StartedAt.Before(n.bootAt) {
 			continue // started by this node: it ended on its own, not with a restart
+		}
+		switch st.StopCause {
+		case proto.StopUser, proto.StopIdle, proto.StopTaskCompleted, proto.StopExit, proto.StopResumeFailed,
+			proto.StopCompactFailed, proto.StopUsageLimit, proto.StopTransientError, proto.StopTimeout:
+			continue
 		}
 		s.Status = proto.StatusInterrupted
 		if st.StopCause == proto.StopUnknown && ranUntilRestart(st.RanAt, n.bootAt) {
