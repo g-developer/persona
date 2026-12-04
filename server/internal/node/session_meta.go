@@ -814,8 +814,7 @@ func (m quickMeta) activityOf() (string, *time.Time) {
 	return m.doing, &at
 }
 
-// lastUsed is when the session was last really used: its last exchange, or the file time for transcripts
-// without any (only system lines).
+// lastUsed uses the latest activity timestamp, falling back to the file time if the transcript supplies none.
 func lastUsed(m quickMeta, st os.FileInfo) time.Time {
 	if !m.activity.IsZero() {
 		return m.activity.UTC()

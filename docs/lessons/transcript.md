@@ -56,8 +56,10 @@ the same speaker. `JSONValue.string` coerces booleans and numbers for generic UI
 actual JSON strings, or malformed metadata can become an invented source instead of protecting a user quotation.
 Use synthetic conversations for screenshots, not the user's real main conversation.
 
-- A session's "last edited" time must be the timestamp of its last real conversation entry (user / assistant / tool): Claude Code appends recap, ai-title,
-  mode, and other lines to idle sessions, refreshing the file's mtime. Leave the timestamp blank for sessions whose transcript cannot be found; do not fall back to now (it would always show "Just now").
+- A session's "last edited" time comes from timestamped conversation items and model requests. `api-request` can be the
+  only new record while Claude Code waits for model output. Request records advance activity time independently of turn
+  state. Recaps, titles, mode changes and untimed request blobs can refresh the file's mtime while idle. Leave the timestamp
+  blank when the transcript cannot be found. Falling back to the current time would always show "Just now".
 - Queued messages: transcript queue-operation entries (enqueue / dequeue / remove / popAll) reconstruct the queue precisely. In the TUI, ↑ brings **all** queued messages back into the input field.
   ctrl+u clears only the current line (for multiple lines, use ctrl+u + backspace one line at a time). Long text sent through herdr bracketed paste is wrapped in `<pasted_content id=…>`; strip it before display.
 - Messages entered while Claude is working (from a computer or phone) are "absorbed mid-turn" and stored in the transcript as `attachment/queued_command` (commandMode=prompt,

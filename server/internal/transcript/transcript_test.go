@@ -674,6 +674,73 @@ func TestLastActivityIgnoresSystemLines(t *testing.T) {
 	}
 }
 
+func TestClaudeRequestActivity(t *testing.T) {
+	at := time.Date(2026, 11, 4, 1, 0, 0, 0, time.UTC)
+	var m Meta
+	ParseLine(1, []byte(`{"type":"user","uuid":"u1","timestamp":"2026-11-04T01:00:00Z","message":{"role":"user","content":"Read the project"}}`), &m)
+	for i, tc := range []struct {
+		name string
+		line string
+		want time.Duration
+	}{
+		{"request", `{"type":"api-request","timestamp":"2026-11-04T01:00:12Z","querySource":"repl_main_thread"}`, 12 * time.Second},
+		{"timestamped blob", `{"type":"api-request-blob","timestamp":"2026-11-04T01:00:24Z","message":{"role":"user","content":"Read the project"}}`, 24 * time.Second},
+		{"older request", `{"type":"api-request","timestamp":"2026-11-04T01:00:18Z"}`, 24 * time.Second},
+		{"duplicate request", `{"type":"api-request","timestamp":"2026-11-04T01:00:24Z"}`, 24 * time.Second},
+		{"sidechain request", `{"type":"api-request","isSidechain":true,"timestamp":"2026-11-04T01:00:36Z"}`, 24 * time.Second},
+		{"untimed blob", `{"type":"api-request-blob","message":{"role":"user","content":"Read the project"}}`, 24 * time.Second},
+		{"zero timestamp", `{"type":"api-request","timestamp":"0001-01-01T00:00:00Z"}`, 24 * time.Second},
+		{"invalid timestamp", `{"type":"api-request","timestamp":"invalid"}`, 24 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if items := ParseLine(i+2, []byte(tc.line), &m); len(items) != 0 {
+				t.Errorf("request produced items: %+v", items)
+			}
+			if want := at.Add(tc.want); !m.LastActivity.Equal(want) {
+				t.Errorf("last activity = %v, want %v", m.LastActivity, want)
+			}
+			if !m.TurnOpen || m.TurnClosed || m.Turns != 1 || !m.LastPromptAt.Equal(at) || m.LastText != "" {
+				t.Errorf("turn open %t, closed %t, count %d, prompt %v, reply %q", m.TurnOpen, m.TurnClosed, m.Turns, m.LastPromptAt, m.LastText)
+			}
+		})
+	}
+}
+
+func TestClaudeRequestActivityPreservesTurnBoundaries(t *testing.T) {
+	const request = `{"type":"api-request","timestamp":"2026-11-04T01:20:00Z"}`
+	var m Meta
+	ParseLine(1, []byte(`{"type":"api-request","timestamp":"2026-11-04T01:00:01Z"}`), &m)
+	if m.TurnOpen || m.TurnClosed {
+		t.Fatalf("request-only tail inferred a turn: open %t, closed %t", m.TurnOpen, m.TurnClosed)
+	}
+	var items []proto.Item
+	for i, line := range []string{
+		`{"type":"user","uuid":"u1","message":{"role":"user","content":"Read the project"}}`,
+		`{"type":"assistant","uuid":"a1","parentUuid":"u1","message":{"role":"assistant","content":[{"type":"text","text":"Done."}]}}`,
+		`{"type":"system","subtype":"turn_duration","uuid":"d1","parentUuid":"a1","timestamp":"2026-11-04T01:00:06Z","durationMs":6000}`,
+		request,
+	} {
+		items = append(items, ParseLine(i+2, []byte(line), &m)...)
+	}
+	if before, through, ok := ActiveTurnStartSeq(items); !ok || before != 0 || through != 4 {
+		t.Fatalf("settled boundary = (%d, %d, %t), want (0, 4, true)", before, through, ok)
+	}
+	wantEnd := time.Date(2026, 11, 4, 1, 0, 6, 0, time.UTC)
+	if !m.TurnSucceeded() || m.TurnOpen || m.turnEndSeq != 4 || !m.turnEndedAt.Equal(wantEnd) {
+		t.Fatalf("request disturbed the settled turn: success %t, open %t, close seq %d at %v", m.TurnSucceeded(), m.TurnOpen, m.turnEndSeq, m.turnEndedAt)
+	}
+	ParseLine(6, []byte(`{"type":"system","subtype":"local_command","content":"<command-name>/model</command-name>"}`), &m)
+	if !m.localTurn || !m.TurnOpen {
+		t.Fatal("local command did not start a local turn")
+	}
+	ParseLine(7, []byte(request), &m)
+	ParseLine(8, []byte(`{"type":"system","subtype":"local_command","content":"<local-command-stdout>Set model to opus</local-command-stdout>"}`), &m)
+	ParseLine(9, []byte(`{"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"auto"}}`), &m)
+	if m.TurnOpen || !m.TurnClosed || m.localTurn || m.Compactions != 1 {
+		t.Fatalf("idle compaction: turn open %t, closed %t, local %t, compactions %d", m.TurnOpen, m.TurnClosed, m.localTurn, m.Compactions)
+	}
+}
+
 func TestPastedContentTagsAreStripped(t *testing.T) {
 	var m Meta
 	items := ParseLine(1, []byte(`{"type":"user","uuid":"u","message":{"role":"user","content":"\n\n<pasted_content id=\"ae9b\">\n我用语音输入的一段话\n</pasted_content id=\"ae9b\">"}}`), &m)

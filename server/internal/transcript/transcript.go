@@ -217,8 +217,8 @@ type Meta struct {
 	desktopPlanDeltas []string              // accepted relative updates to the current checklist
 	planUses          map[string]proto.Item // tool_use_id → a plan tool's call, waiting for its result
 	planPending       [][]byte              // planUses' ids (PlanPending)
-	// LastActivity is the time of the last real exchange (user input, assistant output, tool calls). Claude Code
-	// also appends recaps, titles and mode lines to idle sessions, so the file mtime is not "last used".
+	// LastActivity is the latest timestamp of user input, assistant output, tool activity or a model request.
+	// Claude Code also writes recaps, titles and mode lines to idle sessions, so last-used time comes from the transcript.
 	LastActivity time.Time
 	FirstUser    string // first thing the user typed; titles untitled (headless) sessions
 	Title        string
@@ -610,8 +610,14 @@ func ParseLine(seq int, line []byte, meta *Meta) []proto.Item {
 }
 
 func (m *Meta) observeActivity(it proto.Item) {
-	if it.Role != "system" && !it.TS.IsZero() && it.TS.After(m.LastActivity) {
-		m.LastActivity = it.TS
+	if it.Role != "system" {
+		m.observeActivityAt(it.TS)
+	}
+}
+
+func (m *Meta) observeActivityAt(at time.Time) {
+	if !at.IsZero() && at.After(m.LastActivity) {
+		m.LastActivity = at
 	}
 }
 
@@ -750,6 +756,10 @@ func parseLine(seq int, line []byte, meta *Meta) []proto.Item {
 		return proto.Item{ID: fmt.Sprintf("%s#%d", id, idx), Seq: seq, TS: e.Timestamp, Role: role, Kind: kind}
 	}
 	switch e.Type {
+	case "api-request", "api-request-blob":
+		// A tail may contain only requests. Record their timestamps independently of turn boundaries.
+		meta.observeActivityAt(e.Timestamp)
+		return nil
 	case "attachment":
 		// Input typed while Claude was working is queued, then absorbed into the running turn; it is stored as a
 		// queued_command attachment instead of a user message, so without this it never shows up in the chat.
