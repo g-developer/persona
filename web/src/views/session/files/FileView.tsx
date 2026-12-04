@@ -44,6 +44,9 @@ import { editProblem, FileEdit } from "./FileEdit";
 import { FILE_WRITE_FEATURE } from "../../../lib/file-ops";
 import { hubHas, useStore } from "../../../lib/store";
 import { formatNumber, t } from "../../../i18n";
+import { lazyOverlay } from "../../LazyOverlay";
+
+const ReviewShareDialog = lazyOverlay(() => import("../../../sharing/ReviewShareDialog").then((m) => m.default));
 
 const LH = 20; // px per code line
 const PAD = 8; // px above the first line
@@ -247,9 +250,15 @@ export function FileView({
   const [mode, setMode] = useState<Mode>(line ? "source" : "rendered");
   const [saving, setSaving] = useState(false);
   // Edit (#5829): text files up to 1 MB read whole, where the hub writes files
-  const canWrite = !readOnly && hubHas(useStore((s) => s.features), FILE_WRITE_FEATURE);
+  const features = useStore((s) => s.features);
+  const canWrite = !readOnly && hubHas(features, FILE_WRITE_FEATURE);
   const [editing, setEditing] = useState(false);
+  const [reviewShareOpen, setReviewShareOpen] = useState(false);
   const machineName = useStore((s) => s.machines.find((m) => m.id === mid)?.name);
+
+  useEffect(() => {
+    setReviewShareOpen(false);
+  }, [mid, path]);
 
   // JSON is indented from the whole text: read the rest first (as the app does), up to a cap.
   const cap = kind === "notebook" ? MAX_NOTEBOOK : kind === "html" ? MAX_HTML : MAX_JSON;
@@ -321,6 +330,7 @@ export function FileView({
   // Where the file was asked for: a path the conversation gave relative is in its folder.
   const askedAt = !cwd || /^[/~]/.test(path) || WINDOWS_PATH.test(path) ? path : joinPath(cwd, path);
   const comment = !readOnly && f && commentKey(mid, sid) ? { path: full, mid, sid, cwd } : undefined;
+  const canPublishReview = !readOnly && kind === "markdown" && typeof doc.text === "string" && doc.text.trim().length > 0 && !doc.changed && !doc.missing && !doc.error;
   const where = kind === "directory" ? shortPath(full) : shortPath(dirName(full)) || full; // the name is the title
   const actions = (
     <>
@@ -336,6 +346,13 @@ export function FileView({
           label={editProblem(f, doc.next === 0) ?? t("files-editor.edit")}
           onClick={() => setEditing(true)}
           disabled={editProblem(f, doc.next === 0) !== null || doc.changed}
+        />
+      )}
+      {canPublishReview && (
+        <IconButton
+          icon="external"
+          label={t("review-sharing.action")}
+          onClick={() => setReviewShareOpen(true)}
         />
       )}
       {!readOnly && onShowInFolder && kind !== "directory" && <IconButton icon="folder" label={t("files-nav.show_in_files")} onClick={() => onShowInFolder(f?.path || path)} />}
@@ -464,6 +481,13 @@ export function FileView({
         </div>}
         {body}
       </div>
+      {reviewShareOpen && canPublishReview && (
+        <ReviewShareDialog
+          key={`${mid}/${sid ?? ""}/${full}`}
+          draft={{ markdown: doc.text, mid, sid, cwd: dirName(full) || cwd, defaultTitle: name }}
+          onClose={() => setReviewShareOpen(false)}
+        />
+      )}
     </>
   );
 }
