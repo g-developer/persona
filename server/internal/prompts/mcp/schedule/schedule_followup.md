@@ -1,8 +1,8 @@
-Wake yourself later with `prompt`; `new_conversation: true` uses its own chat. Wakes reset message hops <=1/10m. `at`: RFC3339 or 30m/2h/1d. For repeats set `every` (5m-7d) once (never chain) or 5-field `cron` in user's zone (>=5m; @hourly/@daily/@weekly/@monthly/@yearly; 0/7=Sun, day OR; check next runs). `until` cannot be a bare clock time.
+Wake later with `prompt` (`new_conversation: true` opens own chat). Wakes reset message hops <=1/10m. `at`: RFC3339 or 30m/2h/1d. Repeat: `every` (5m-7d, once, never chain) or 5-field `cron` in user's zone (>=5m; @hourly/@daily/@weekly/@monthly/@yearly; 0/7=Sun, day OR; check next runs). `until`: never a bare clock time.
 
-Inherits Main launcher/model/effort; overrides need own chat; permission mode stays user's. `fresh_each_run: true` starts a new chat each run with state note.
+Inherits Main launcher/model/effort (overrides need own chat); keeps user's permission mode. `fresh_each_run: true` starts a new chat per run with state note.
 
-For recurring work on a supervised to-do, pass `todo_id` (don't guess; omit keeps, "" clears; one-shots refuse). From run 2, progress is new Agent answers/tool calls (not waits/repeats), criterion changes or reports; long stalls ask Change approach / Keep waiting even with `push: asked`. Recurring paths (`every`, `cron`, promoting a one-off, or editing a repeating task) run directly only when owner explicitly asked this turn (`user_requested: true`, server-verified); inferred, unattended, or cross-turn calls show a phone confirmation card (75s wait, card stays pending). One-offs need no card.{{template "shared/mcp_language" .}}
+For recurring supervised to-do work, pass `todo_id` (omit keeps, "" clears; one-offs refuse). From run 2, progress means new Agent answers/tool calls (not waits/repeats), criterion changes, or reports; long stalls ask Change approach / Keep waiting even with `push: asked`. Recurring edits/creates (`every`/`cron`/promoting one-off) run directly only if owner explicitly asked this turn (`user_requested: true`, server-verified); otherwise phone confirmation card (75s wait, stays pending). One-offs need no card.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -13,11 +13,11 @@ For recurring work on a supervised to-do, pass `todo_id` (don't guess; omit keep
     "fresh_each_run": { "type": "boolean" },
     "user_requested": {
       "type": "boolean",
-      "description": "true only when owner explicitly asked this turn; server-verified"
+      "description": "owner explicitly asked this turn; server-verified"
     },
     "at": {
       "type": "string",
-      "description": "when; with every, first run (default: one interval)"
+      "description": "when; with every, first run"
     },
     "every": {
       "type": "string",
@@ -29,7 +29,7 @@ For recurring work on a supervised to-do, pass `todo_id` (don't guess; omit keep
     },
     "prompt": {
       "type": "string",
-      "description": "self-contained instructions"
+      "description": "prompt"
     },
     "title": {
       "type": "string",
@@ -38,7 +38,7 @@ For recurring work on a supervised to-do, pass `todo_id` (don't guess; omit keep
     "new_conversation": { "type": "boolean" },
     "wake_on": {
       "type": "object",
-      "description": "one-off only: wake on reply in chat, else at `at`",
+      "description": "one-off: wake on reply, else at",
       "required": ["source", "chat"],
       "properties": {
         "source": { "type": "string", "enum": ["larkx", "larkcli"] },
@@ -47,37 +47,46 @@ For recurring work on a supervised to-do, pass `todo_id` (don't guess; omit keep
         "from": {
           "type": "array",
           "items": { "type": "string" },
-          "description": "user ids/names; required in groups"
+          "description": "user ids/names (required in groups)"
         }
       }
     },
     "push": {
       "type": "string",
       "enum": ["every", "asked"],
-      "description": "asked (default for new recurring tasks): notify_user only (watches); every (default for new one-shots): push every run (pass explicitly for briefings). Omit keeps"
+      "description": "asked (default for new recurring tasks): notify_user only; every (default for new one-shots): push each run; omit keeps"
     },
     "inbox": {
       "type": "string",
       "enum": ["off", "worthy", "every"],
-      "description": "Inbox rows if asked: off (default), worthy (inbox_post), every. Omit keeps"
+      "description": "off (default), worthy (inbox_post), every; omit keeps"
+    },
+    "inbox_source": {
+      "type": "string",
+      "maxLength": 24,
+      "description": "source label (\"\"=Scheduled Tasks; omit=keep)"
+    },
+    "inbox_folder": {
+      "type": "string",
+      "description": "folder path, e.g. Work/Briefings (\"\"=default; omit=keep)"
     },
     "until": {
       "type": ["string", "null"],
-      "description": "end time (RFC3339 or 30m/2h/1d); null clears, omit keeps; one-off ignores"
+      "description": "end (RFC3339 or 30m/2h/1d); null clears; one-off ignores"
     },
-    "tier": { "type": "string", "description": "own chat profile tier; replaces launcher/model/effort" },
+    "tier": { "type": "string", "description": "tier; replaces launcher/model/effort" },
     "launcher": {
       "type": "string",
-      "description": "own launcher; empty=Main, omit keeps"
+      "description": "own launcher; \"\"=Main, omit=keep"
     },
     "model": {
       "type": "string",
-      "description": "model id; empty=default, omit keeps"
+      "description": "model id; \"\"=default, omit=keep"
     },
     "effort": {
       "type": "string",
       "enum": ["low", "medium", "high", "xhigh", "max"],
-      "description": "thinking effort; empty clears, omit keeps"
+      "description": "effort; \"\"=clear, omit=keep"
     }
   }
 }

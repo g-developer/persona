@@ -15,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -46,21 +47,35 @@ func (s *Service) inboxRoutes() {
 	s.inboxTaskLinkRoutes()
 	s.translateRoutes()
 	s.inboxScopeRoutes()
+	s.inboxSourceRoutes()
 	// Items of connectors (GitHub…) only go to apps that draw them (?sources=all): an older app would show a PR as
 	// a mail and send a reply as one. triage says how many new items wait for the model, and why (inbox_admit.go).
 	s.handle("GET /api/v1/inbox", func(w http.ResponseWriter, r *http.Request) {
 		if !s.inboxUp(w, r) {
 			return
 		}
-		if id := r.URL.Query().Get("scope"); id != "" { // only an extension's scope (inbox_scope.go); never a delta
-			s.writeInboxScoped(r.Context(), w, r.URL.Query().Get("sources") == "all", id)
+		q := r.URL.Query()
+		filter, err := inboxSourceFilter(q)
+		if err != nil {
+			apierr.Write(w, http.StatusBadRequest, err)
 			return
 		}
-		if q := r.URL.Query(); q.Has("since") { // only what changed since a list it had (inbox_delta.go)
-			s.writeInboxSince(r.Context(), w, inboxShape{all: q.Get("sources") == "all", lean: q.Get("chain") == "last"}, q.Get("since"))
+		filtered := filter != (db.InboxSourceFilter{})
+		all := filtered || q.Get("sources") == "all"
+		if id := q.Get("scope"); id != "" { // only an extension's scope (inbox_scope.go); never a delta
+			s.writeInboxScoped(r.Context(), w, all, id, filter)
 			return
 		}
-		s.writeInboxList(r.Context(), w, r.URL.Query().Get("sources") == "all") // from each item's kept bytes (inbox_list_memo.go)
+		if filtered {
+			items, asOf := s.inboxListWhere(all, func(it *InboxItem) bool { return filter.Matches(it.Source, it.SourceLabel) })
+			apierr.WriteJSON(w, inboxListResponse{AsOf: asOf, Items: items, Triage: s.inboxTriage()})
+			return
+		}
+		if q.Has("since") { // only what changed since a list it had (inbox_delta.go)
+			s.writeInboxSince(r.Context(), w, inboxShape{all: all, lean: q.Get("chain") == "last"}, q.Get("since"))
+			return
+		}
+		s.writeInboxList(r.Context(), w, all) // from each item's kept bytes (inbox_list_memo.go)
 	})
 	s.handle("GET /api/v1/inbox/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if !s.inboxUp(w, r) {

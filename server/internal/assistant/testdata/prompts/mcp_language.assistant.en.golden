@@ -196,7 +196,7 @@
   },
   {
     "name": "schedule_followup",
-    "description": "Wake yourself later with `prompt`; `new_conversation: true` uses its own chat. Wakes reset message hops \u003c=1/10m. `at`: RFC3339 or 30m/2h/1d. For repeats set `every` (5m-7d) once (never chain) or 5-field `cron` in user's zone (\u003e=5m; @hourly/@daily/@weekly/@monthly/@yearly; 0/7=Sun, day OR; check next runs). `until` cannot be a bare clock time.\n\nInherits Main launcher/model/effort; overrides need own chat; permission mode stays user's. `fresh_each_run: true` starts a new chat each run with state note.\n\nFor recurring work on a supervised to-do, pass `todo_id` (don't guess; omit keeps, \"\" clears; one-shots refuse). From run 2, progress is new Agent answers/tool calls (not waits/repeats), criterion changes or reports; long stalls ask Change approach / Keep waiting even with `push: asked`. Recurring paths (`every`, `cron`, promoting a one-off, or editing a repeating task) run directly only when owner explicitly asked this turn (`user_requested: true`, server-verified); inferred, unattended, or cross-turn calls show a phone confirmation card (75s wait, card stays pending). One-offs need no card.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "description": "Wake later with `prompt` (`new_conversation: true` opens own chat). Wakes reset message hops \u003c=1/10m. `at`: RFC3339 or 30m/2h/1d. Repeat: `every` (5m-7d, once, never chain) or 5-field `cron` in user's zone (\u003e=5m; @hourly/@daily/@weekly/@monthly/@yearly; 0/7=Sun, day OR; check next runs). `until`: never a bare clock time.\n\nInherits Main launcher/model/effort (overrides need own chat); keeps user's permission mode. `fresh_each_run: true` starts a new chat per run with state note.\n\nFor recurring supervised to-do work, pass `todo_id` (omit keeps, \"\" clears; one-offs refuse). From run 2, progress means new Agent answers/tool calls (not waits/repeats), criterion changes, or reports; long stalls ask Change approach / Keep waiting even with `push: asked`. Recurring edits/creates (`every`/`cron`/promoting one-off) run directly only if owner explicitly asked this turn (`user_requested: true`, server-verified); otherwise phone confirmation card (75s wait, stays pending). One-offs need no card.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -211,11 +211,11 @@
         },
         "user_requested": {
           "type": "boolean",
-          "description": "true only when owner explicitly asked this turn; server-verified"
+          "description": "owner explicitly asked this turn; server-verified"
         },
         "at": {
           "type": "string",
-          "description": "when; with every, first run (default: one interval)"
+          "description": "when; with every, first run"
         },
         "every": {
           "type": "string",
@@ -227,7 +227,7 @@
         },
         "prompt": {
           "type": "string",
-          "description": "self-contained instructions"
+          "description": "prompt"
         },
         "title": {
           "type": "string",
@@ -238,7 +238,7 @@
         },
         "wake_on": {
           "type": "object",
-          "description": "one-off only: wake on reply in chat, else at `at`",
+          "description": "one-off: wake on reply, else at",
           "required": [
             "source",
             "chat"
@@ -263,7 +263,7 @@
               "items": {
                 "type": "string"
               },
-              "description": "user ids/names; required in groups"
+              "description": "user ids/names (required in groups)"
             }
           }
         },
@@ -273,7 +273,7 @@
             "every",
             "asked"
           ],
-          "description": "asked (default for new recurring tasks): notify_user only (watches); every (default for new one-shots): push every run (pass explicitly for briefings). Omit keeps"
+          "description": "asked (default for new recurring tasks): notify_user only; every (default for new one-shots): push each run; omit keeps"
         },
         "inbox": {
           "type": "string",
@@ -282,26 +282,35 @@
             "worthy",
             "every"
           ],
-          "description": "Inbox rows if asked: off (default), worthy (inbox_post), every. Omit keeps"
+          "description": "off (default), worthy (inbox_post), every; omit keeps"
+        },
+        "inbox_source": {
+          "type": "string",
+          "maxLength": 24,
+          "description": "source label (\"\"=Scheduled Tasks; omit=keep)"
+        },
+        "inbox_folder": {
+          "type": "string",
+          "description": "folder path, e.g. Work/Briefings (\"\"=default; omit=keep)"
         },
         "until": {
           "type": [
             "string",
             "null"
           ],
-          "description": "end time (RFC3339 or 30m/2h/1d); null clears, omit keeps; one-off ignores"
+          "description": "end (RFC3339 or 30m/2h/1d); null clears; one-off ignores"
         },
         "tier": {
           "type": "string",
-          "description": "own chat profile tier; replaces launcher/model/effort"
+          "description": "tier; replaces launcher/model/effort"
         },
         "launcher": {
           "type": "string",
-          "description": "own launcher; empty=Main, omit keeps"
+          "description": "own launcher; \"\"=Main, omit=keep"
         },
         "model": {
           "type": "string",
-          "description": "model id; empty=default, omit keeps"
+          "description": "model id; \"\"=default, omit=keep"
         },
         "effort": {
           "type": "string",
@@ -312,14 +321,14 @@
             "xhigh",
             "max"
           ],
-          "description": "thinking effort; empty clears, omit keeps"
+          "description": "effort; \"\"=clear, omit=keep"
         }
       }
     }
   },
   {
     "name": "schedule_routine",
-    "description": "Create a routine, or pass `id` from list_followups to edit fields. Use `time` (+ optional `weekdays`) or 5-field `cron` in user's zone (\u003e=5m apart; aliases, 0/7=Sun, Vixie day OR; no seconds/@every/TZ=; check next runs).\n\nInherits Main launcher/model/effort unless set (or `tier`); permission mode is user's. `fresh_each_run: true` starts a new chat per run with state note. `todo_id` links a supervised to-do (omit keeps; \"\" clears; checks progress from run 2, asks on stalls). `page_id` refreshes a dashboard page (1/page, immutable, \u003e=60m, no push/inbox/report/todo_id; held on draft until Keep, data-only on kept). Creating/editing runs directly only when owner explicitly asked this turn (`user_requested: true`, server-verified); inferred, unattended, or cross-turn calls show a phone confirmation card (75s wait, card stays pending). Pure pause (`enabled: false` alone) and `delete_routine` need no card.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "description": "Create a routine, or pass `id` (from list_followups) to edit. Use `time` (+ `weekdays`) or 5-field `cron` in user's zone (\u003e=5m apart; aliases, 0/7=Sun, day OR; no seconds/@every/TZ=; check next runs).\n\nInherits Main launcher/model/effort (or `tier`); keeps permission mode. `fresh_each_run: true` starts a new chat per run with state note. `todo_id` links supervised to-do (\"\" clears; checks progress from run 2, asks on stalls). `page_id` refreshes dashboard page (1/page, immutable, \u003e=60m, no push/inbox/report/todo_id; draft until Keep, data-only when kept). Create/edit runs directly only if owner asked this turn (`user_requested: true`, server-verified); else phone confirmation card (75s wait, stays pending). Pause (`enabled: false` alone) and `delete_routine` need no card.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -329,18 +338,18 @@
         },
         "page_id": {
           "type": "string",
-          "description": "pg_ dashboard page (immutable, \u003c=1/h, no push/inbox/report/todo_id)"
+          "description": "pg_ page (immutable, \u003c=1/h, no push/inbox/report/todo_id)"
         },
         "fresh_each_run": {
           "type": "boolean"
         },
         "user_requested": {
           "type": "boolean",
-          "description": "true only when owner explicitly asked this turn; server-verified"
+          "description": "owner asked this turn; server-verified"
         },
         "id": {
           "type": "string",
-          "description": "existing id to edit"
+          "description": "id to edit"
         },
         "title": {
           "type": "string",
@@ -348,7 +357,7 @@
         },
         "prompt": {
           "type": "string",
-          "description": "self-contained instructions"
+          "description": "prompt"
         },
         "time": {
           "type": "string",
@@ -372,7 +381,7 @@
         },
         "report": {
           "type": "boolean",
-          "description": "daily report north-star lines; omit keeps"
+          "description": "daily report north-star lines"
         },
         "push": {
           "type": "string",
@@ -380,7 +389,7 @@
             "every",
             "asked"
           ],
-          "description": "asked (default): notify_user only (watches); every: push each run (pass explicitly for briefings/reports). Omit keeps"
+          "description": "asked (default): notify_user only; every: push each run (pass explicitly); omit keeps"
         },
         "inbox": {
           "type": "string",
@@ -389,14 +398,23 @@
             "worthy",
             "every"
           ],
-          "description": "Inbox rows if asked: off (default), worthy, every. Omit keeps"
+          "description": "off (default), worthy, every; omit keeps"
+        },
+        "inbox_source": {
+          "type": "string",
+          "maxLength": 24,
+          "description": "source label (\"\"=Scheduled Tasks; omit=keep)"
+        },
+        "inbox_folder": {
+          "type": "string",
+          "description": "folder path, e.g. Work/Briefings (\"\"=default; omit=keep)"
         },
         "run_if": {
           "type": [
             "object",
             "null"
           ],
-          "description": "owner-approved pre-run shell check (0 runs, 1 skips; null removes; omit keeps)",
+          "description": "owner-approved pre-run shell check (0 runs, 1 skips; null clears)",
           "properties": {
             "command": {
               "type": "string",
@@ -427,7 +445,7 @@
             "string",
             "null"
           ],
-          "description": "end time (RFC3339 or 30m/2h/1d); null clears, omit keeps"
+          "description": "end (RFC3339 or 30m/2h/1d); null clears, omit keeps"
         },
         "launcher": {
           "type": "string",
@@ -446,7 +464,7 @@
             "xhigh",
             "max"
           ],
-          "description": "thinking effort"
+          "description": "effort"
         },
         "tier": {
           "type": "string",
@@ -1629,7 +1647,7 @@
   },
   {
     "name": "inbox_post",
-    "description": "Put this conversation into the user's Inbox as a row that opens it, so a result is not missed behind a quiet unread dot. Call it only when the user explicitly asked for it (for example \"tell me if there is anything worth a look\", \"send me the briefing every time\") or when the scheduled task you are running is set to put findings in the Inbox. Never decide on your own to interrupt the user: an ordinary reply, a run with nothing new, or something merely interesting does not go there. `title` is a short name for the row (the task's name or what was found), `summary` one or two sentences saying what to look at, `tier` is `action` when the user has to do something and `fyi` (the default) when it is worth knowing, and `reason` names the request or task setting that makes this post (the user can read it on the row). Calling it again for this conversation soon after updates the same row instead of adding another. It does not push to the phone: use notify_user for that when the user asked for a push.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "description": "Post this conversation to the user's Inbox (opens it). Call only when the user explicitly asked (e.g. \"tell me if worth a look\", \"send briefing every time\") or the scheduled task enables Inbox posting—never on your own for ordinary replies or no-op runs. `title`: short row name; `summary`: 1-2 sentences on what to check; `tier`: `action` (user acts) or `fyi` (default); `reason`: authorizing request/task setting (shown on row). Re-calling soon updates the row. Does not push to phone (use notify_user).\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -1653,6 +1671,11 @@
         },
         "reason": {
           "type": "string"
+        },
+        "source_label": {
+          "type": "string",
+          "maxLength": 24,
+          "description": "Source label (inherits task label if omitted)"
         }
       }
     },

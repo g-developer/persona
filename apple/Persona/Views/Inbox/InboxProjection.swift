@@ -14,8 +14,18 @@ final class InboxProjection {
         var localeIdentifier = Locale.current.identifier
         var mentionLabel = String(localized: "@Me")
 
+        static let sourceLabelPrefix = "label:"
+
+        var sourceLabel: String? {
+            source.hasPrefix(Self.sourceLabelPrefix) ? String(source.dropFirst(Self.sourceLabelPrefix.count)) : nil
+        }
+
         func matches(_ item: InboxItem) -> Bool {
-            if !source.isEmpty && item.account != source { return false }
+            if let sourceLabel {
+                if item.sourceLabel != sourceLabel { return false }
+            } else if !source.isEmpty && item.account != source && item.source != source {
+                return false
+            }
             if !kind.isEmpty && !(item.kind == kind || kind == "group" && item.kind == "bot" || kind == "mention" && (item.kind == "doc" || item.kind == "moment" && item.kindLabel == mentionLabel)) { return false }
             if query.isEmpty { return true }
             return item.title.localizedCaseInsensitiveContains(query)
@@ -35,6 +45,7 @@ final class InboxProjection {
     let byTier: [InboxItem.Tier: [InboxItem]]
     let doneItems: [InboxItem]
     let connectorSources: [Source]
+    let labelSources: [Source]
     // Closed Done sections never sort. Expanding, closing and expanding again reuse this snapshot's order.
     private(set) lazy var sortedDoneItems = doneItems.sorted {
         ($0.doneAt ?? .distantPast) > ($1.doneAt ?? .distantPast)
@@ -45,11 +56,16 @@ final class InboxProjection {
         var tiers: [InboxItem.Tier: [InboxItem]] = [:]
         var done: [InboxItem] = []
         var sources: [Source] = []
+        var labels: [Source] = []
         var seen = Set<String>()
+        var seenLabels = Set<String>()
         for item in items where filter.scope.has(item.manager) {
             // Source chips include archived and currently filtered-out items, first occurrence wins.
             if item.connector != nil && seen.insert(item.account).inserted {
                 sources.append(Source(id: item.account, name: item.accountName))
+            }
+            if let label = item.sourceLabel, let name = item.displaySourceLabel, seenLabels.insert(label).inserted {
+                labels.append(Source(id: Filter.sourceLabelPrefix + label, name: name))
             }
             guard filter.matches(item) else { continue }
             if item.isDone {
@@ -63,6 +79,7 @@ final class InboxProjection {
         byTier = tiers
         doneItems = done
         connectorSources = sources
+        labelSources = labels
     }
 }
 
