@@ -4,21 +4,26 @@
 import { memo, useMemo } from "react";
 import { fileDownloadURL } from "../lib/api";
 import { resolveRef } from "../lib/files";
+import { htmlFileViewPath, isHtmlFilePath } from "../lib/html-tab-preview";
 import { openPanel, useReadOnlyFile } from "../lib/panel";
 import { codePathRef, findPathRefs, splitAtRefs, uniquePaths, type PathRef } from "../lib/path-refs";
 import { usePathLinks } from "../lib/path-presence";
 import { t } from "../i18n";
 
-/** Opens a path a message names in the file panel; ⌘ / Ctrl / middle click is the browser's (the raw file). */
+/** Opens a path a message names in the file panel; HTML files (without a line number) and modifier clicks open a new browser tab. */
 export function openPathRef(e: React.MouseEvent, mid: string, cwd: string | undefined, path: string, line?: number, readOnly?: boolean) {
   if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  const resolved = resolveRef(cwd ?? "", path) || path;
+  if (!line && isHtmlFilePath(resolved)) return;
   e.preventDefault();
-  openPanel({ kind: "file", mid, path: resolveRef(cwd ?? "", path) || path, cwd, line, ...(readOnly ? { readOnly: true } : {}) });
+  openPanel({ kind: "file", mid, path: resolved, cwd, line, ...(readOnly ? { readOnly: true } : {}) });
 }
 
-/** Where a path link points for the browser itself (a new tab: the file inline). */
-export function pathHref(mid: string, cwd: string | undefined, path: string) {
-  return fileDownloadURL(mid, resolveRef(cwd ?? "", path) || path, cwd, { inline: true });
+/** Where a path link points for the browser itself (HTML files open in the sandboxed tab viewer; other files inline-download). */
+export function pathHref(mid: string, cwd: string | undefined, path: string, line?: number) {
+  const resolved = resolveRef(cwd ?? "", path) || path;
+  if (!line && isHtmlFilePath(resolved)) return htmlFileViewPath(mid, resolved);
+  return fileDownloadURL(mid, resolved, cwd, { inline: true });
 }
 
 /** The paths to ask about for a text (a message, as written: Markdown's code spans are its backticks). */
@@ -47,7 +52,7 @@ export const PathText = memo(function PathText({ text, mid, cwd, readOnly }: { t
         ) : (
           <a
             key={i}
-            href={pathHref(mid, cwd, p.path)}
+            href={pathHref(mid, cwd, p.path, p.line)}
             target="_blank"
             rel="noreferrer noopener"
             title={refTitle(p)}

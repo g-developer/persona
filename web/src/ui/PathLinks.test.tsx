@@ -34,6 +34,8 @@ const there: Record<string, string> = {
   "/tmp/report": "file",
   "/tmp/report.": "file",
   "~/notes/result..": "file",
+  "/Users/g_developer/.persona/assistant/daily_report/2026-12-04/report.html": "file",
+  "/Users/g_developer/.persona/assistant/daily_report/index.html": "file",
   "/tmp/missing": "file",
 };
 
@@ -167,6 +169,32 @@ describe("links in messages", () => {
     expect(getPanel()).toEqual({ kind: "file", mid: "mac", path: "/repo/src/a.ts", cwd: "/repo", line: 12 });
     openPathRef(click(), "mac", "/repo", "~/notes/");
     expect(getPanel()).toMatchObject({ path: "~/notes", line: undefined });
+    closePanel();
+  });
+
+  it("opens HTML file links in a dedicated new browser tab without intercepting in the side panel", async () => {
+    const md = "今日独立网页版 `/Users/g_developer/.persona/assistant/daily_report/2026-12-04/report.html`\n历史总归档页 `/Users/g_developer/.persona/assistant/daily_report/index.html`";
+    askPaths("mac", "/repo", textPaths(md));
+    await settle();
+    const rendered = renderToStaticMarkup(<Markdown text={md} mid="mac" cwd="/repo" />);
+    expect(rendered).toContain('href="/machines/mac/html?path=%2FUsers%2Fg_developer%2F.persona%2Fassistant%2Fdaily_report%2F2026-12-04%2Freport.html"');
+    expect(rendered).toContain('href="/machines/mac/html?path=%2FUsers%2Fg_developer%2F.persona%2Fassistant%2Fdaily_report%2Findex.html"');
+    expect(rendered).toContain('target="_blank"');
+
+    const plain = renderToStaticMarkup(<PathText text={md} mid="mac" cwd="/repo" />);
+    expect(plain).toContain('href="/machines/mac/html?path=%2FUsers%2Fg_developer%2F.persona%2Fassistant%2Fdaily_report%2Findex.html"');
+
+    const click = (over: Partial<React.MouseEvent> = {}) => ({ button: 0, defaultPrevented: false, preventDefault: vi.fn(), ...over }) as unknown as React.MouseEvent;
+    closePanel();
+    const htmlEvent = click();
+    openPathRef(htmlEvent, "mac", "/repo", "/Users/g_developer/.persona/assistant/daily_report/index.html");
+    expect(htmlEvent.preventDefault).not.toHaveBeenCalled();
+    expect(getPanel()).toBeNull();
+
+    const lineEvent = click();
+    openPathRef(lineEvent, "mac", "/repo", "/Users/g_developer/.persona/assistant/daily_report/index.html", 12);
+    expect(lineEvent.preventDefault).toHaveBeenCalled();
+    expect(getPanel()).toMatchObject({ path: "/Users/g_developer/.persona/assistant/daily_report/index.html", line: 12 });
     closePanel();
   });
 });
