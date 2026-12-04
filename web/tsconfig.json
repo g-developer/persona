@@ -16,5 +16,5 @@
     "tsBuildInfoFile": "node_modules/.cache/tsc/web.tsbuildinfo",
     "types": ["vite/client"]
   },
-  "include": ["src", "public-share", "vite.config.ts", "vite.public.config.ts"]
+  "include": ["src", "public-share", "public-review", "vite.config.ts", "vite.public.config.ts", "vite.review.config.ts"]
 }

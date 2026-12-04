@@ -1,0 +1,1509 @@
+package hub
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/rpc"
+)
+
+type memReviewStore struct {
+	mu        sync.Mutex
+	snapshots map[string]*db.ReviewSnapshot
+	byHash    map[string]string
+	assets    map[string]map[string]db.ReviewSnapshotAsset
+	reviewers map[string]*db.ReviewReviewerIdentity
+	byCookie  map[string]string
+	unlocks   map[string]int
+	comments  map[string][]db.ReviewComment
+	invites   map[string][]db.ReviewSnapshotInvite
+	digested  map[string]time.Time
+}
+
+func newMemReviewStore() *memReviewStore {
+	return &memReviewStore{
+		snapshots: map[string]*db.ReviewSnapshot{},
+		byHash:    map[string]string{},
+		assets:    map[string]map[string]db.ReviewSnapshotAsset{},
+		reviewers: map[string]*db.ReviewReviewerIdentity{},
+		byCookie:  map[string]string{},
+		unlocks:   map[string]int{},
+		comments:  map[string][]db.ReviewComment{},
+		invites:   map[string][]db.ReviewSnapshotInvite{},
+		digested:  map[string]time.Time{},
+	}
+}
+
+func (m *memReviewStore) CreateReviewSnapshot(_ context.Context, snap db.ReviewSnapshot, assets []db.ReviewSnapshotAsset) (db.ReviewSnapshot, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	snap.CreatedAt = now
+	snap.UpdatedAt = now
+	snap.HasPasscode = snap.PasscodeHash != ""
+	snap.AssetCount = len(assets)
+	cp := snap
+	m.snapshots[snap.ID] = &cp
+	m.byHash[snap.TokenHash] = snap.ID
+	m.assets[snap.ID] = map[string]db.ReviewSnapshotAsset{}
+	for _, a := range assets {
+		a.SnapshotID = snap.ID
+		a.CreatedAt = now
+		m.assets[snap.ID][a.ID] = a
+	}
+	return cp, nil
+}
+
+func (m *memReviewStore) ListReviewSnapshots(_ context.Context, sourceMachine, sourceSession string) ([]db.ReviewSnapshot, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []db.ReviewSnapshot
+	for _, s := range m.snapshots {
+		if sourceMachine != "" && s.SourceMachine != sourceMachine {
+			continue
+		}
+		if sourceSession != "" && s.SourceSession != sourceSession {
+			continue
+		}
+		cp := *s
+		cp.CommentCount = len(m.comments[s.ID])
+		cp.AssetCount = len(m.assets[s.ID])
+		out = append(out, cp)
+	}
+	slices.SortFunc(out, func(a, b db.ReviewSnapshot) int {
+		if !a.CreatedAt.Equal(b.CreatedAt) {
+			if a.CreatedAt.After(b.CreatedAt) {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(b.ID, a.ID)
+	})
+	return out, nil
+}
+
+func (m *memReviewStore) ReviewSnapshotByID(_ context.Context, id string) (*db.ReviewSnapshot, []db.ReviewSnapshotAsset, []db.ReviewComment, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.snapshots[id]
+	if !ok {
+		return nil, nil, nil, db.ErrReviewNotFound
+	}
+	cp := *s
+	var assets []db.ReviewSnapshotAsset
+	for _, a := range m.assets[id] {
+		a.Data = nil
+		assets = append(assets, a)
+	}
+	comments := append([]db.ReviewComment(nil), m.comments[id]...)
+	cp.AssetCount = len(assets)
+	cp.CommentCount = len(comments)
+	return &cp, assets, comments, nil
+}
+
+func (m *memReviewStore) ReviewSnapshotByTokenHash(_ context.Context, tokenHash string) (*db.ReviewSnapshot, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	id, ok := m.byHash[tokenHash]
+	if !ok {
+		return nil, db.ErrReviewNotFound
+	}
+	cp := *m.snapshots[id]
+	return &cp, nil
+}
+
+func (m *memReviewStore) UpdateReviewSnapshot(_ context.Context, id string, upd db.ReviewSnapshotUpdate) (*db.ReviewSnapshot, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.snapshots[id]
+	if !ok {
+		return nil, db.ErrReviewNotFound
+	}
+	if upd.Title != nil {
+		s.Title = *upd.Title
+	}
+	if upd.Locked != nil {
+		s.Locked = *upd.Locked
+	}
+	if upd.PasscodeHash != nil {
+		s.PasscodeHash = *upd.PasscodeHash
+		s.HasPasscode = s.PasscodeHash != ""
+	}
+	if upd.BumpPasscode {
+		s.PasscodeVersion++
+	}
+	if upd.ClearExpiry {
+		s.ExpiresAt = nil
+	} else if upd.ExpiresAt != nil {
+		t := *upd.ExpiresAt
+		s.ExpiresAt = &t
+	}
+	s.UpdatedAt = time.Now().UTC()
+	cp := *s
+	cp.CommentCount = len(m.comments[id])
+	cp.AssetCount = len(m.assets[id])
+	return &cp, nil
+}
+
+func (m *memReviewStore) RevokeReviewSnapshot(_ context.Context, id string) (*db.ReviewSnapshot, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.snapshots[id]
+	if !ok {
+		return nil, db.ErrReviewNotFound
+	}
+	if s.RevokedAt == nil {
+		now := time.Now().UTC()
+		s.RevokedAt = &now
+	}
+	s.UpdatedAt = time.Now().UTC()
+	cp := *s
+	cp.CommentCount = len(m.comments[id])
+	cp.AssetCount = len(m.assets[id])
+	return &cp, nil
+}
+
+func (m *memReviewStore) ReviewSnapshotAssetsMeta(_ context.Context, snapshotID string) ([]db.ReviewSnapshotAsset, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := []db.ReviewSnapshotAsset{}
+	for _, a := range m.assets[snapshotID] {
+		a.Data = nil
+		out = append(out, a)
+	}
+	return out, nil
+}
+
+func (m *memReviewStore) ReviewSnapshotAsset(_ context.Context, snapshotID, assetID string) (*db.ReviewSnapshotAsset, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	a, ok := m.assets[snapshotID][assetID]
+	if !ok {
+		return nil, db.ErrReviewNotFound
+	}
+	return &a, nil
+}
+
+func (m *memReviewStore) ReviewReviewerByCookieHash(_ context.Context, cookieHash string) (*db.ReviewReviewerIdentity, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	id, ok := m.byCookie[cookieHash]
+	if !ok {
+		return nil, nil
+	}
+	r := m.reviewers[id]
+	r.LastSeenAt = time.Now().UTC()
+	cp := *r
+	return &cp, nil
+}
+
+func (m *memReviewStore) CreateReviewReviewer(_ context.Context, id, cookieHash string) (*db.ReviewReviewerIdentity, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	r := &db.ReviewReviewerIdentity{
+		ID: id, CookieHash: cookieHash, CreatedAt: now, UpdatedAt: now, LastSeenAt: now,
+	}
+	m.reviewers[id] = r
+	m.byCookie[cookieHash] = id
+	cp := *r
+	return &cp, nil
+}
+
+func (m *memReviewStore) UpdateReviewReviewerName(_ context.Context, snapshotID, reviewerID, displayName string) (*db.ReviewReviewerIdentity, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, ok := m.reviewers[reviewerID]
+	if !ok {
+		return nil, errors.New("reviewer missing")
+	}
+	r.DisplayName = displayName
+	r.UpdatedAt = time.Now().UTC()
+	if snapshotID != "" {
+		cs := m.comments[snapshotID]
+		for i := range cs {
+			if cs[i].ReviewerID == reviewerID {
+				cs[i].AuthorName = displayName
+			}
+		}
+	}
+	cp := *r
+	return &cp, nil
+}
+
+func (m *memReviewStore) IsReviewUnlocked(_ context.Context, snapshotID, reviewerID string, passcodeVersion int) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	v, ok := m.unlocks[snapshotID+":"+reviewerID]
+	return ok && v == passcodeVersion, nil
+}
+
+func (m *memReviewStore) RecordReviewUnlock(_ context.Context, snapshotID, reviewerID string, passcodeVersion int) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.unlocks[snapshotID+":"+reviewerID] = passcodeVersion
+	return nil
+}
+
+func (m *memReviewStore) ReviewComments(_ context.Context, snapshotID, viewerReviewerID string) ([]db.ReviewComment, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]db.ReviewComment, 0, len(m.comments[snapshotID]))
+	for _, c := range m.comments[snapshotID] {
+		c.IsMine = viewerReviewerID != "" && c.ReviewerID == viewerReviewerID
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+func (m *memReviewStore) CreateReviewComment(_ context.Context, c db.ReviewComment) (db.ReviewComment, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if c.ParentID != nil && *c.ParentID != "" {
+		found := false
+		for _, existing := range m.comments[c.SnapshotID] {
+			if existing.ID == *c.ParentID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return db.ReviewComment{}, db.ErrReviewCommentParent
+		}
+	}
+	c.CreatedAt = time.Now().UTC()
+	c.IsMine = true
+	m.comments[c.SnapshotID] = append(m.comments[c.SnapshotID], c)
+	return c, nil
+}
+
+func (m *memReviewStore) CreateReviewInvite(_ context.Context, inv db.ReviewSnapshotInvite) (db.ReviewSnapshotInvite, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.snapshots[inv.SnapshotID]; !ok {
+		return db.ReviewSnapshotInvite{}, db.ErrReviewNotFound
+	}
+	inv.CreatedAt = time.Now().UTC()
+	m.invites[inv.SnapshotID] = append(m.invites[inv.SnapshotID], inv)
+	return inv, nil
+}
+
+func (m *memReviewStore) ListReviewInvites(_ context.Context, snapshotID string) ([]db.ReviewSnapshotInvite, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	src := m.invites[snapshotID]
+	out := make([]db.ReviewSnapshotInvite, 0, len(src))
+	for i := len(src) - 1; i >= 0; i-- {
+		out = append(out, src[i])
+	}
+	return out, nil
+}
+
+func (m *memReviewStore) ReviewInviteByID(_ context.Context, snapshotID, inviteID string) (*db.ReviewSnapshotInvite, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, inv := range m.invites[snapshotID] {
+		if inv.ID == inviteID {
+			cp := inv
+			return &cp, nil
+		}
+	}
+	return nil, db.ErrReviewNotFound
+}
+
+func (m *memReviewStore) RevokeReviewInvite(_ context.Context, snapshotID, inviteID string) (*db.ReviewSnapshotInvite, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	list := m.invites[snapshotID]
+	for i := range list {
+		if list[i].ID == inviteID {
+			if list[i].RevokedAt == nil {
+				now := time.Now().UTC()
+				list[i].RevokedAt = &now
+			}
+			cp := list[i]
+			return &cp, nil
+		}
+	}
+	return nil, db.ErrReviewNotFound
+}
+
+func (m *memReviewStore) MarkReviewInviteUsed(_ context.Context, inviteID string, at time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if at.IsZero() {
+		at = time.Now().UTC()
+	}
+	for snapID := range m.invites {
+		for i := range m.invites[snapID] {
+			if m.invites[snapID][i].ID == inviteID {
+				t := at.UTC()
+				m.invites[snapID][i].LastUsedAt = &t
+				return nil
+			}
+		}
+	}
+	return nil
+}
+
+func (m *memReviewStore) PendingReviewCommentDigests(_ context.Context, createdBefore time.Time, limit int) ([]db.ReviewCommentDigestBatch, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if createdBefore.IsZero() {
+		createdBefore = time.Now().UTC()
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+	now := time.Now().UTC()
+	type row struct {
+		snap    db.ReviewSnapshot
+		comment db.ReviewComment
+	}
+	var rows []row
+	for snapID, cs := range m.comments {
+		snap, ok := m.snapshots[snapID]
+		if !ok || snap.RevokedAt != nil || (snap.ExpiresAt != nil && !now.Before(*snap.ExpiresAt)) {
+			continue
+		}
+		for _, c := range cs {
+			if _, ok := m.digested[c.ID]; ok {
+				continue
+			}
+			if c.CreatedAt.After(createdBefore) {
+				continue
+			}
+			rows = append(rows, row{snap: *snap, comment: c})
+		}
+	}
+	slices.SortFunc(rows, func(a, b row) int {
+		if !a.comment.CreatedAt.Equal(b.comment.CreatedAt) {
+			if a.comment.CreatedAt.Before(b.comment.CreatedAt) {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.comment.ID, b.comment.ID)
+	})
+	if len(rows) > limit {
+		rows = rows[:limit]
+	}
+	var batches []db.ReviewCommentDigestBatch
+	bySnap := map[string]int{}
+	for _, r := range rows {
+		idx, ok := bySnap[r.snap.ID]
+		if !ok {
+			idx = len(batches)
+			bySnap[r.snap.ID] = idx
+			batches = append(batches, db.ReviewCommentDigestBatch{Snapshot: r.snap})
+		}
+		batches[idx].Comments = append(batches[idx].Comments, r.comment)
+	}
+	return batches, nil
+}
+
+func (m *memReviewStore) MarkReviewCommentsDigested(_ context.Context, commentIDs []string, at time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if at.IsZero() {
+		at = time.Now().UTC()
+	}
+	for _, id := range commentIDs {
+		if _, exists := m.digested[id]; !exists {
+			m.digested[id] = at.UTC()
+		}
+	}
+	return nil
+}
+
+type fakeReviewHubStore struct {
+	Store
+	*memReviewStore
+}
+
+func newTestReviewHub(t *testing.T) (*Hub, *memReviewStore, http.Handler) {
+	t.Helper()
+	dir := t.TempDir()
+	reviewDir := filepath.Join(dir, "web", "public-review")
+	if err := os.MkdirAll(filepath.Join(reviewDir, "review-assets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(reviewDir, "index.html"), []byte("<!doctype html><html><body>review-app</body></html>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(reviewDir, "review-assets", "app.js"), []byte("console.log('review');"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Put a distinct main web app index.html to assert /r/ never falls back to it.
+	if err := os.WriteFile(filepath.Join(dir, "web", "index.html"), []byte("<!doctype html><html><body>main-app</body></html>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mem := newMemReviewStore()
+	cfg := &Config{
+		dir:       dir,
+		PublicURL: "https://hub.example.test",
+		Token:     "master-secret-token",
+	}
+	h := &Hub{
+		cfg:    cfg,
+		store:  &fakeReviewHubStore{memReviewStore: mem},
+		logger: log.New(io.Discard, "", 0),
+	}
+	return h, mem, h.routes()
+}
+
+func assertReviewHeaders(t *testing.T, w *httptest.ResponseRecorder) {
+	t.Helper()
+	if got := w.Header().Get("X-Robots-Tag"); got != "noindex, noarchive, nofollow" {
+		t.Fatalf("X-Robots-Tag = %q", got)
+	}
+	if got := w.Header().Get("Referrer-Policy"); got != "no-referrer" {
+		t.Fatalf("Referrer-Policy = %q", got)
+	}
+	if got := w.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("Cache-Control = %q", got)
+	}
+	if got := w.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("X-Content-Type-Options = %q", got)
+	}
+	if got := w.Header().Get("X-Frame-Options"); got != "DENY" {
+		t.Fatalf("X-Frame-Options = %q", got)
+	}
+	if got := w.Header().Get("Cross-Origin-Resource-Policy"); got != "same-origin" {
+		t.Fatalf("Cross-Origin-Resource-Policy = %q", got)
+	}
+	if got := w.Header().Get("Content-Security-Policy"); got == "" {
+		t.Fatal("missing Content-Security-Policy")
+	}
+}
+
+func TestReviewRedactionInLogsAndRoutes(t *testing.T) {
+	tok := "abcdefghijklmnopqrstuvwxyz0123456789ABCD"
+	for _, p := range []string{
+		"/r/" + tok,
+		"/api/public/reviews/" + tok,
+		"/api/public/reviews/" + tok + "/comments",
+		"/api/public/reviews/" + tok + "/assets/asset12345",
+	} {
+		if got := loggedPath(p); strings.Contains(got, tok) || strings.Contains(got, "asset12345") {
+			t.Fatalf("loggedPath(%q) leaked secret/id: %q", p, got)
+		}
+		if got := routeOf(httptest.NewRequest(http.MethodGet, p, nil)); strings.Contains(got, tok) {
+			t.Fatalf("routeOf(%q) leaked secret: %q", p, got)
+		}
+	}
+
+	h, _, _ := newTestReviewHub(t)
+	var logBuf bytes.Buffer
+	h.logger = log.New(&logBuf, "", 0)
+	panicking := recoverPanics(h, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		panic("sensitive-panic-token-" + tok)
+	}))
+	w := httptest.NewRecorder()
+	panicking.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/public/reviews/"+tok, nil))
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("panic status = %d", w.Code)
+	}
+	assertReviewHeaders(t, w)
+	if strings.Contains(w.Body.String(), tok) || strings.Contains(logBuf.String(), tok) {
+		t.Fatal("panic response or log leaked token")
+	}
+}
+
+func TestReviewLifecyclePasscodeLockRevokeAndIdentityIsolation(t *testing.T) {
+	h, mem, handler := newTestReviewHub(t)
+
+	// 1. Create requires confirmed: true
+	unconfirmedBody := `{"title":"Arch","markdown":"# Hi","confirmed":false}`
+	req := httptest.NewRequest(http.MethodPost, "https://hub.example.test/api/v1/review-shares", strings.NewReader(unconfirmedBody))
+	req.RemoteAddr = "127.0.0.1:1234"
+	req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "confirmation_required") {
+		t.Fatalf("expected confirmation_required, got %d %s", w.Code, w.Body.String())
+	}
+
+	// 2. SVG asset sanitization strips scripts/events/foreignObject/javascript URLs
+	dirtySVG := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" onload="alert(1)"><script>alert(2)</script><foreignObject><div>x</div></foreignObject><a href="javascript:alert(3)"><rect width="10" height="10"/></a><circle cx="5" cy="5" r="4" onclick="alert(4)"/></svg>`
+	createPayload := map[string]any{
+		"title":          "Design Spec",
+		"markdown":       "# Overview\n\n![diagram](./arch.svg)",
+		"source_machine": "mac",
+		"source_session": "sess1",
+		"passcode":       "secret-pass",
+		"confirmed":      true,
+		"assets": []map[string]any{
+			{
+				"original_ref": "./arch.svg",
+				"filename":     "arch.svg",
+				"mime_type":    "image/svg+xml",
+				"data_base64":  base64.StdEncoding.EncodeToString([]byte(dirtySVG)),
+			},
+		},
+	}
+	cb, _ := json.Marshal(createPayload)
+	req = httptest.NewRequest(http.MethodPost, "https://hub.example.test/api/v1/review-shares", bytes.NewReader(cb))
+	req.RemoteAddr = "127.0.0.1:1234"
+	req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+	req.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create failed: %d %s", w.Code, w.Body.String())
+	}
+	var createResp struct {
+		Review struct {
+			ID          string `json:"id"`
+			HasPasscode bool   `json:"has_passcode"`
+			AssetCount  int    `json:"asset_count"`
+		} `json:"review"`
+		PublicURL string `json:"public_url"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &createResp); err != nil {
+		t.Fatal(err)
+	}
+	if !createResp.Review.HasPasscode || createResp.Review.AssetCount != 1 {
+		t.Fatalf("unexpected createResp: %+v", createResp)
+	}
+	rawToken := strings.TrimPrefix(createResp.PublicURL, "https://hub.example.test/r/")
+	if len(rawToken) < 40 {
+		t.Fatalf("token too short: %q", rawToken)
+	}
+	if _, stored := mem.snapshots[createResp.Review.ID]; !stored {
+		t.Fatal("snapshot missing from store")
+	}
+	if mem.snapshots[createResp.Review.ID].TokenHash == rawToken {
+		t.Fatal("raw token stored instead of hash")
+	}
+
+	// 3. /r/<token> works directly on Hub AND never falls back to main app on invalid /r paths
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "https://hub.example.test/r/"+rawToken, nil))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "review-app") {
+		t.Fatalf("review page failed: %d %s", w.Code, w.Body.String())
+	}
+	assertReviewHeaders(t, w)
+
+	for _, bad := range []string{"/r", "/r/", "/r/short", "/public-review/index.html"} {
+		w = httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "https://hub.example.test"+bad, nil))
+		if w.Code != http.StatusNotFound || strings.Contains(w.Body.String(), "main-app") {
+			t.Fatalf("%s fell through or returned %d: %s", bad, w.Code, w.Body.String())
+		}
+		assertReviewHeaders(t, w)
+	}
+
+	// 4. First GET /api/public/reviews/<token> issues HttpOnly SameSite=Lax scoped cookie and enforces passcode gate
+	w = httptest.NewRecorder()
+	r1 := httptest.NewRequest(http.MethodGet, "https://hub.example.test/api/public/reviews/"+rawToken, nil)
+	r1.RemoteAddr = "198.51.100.10:1234"
+	handler.ServeHTTP(w, r1)
+	if w.Code != http.StatusOK {
+		t.Fatalf("public GET failed: %d %s", w.Code, w.Body.String())
+	}
+	assertReviewHeaders(t, w)
+	if strings.Contains(w.Body.String(), "Design Spec") || strings.Contains(w.Body.String(), "# Overview") {
+		t.Fatal("passcode-protected snapshot leaked title or markdown before unlock")
+	}
+	cookies := w.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Name != reviewCookieName || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteLaxMode || cookies[0].Path != publicReviewPrefix {
+		t.Fatalf("unexpected cookie attributes: %+v", cookies)
+	}
+	reviewer1Cookie := cookies[0]
+
+	// 5. Wrong passcode fails and eventually rate-limits; correct passcode unlocks
+	for i := 0; i < 5; i++ {
+		req := httptest.NewRequest(http.MethodPost, "https://hub.example.test/api/public/reviews/"+rawToken+"/unlock", strings.NewReader(`{"passcode":"wrong"}`))
+		req.RemoteAddr = "198.51.100.10:1234"
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(reviewer1Cookie)
+		w = httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("attempt %d: expected 403, got %d", i, w.Code)
+		}
+	}
+	// 6th attempt from same IP hits rate limit
+	req = httptest.NewRequest(http.MethodPost, "https://hub.example.test/api/public/reviews/"+rawToken+"/unlock", strings.NewReader(`{"passcode":"secret-pass"}`))
+	req.RemoteAddr = "198.51.100.10:1234"
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(reviewer1Cookie)
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") == "" {
+		t.Fatalf("expected 429 rate_limited, got %d", w.Code)
+	}
+
+	// Reviewer 1 moves to a different Wi-Fi IP with same cookie -> unlocks cleanly & keeps identity
+	req = httptest.NewRequest(http.MethodPost, "https://hub.example.test/api/public/reviews/"+rawToken+"/unlock", strings.NewReader(`{"passcode":"secret-pass"}`))
+	req.RemoteAddr = "203.0.113.55:4444"
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(reviewer1Cookie)
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("unlock on new IP failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// Fetch unlocked review + asset
+	req = httptest.NewRequest(http.MethodGet, "https://hub.example.test/api/public/reviews/"+rawToken, nil)
+	req.RemoteAddr = "203.0.113.55:4444"
+	req.AddCookie(reviewer1Cookie)
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Design Spec") {
+		t.Fatalf("unlocked GET failed: %d %s", w.Code, w.Body.String())
+	}
+	var pubGet struct {
+		Review struct {
+			Assets []struct {
+				ID string `json:"id"`
+			} `json:"assets"`
+		} `json:"review"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &pubGet)
+	assetID := pubGet.Review.Assets[0].ID
+
+	// Asset endpoint rejects without unlocked cookie, serves sanitized SVG with unlocked cookie
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "https://hub.example.test/api/public/reviews/"+rawToken+"/assets/"+assetID, nil))
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for locked asset without cookie, got %d", w.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "https://hub.example.test/api/public/reviews/"+rawToken+"/assets/"+assetID, nil)
+	req.AddCookie(reviewer1Cookie)
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "image/svg+xml" || w.Header().Get("Content-Security-Policy") != "sandbox" {
+		t.Fatalf("asset fetch failed: %d ct=%q csp=%q", w.Code, w.Header().Get("Content-Type"), w.Header().Get("Content-Security-Policy"))
+	}
+	svgOut := w.Body.String()
+	for _, bad := range []string{"<script", "<foreignObject", "onload", "onclick", "javascript:"} {
+		if strings.Contains(strings.ToLower(svgOut), strings.ToLower(bad)) {
+			t.Fatalf("sanitized SVG still contained %q: %s", bad, svgOut)
+		}
+	}
+
+	// 6. Reviewer 1 comments, then Reviewer 2 behind same NAT IP unlocks and comments with distinct identity
+	req = httptest.NewRequest(http.MethodPost, "https://hub.example.test/api/public/reviews/"+rawToken+"/comments", strings.NewReader(`{"section_key":"sec-1","body":"First thought","display_name":"Alice"}`))
+	req.RemoteAddr = "203.0.113.55:4444"
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(reviewer1Cookie)
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("comment 1 failed: %d %s", w.Code, w.Body.String())
+	}
+	var c1Resp struct {
+		Comment struct {
+			ID     string `json:"id"`
+			IsMine bool   `json:"is_mine"`
+		} `json:"comment"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &c1Resp)
+
+	// Reviewer 2 from exact same IP 203.0.113.55 without cookie
+	req = httptest.NewRequest(http.MethodPost, "https://hub.example.test/api/public/reviews/"+rawToken+"/unlock", strings.NewReader(`{"passcode":"secret-pass"}`))
+	req.RemoteAddr = "203.0.113.55:5555"
+	req.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("reviewer 2 unlock failed: %d", w.Code)
+	}
+	reviewer2Cookie := w.Result().Cookies()[0]
+	if reviewer2Cookie.Value == reviewer1Cookie.Value {
+		t.Fatal("same NAT IP merged two distinct reviewers")
+	}
+
+	replyBody, _ := json.Marshal(map[string]any{
+		"section_key":  "sec-1",
+		"parent_id":    c1Resp.Comment.ID,
+		"body":         "Reply from Bob",
+		"display_name": "Bob",
+	})
+	req = httptest.NewRequest(http.MethodPost, "https://hub.example.test/api/public/reviews/"+rawToken+"/comments", bytes.NewReader(replyBody))
+	req.RemoteAddr = "203.0.113.55:5555"
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(reviewer2Cookie)
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("reply failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// Reviewer 1 checks GET: sees Alice's comment as is_mine=true and Bob's reply as is_mine=false
+	req = httptest.NewRequest(http.MethodGet, "https://hub.example.test/api/public/reviews/"+rawToken, nil)
+	req.AddCookie(reviewer1Cookie)
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	var r1View struct {
+		Comments []struct {
+			AuthorName string `json:"author_name"`
+			IsMine     bool   `json:"is_mine"`
+		} `json:"comments"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &r1View)
+	if len(r1View.Comments) != 2 || !r1View.Comments[0].IsMine || r1View.Comments[1].IsMine || r1View.Comments[1].AuthorName != "Bob" {
+		t.Fatalf("unexpected identity isolation in comments: %+v", r1View.Comments)
+	}
+
+	// 7. Lock stops new comments while remaining readable
+	req = httptest.NewRequest(http.MethodPatch, "https://hub.example.test/api/v1/review-shares/"+createResp.Review.ID, strings.NewReader(`{"locked":true}`))
+	req.RemoteAddr = "127.0.0.1:1234"
+	req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+	req.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("lock patch failed: %d %s", w.Code, w.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "https://hub.example.test/api/public/reviews/"+rawToken+"/comments", strings.NewReader(`{"section_key":"sec-1","body":"Blocked"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(reviewer1Cookie)
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusLocked {
+		t.Fatalf("expected 423 locked, got %d", w.Code)
+	}
+
+	// 8. Revoke immediately blocks reading, assets, unlocking, and commenting
+	req = httptest.NewRequest(http.MethodDelete, "https://hub.example.test/api/v1/review-shares/"+createResp.Review.ID, nil)
+	req.RemoteAddr = "127.0.0.1:1234"
+	req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("revoke failed: %d", w.Code)
+	}
+	for _, tc := range []struct {
+		method, path string
+	}{
+		{http.MethodGet, "/api/public/reviews/" + rawToken},
+		{http.MethodGet, "/api/public/reviews/" + rawToken + "/assets/" + assetID},
+		{http.MethodPost, "/api/public/reviews/" + rawToken + "/unlock"},
+		{http.MethodPost, "/api/public/reviews/" + rawToken + "/comments"},
+	} {
+		req := httptest.NewRequest(tc.method, "https://hub.example.test"+tc.path, strings.NewReader(`{}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(reviewer1Cookie)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != http.StatusGone {
+			t.Fatalf("%s %s after revoke = %d, want 410", tc.method, tc.path, w.Code)
+		}
+	}
+}
+
+func TestReviewExpirationSharingOriginAndAuthIsolation(t *testing.T) {
+	h, mem, _ := newTestReviewHub(t)
+	h.cfg.Sharing = &SharingConfig{PublicOrigin: "https://share.example.test"}
+	handler := h.routes()
+
+	// Create snapshot
+	cb, _ := json.Marshal(map[string]any{
+		"title":     "Expiry & Origin Test",
+		"markdown":  "# Hello",
+		"confirmed": true,
+	})
+	req := httptest.NewRequest(http.MethodPost, "https://hub.example.test/api/v1/review-shares", bytes.NewReader(cb))
+	req.RemoteAddr = "127.0.0.1:1234"
+	req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create failed: %d %s", w.Code, w.Body.String())
+	}
+	var createResp struct {
+		Review struct {
+			ID string `json:"id"`
+		} `json:"review"`
+		PublicURL string `json:"public_url"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &createResp)
+	rawToken := strings.TrimPrefix(createResp.PublicURL, "https://share.example.test/r/")
+	if rawToken == createResp.PublicURL {
+		t.Fatalf("expected sharingOrigin in public_url, got %q", createResp.PublicURL)
+	}
+
+	// Works on BOTH Hub origin and sharingOrigin
+	for _, host := range []string{"https://hub.example.test", "https://share.example.test"} {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, host+"/r/"+rawToken, nil))
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "review-app") {
+			t.Fatalf("%s /r/ failed: %d", host, w.Code)
+		}
+		w = httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, host+"/api/public/reviews/"+rawToken, nil))
+		var resp struct {
+			Review struct {
+				Title string `json:"title"`
+			} `json:"review"`
+		}
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &resp) != nil || resp.Review.Title != "Expiry & Origin Test" {
+			t.Fatalf("%s /api/public/reviews/ failed: %d %s", host, w.Code, w.Body.String())
+		}
+	}
+
+	// Non-full role cannot call owner endpoints
+	ownerMux := http.NewServeMux()
+	h.reviewOwnerRoutes(ownerMux)
+	roReq := httptest.NewRequest(http.MethodGet, "https://hub.example.test/api/v1/review-shares", nil)
+	roReq = roReq.WithContext(context.WithValue(roReq.Context(), principalKey{}, principal{ID: "dev1", Role: roleReadOnly}))
+	roW := httptest.NewRecorder()
+	ownerMux.ServeHTTP(roW, roReq)
+	if roW.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for roleReadOnly, got %d", roW.Code)
+	}
+
+	// Force expiration and verify 410 expired
+	past := time.Now().UTC().Add(-time.Minute)
+	mem.mu.Lock()
+	mem.snapshots[createResp.Review.ID].ExpiresAt = &past
+	mem.mu.Unlock()
+
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "https://hub.example.test/api/public/reviews/"+rawToken, nil))
+	if w.Code != http.StatusGone || !strings.Contains(w.Body.String(), "expired") {
+		t.Fatalf("expected 410 expired, got %d %s", w.Code, w.Body.String())
+	}
+}
+
+func createTestReviewSnapshot(t *testing.T, h *Hub, handler http.Handler, payload map[string]any) (id, rawToken string) {
+	t.Helper()
+	cb, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "https://hub.example.test/api/v1/review-shares", bytes.NewReader(cb))
+	req.RemoteAddr = "127.0.0.1:1234"
+	req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create failed: %d %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Review struct {
+			ID string `json:"id"`
+		} `json:"review"`
+		PublicURL string `json:"public_url"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	tok := strings.TrimPrefix(resp.PublicURL, "https://hub.example.test/r/")
+	return resp.Review.ID, tok
+}
+
+func TestReviewQuoteAnchors(t *testing.T) {
+	h, _, handler := newTestReviewHub(t)
+	snapID, rawToken := createTestReviewSnapshot(t, h, handler, map[string]any{
+		"title":     "Quote Anchor Doc",
+		"markdown":  "# Intro\n\nSome carefully worded specification text.",
+		"confirmed": true,
+	})
+
+	start, end := 12, 27
+	body, _ := json.Marshal(map[string]any{
+		"section_key":  "intro",
+		"display_name": "Alice",
+		"body":         "Clarify this phrase",
+		"quote_text":   "  carefully worded  ",
+		"quote_prefix": "Some ",
+		"quote_suffix": " specification",
+		"quote_start":  start,
+		"quote_end":    end,
+	})
+	req := httptest.NewRequest(http.MethodPost, "https://hub.example.test/api/public/reviews/"+rawToken+"/comments", bytes.NewReader(body))
+	req.RemoteAddr = "198.51.100.20:1234"
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("quote comment failed: %d %s", w.Code, w.Body.String())
+	}
+	var cResp struct {
+		Comment db.ReviewComment `json:"comment"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &cResp); err != nil {
+		t.Fatal(err)
+	}
+	if cResp.Comment.QuoteText != "carefully worded" || cResp.Comment.QuotePrefix != "Some " || cResp.Comment.QuoteSuffix != " specification" ||
+		cResp.Comment.QuoteStart == nil || *cResp.Comment.QuoteStart != 12 || cResp.Comment.QuoteEnd == nil || *cResp.Comment.QuoteEnd != 27 {
+		t.Fatalf("unexpected quote anchor persisted: %+v", cResp.Comment)
+	}
+
+	// Verify quote anchor appears in owner GET /api/v1/review-shares/{id}
+	ownerReq := httptest.NewRequest(http.MethodGet, "https://hub.example.test/api/v1/review-shares/"+snapID, nil)
+	ownerReq.RemoteAddr = "127.0.0.1:1234"
+	ownerReq.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+	ow := httptest.NewRecorder()
+	handler.ServeHTTP(ow, ownerReq)
+	if ow.Code != http.StatusOK {
+		t.Fatalf("owner get failed: %d", ow.Code)
+	}
+	var detail struct {
+		Comments []db.ReviewComment `json:"comments"`
+	}
+	_ = json.Unmarshal(ow.Body.Bytes(), &detail)
+	if len(detail.Comments) != 1 || detail.Comments[0].QuoteText != "carefully worded" {
+		t.Fatalf("owner comments missing quote anchor: %+v", detail.Comments)
+	}
+
+	// Validation errors
+	tooLongQuote := strings.Repeat("a", 1001)
+	tooLongAffix := strings.Repeat("b", 257)
+	neg := -1
+	badCases := []struct {
+		name string
+		body map[string]any
+	}{
+		{"quote_text too long", map[string]any{"section_key": "intro", "display_name": "Alice", "body": "x", "quote_text": tooLongQuote}},
+		{"quote_prefix too long", map[string]any{"section_key": "intro", "display_name": "Alice", "body": "x", "quote_text": "ok", "quote_prefix": tooLongAffix}},
+		{"quote_suffix too long", map[string]any{"section_key": "intro", "display_name": "Alice", "body": "x", "quote_text": "ok", "quote_suffix": tooLongAffix}},
+		{"quote_start without quote_end", map[string]any{"section_key": "intro", "display_name": "Alice", "body": "x", "quote_text": "ok", "quote_start": 1}},
+		{"quote_end without quote_start", map[string]any{"section_key": "intro", "display_name": "Alice", "body": "x", "quote_text": "ok", "quote_end": 5}},
+		{"negative quote_start", map[string]any{"section_key": "intro", "display_name": "Alice", "body": "x", "quote_text": "ok", "quote_start": neg, "quote_end": 5}},
+		{"quote_end equal quote_start", map[string]any{"section_key": "intro", "display_name": "Alice", "body": "x", "quote_text": "ok", "quote_start": 5, "quote_end": 5}},
+		{"quote_end less than quote_start", map[string]any{"section_key": "intro", "display_name": "Alice", "body": "x", "quote_text": "ok", "quote_start": 8, "quote_end": 5}},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			b, _ := json.Marshal(tc.body)
+			r := httptest.NewRequest(http.MethodPost, "https://hub.example.test/api/public/reviews/"+rawToken+"/comments", bytes.NewReader(b))
+			r.RemoteAddr = "198.51.100.21:1234"
+			r.Header.Set("Content-Type", "application/json")
+			rw := httptest.NewRecorder()
+			handler.ServeHTTP(rw, r)
+			if rw.Code != http.StatusBadRequest || !strings.Contains(rw.Body.String(), "invalid_quote") {
+				t.Fatalf("%s: got %d %s, want 400 invalid_quote", tc.name, rw.Code, rw.Body.String())
+			}
+		})
+	}
+}
+
+func TestReviewSignedInvitesLifecycleAndVerification(t *testing.T) {
+	h, mem, handler := newTestReviewHub(t)
+	pngData := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 0}
+	snapID, rawToken := createTestReviewSnapshot(t, h, handler, map[string]any{
+		"title":     "Invite Gate Spec",
+		"markdown":  "# Spec\n\n![img](./pic.png)",
+		"passcode":  "hunter2",
+		"confirmed": true,
+		"assets": []map[string]any{
+			{
+				"original_ref": "./pic.png",
+				"filename":     "pic.png",
+				"mime_type":    "image/png",
+				"data_base64":  base64.StdEncoding.EncodeToString(pngData),
+			},
+		},
+	})
+
+	// 1. Create invite for Alice (default bypass_passcode = true) and Bob (bypass_passcode = false)
+	createInvite := func(payload map[string]any) (int, map[string]any) {
+		b, _ := json.Marshal(payload)
+		req := httptest.NewRequest(http.MethodPost, "https://hub.example.test/api/v1/review-shares/"+snapID+"/invites", bytes.NewReader(b))
+		req.RemoteAddr = "127.0.0.1:1234"
+		req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		var out map[string]any
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		return w.Code, out
+	}
+
+	code, aliceResp := createInvite(map[string]any{"reviewer_label": "Alice"})
+	if code != http.StatusCreated {
+		t.Fatalf("create Alice invite failed: %d %v", code, aliceResp)
+	}
+	aliceInv := aliceResp["invite"].(map[string]any)
+	aliceID := aliceInv["id"].(string)
+	aliceTok := aliceInv["signed_token"].(string)
+	if aliceInv["bypass_passcode"] != true || aliceInv["status"] != "active" || !strings.HasPrefix(aliceTok, aliceID+".") {
+		t.Fatalf("unexpected Alice invite: %+v", aliceInv)
+	}
+
+	// Deterministic HMAC across Hub restart using same cfg.dir secret.key
+	hRestarted := &Hub{
+		cfg:    &Config{dir: h.cfg.dir, Token: "different-fallback"},
+		logger: log.New(io.Discard, "", 0),
+	}
+	if got := signReviewInviteToken(hRestarted.reviewInviteKey(), snapID, aliceID, "Alice"); got != aliceTok {
+		t.Fatalf("invite key did not persist via secretBox: %q != %q", got, aliceTok)
+	}
+
+	bypassFalse := false
+	code, bobResp := createInvite(map[string]any{"reviewer_label": "Bob", "bypass_passcode": bypassFalse, "expires_in_hours": 24})
+	if code != http.StatusCreated {
+		t.Fatalf("create Bob invite failed: %d %v", code, bobResp)
+	}
+	bobInv := bobResp["invite"].(map[string]any)
+	bobTok := bobInv["signed_token"].(string)
+	if bobInv["bypass_passcode"] != false || bobInv["status"] != "active" {
+		t.Fatalf("unexpected Bob invite: %+v", bobInv)
+	}
+
+	// 2. Owner GET /invites and GET /review-shares/{id} include deterministic signed_token
+	req := httptest.NewRequest(http.MethodGet, "https://hub.example.test/api/v1/review-shares/"+snapID+"/invites", nil)
+	req.RemoteAddr = "127.0.0.1:1234"
+	req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("list invites failed: %d %s", w.Code, w.Body.String())
+	}
+	var listResp struct {
+		Invites []map[string]any `json:"invites"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &listResp)
+	if len(listResp.Invites) != 2 {
+		t.Fatalf("expected 2 invites, got %d", len(listResp.Invites))
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "https://hub.example.test/api/v1/review-shares/"+snapID, nil)
+	req.RemoteAddr = "127.0.0.1:1234"
+	req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	var detailResp struct {
+		Invites []map[string]any `json:"invites"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &detailResp)
+	if len(detailResp.Invites) != 2 {
+		t.Fatalf("getReviewShare expected 2 invites, got %d", len(detailResp.Invites))
+	}
+
+	// 3. Alice GET with ?inv= bypasses passcode, records unlock cookie, sets viewer.invited_as, and enables asset fetch via cookie
+	req = httptest.NewRequest(http.MethodGet, "https://hub.example.test/api/public/reviews/"+rawToken+"?inv="+aliceTok, nil)
+	req.RemoteAddr = "198.51.100.30:1234"
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("Alice GET with invite failed: %d %s", w.Code, w.Body.String())
+	}
+	var aliceGet struct {
+		Unlocked bool `json:"unlocked"`
+		Review   struct {
+			Title  string                   `json:"title"`
+			Assets []db.ReviewSnapshotAsset `json:"assets"`
+		} `json:"review"`
+		Viewer struct {
+			InvitedAs string `json:"invited_as"`
+		} `json:"viewer"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &aliceGet)
+	if !aliceGet.Unlocked || aliceGet.Review.Title != "Invite Gate Spec" || aliceGet.Viewer.InvitedAs != "Alice" {
+		t.Fatalf("unexpected Alice GET response: %+v", aliceGet)
+	}
+	aliceCookie := w.Result().Cookies()[0]
+
+	// Check last_used_at recorded
+	invRow, err := mem.ReviewInviteByID(context.Background(), snapID, aliceID)
+	if err != nil || invRow.LastUsedAt == nil {
+		t.Fatalf("expected LastUsedAt updated, got inv=%+v err=%v", invRow, err)
+	}
+
+	// Asset fetch using Alice's cookie WITHOUT ?inv= works because RecordReviewUnlock was called on first GET
+	assetReq := httptest.NewRequest(http.MethodGet, "https://hub.example.test/api/public/reviews/"+rawToken+"/assets/"+aliceGet.Review.Assets[0].ID, nil)
+	assetReq.AddCookie(aliceCookie)
+	aw := httptest.NewRecorder()
+	handler.ServeHTTP(aw, assetReq)
+	if aw.Code != http.StatusOK || !bytes.Equal(aw.Body.Bytes(), pngData) {
+		t.Fatalf("asset fetch via bypass cookie failed: %d", aw.Code)
+	}
+
+	// 4. Alice posts comment with X-Review-Invite and blank display_name -> auto-uses "Alice" and sets invite_id/invite_label
+	cReq := httptest.NewRequest(http.MethodPost, "https://hub.example.test/api/public/reviews/"+rawToken+"/comments", strings.NewReader(`{"section_key":"spec","body":"Looks great"}`))
+	cReq.RemoteAddr = "198.51.100.30:1234"
+	cReq.Header.Set("Content-Type", "application/json")
+	cReq.Header.Set("X-Review-Invite", aliceTok)
+	cReq.AddCookie(aliceCookie)
+	cw := httptest.NewRecorder()
+	handler.ServeHTTP(cw, cReq)
+	if cw.Code != http.StatusCreated {
+		t.Fatalf("Alice invite comment failed: %d %s", cw.Code, cw.Body.String())
+	}
+	var cResp struct {
+		Comment db.ReviewComment `json:"comment"`
+		Viewer  struct {
+			DisplayName string `json:"display_name"`
+			InvitedAs   string `json:"invited_as"`
+		} `json:"viewer"`
+	}
+	_ = json.Unmarshal(cw.Body.Bytes(), &cResp)
+	if cResp.Comment.AuthorName != "Alice" || cResp.Comment.InviteID != aliceID || cResp.Comment.InviteLabel != "Alice" || cResp.Viewer.InvitedAs != "Alice" {
+		t.Fatalf("unexpected invite comment response: %+v", cResp)
+	}
+
+	// 5. Bob invite with bypass_passcode=false still requires passcode
+	bReq := httptest.NewRequest(http.MethodGet, "https://hub.example.test/api/public/reviews/"+rawToken, nil)
+	bReq.RemoteAddr = "198.51.100.31:1234"
+	bReq.Header.Set("X-Review-Invite", bobTok)
+	bw := httptest.NewRecorder()
+	handler.ServeHTTP(bw, bReq)
+	if bw.Code != http.StatusOK {
+		t.Fatalf("Bob GET failed: %d %s", bw.Code, bw.Body.String())
+	}
+	var bobGet struct {
+		Unlocked         bool `json:"unlocked"`
+		RequiresPasscode bool `json:"requires_passcode"`
+		Viewer           struct {
+			InvitedAs string `json:"invited_as"`
+		} `json:"viewer"`
+	}
+	_ = json.Unmarshal(bw.Body.Bytes(), &bobGet)
+	if bobGet.Unlocked || !bobGet.RequiresPasscode || bobGet.Viewer.InvitedAs != "Bob" {
+		t.Fatalf("expected Bob passcode gate, got %+v", bobGet)
+	}
+
+	// Expire Bob's invite and verify 403 invite_expired + list status=expired
+	bobID := bobInv["id"].(string)
+	past := time.Now().UTC().Add(-time.Minute)
+	mem.mu.Lock()
+	for i := range mem.invites[snapID] {
+		if mem.invites[snapID][i].ID == bobID {
+			mem.invites[snapID][i].ExpiresAt = &past
+		}
+	}
+	mem.mu.Unlock()
+	expReq := httptest.NewRequest(http.MethodGet, "https://hub.example.test/api/public/reviews/"+rawToken+"?inv="+bobTok, nil)
+	expW := httptest.NewRecorder()
+	handler.ServeHTTP(expW, expReq)
+	if expW.Code != http.StatusForbidden || !strings.Contains(expW.Body.String(), "invite_expired") {
+		t.Fatalf("expired invite got %d %s, want 403 invite_expired", expW.Code, expW.Body.String())
+	}
+	listExpReq := httptest.NewRequest(http.MethodGet, "https://hub.example.test/api/v1/review-shares/"+snapID+"/invites", nil)
+	listExpReq.RemoteAddr = "127.0.0.1:1234"
+	listExpReq.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+	listExpW := httptest.NewRecorder()
+	handler.ServeHTTP(listExpW, listExpReq)
+	if !strings.Contains(listExpW.Body.String(), `"status":"expired"`) {
+		t.Fatalf("expected expired status in invite list: %s", listExpW.Body.String())
+	}
+
+	// 6. Forged/tampered invites rejected with 403 invalid_invite
+	for _, badInv := range []string{"badformat", aliceID + ".tamperedsig", "unknownid." + strings.SplitN(aliceTok, ".", 2)[1]} {
+		r := httptest.NewRequest(http.MethodGet, "https://hub.example.test/api/public/reviews/"+rawToken+"?inv="+badInv, nil)
+		rw := httptest.NewRecorder()
+		handler.ServeHTTP(rw, r)
+		if rw.Code != http.StatusForbidden || !strings.Contains(rw.Body.String(), "invalid_invite") {
+			t.Fatalf("bad invite %q got %d %s, want 403 invalid_invite", badInv, rw.Code, rw.Body.String())
+		}
+	}
+
+	// 7. Revoke Alice invite -> all endpoints reject with 403 invite_revoked
+	delReq := httptest.NewRequest(http.MethodDelete, "https://hub.example.test/api/v1/review-shares/"+snapID+"/invites/"+aliceID, nil)
+	delReq.RemoteAddr = "127.0.0.1:1234"
+	delReq.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+	dw := httptest.NewRecorder()
+	handler.ServeHTTP(dw, delReq)
+	if dw.Code != http.StatusOK || !strings.Contains(dw.Body.String(), `"status":"revoked"`) {
+		t.Fatalf("revoke invite failed: %d %s", dw.Code, dw.Body.String())
+	}
+
+	for _, tc := range []struct {
+		method, url, body string
+	}{
+		{http.MethodGet, "https://hub.example.test/api/public/reviews/" + rawToken + "?inv=" + aliceTok, ""},
+		{http.MethodGet, "https://hub.example.test/api/public/reviews/" + rawToken + "/assets/" + aliceGet.Review.Assets[0].ID + "?inv=" + aliceTok, ""},
+		{http.MethodPost, "https://hub.example.test/api/public/reviews/" + rawToken + "/profile?inv=" + aliceTok, `{"display_name":"Alice2"}`},
+		{http.MethodPost, "https://hub.example.test/api/public/reviews/" + rawToken + "/comments?inv=" + aliceTok, `{"section_key":"spec","body":"after revoke"}`},
+	} {
+		r := httptest.NewRequest(tc.method, tc.url, strings.NewReader(tc.body))
+		if tc.body != "" {
+			r.Header.Set("Content-Type", "application/json")
+		}
+		r.AddCookie(aliceCookie)
+		rw := httptest.NewRecorder()
+		handler.ServeHTTP(rw, r)
+		if rw.Code != http.StatusForbidden || !strings.Contains(rw.Body.String(), "invite_revoked") {
+			t.Fatalf("%s after invite revoke got %d %s, want 403 invite_revoked", tc.method, rw.Code, rw.Body.String())
+		}
+	}
+
+	// 8. Non-full role cannot manage invites or flush digest
+	ownerMux := http.NewServeMux()
+	h.reviewOwnerRoutes(ownerMux)
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodPost, "/api/v1/review-shares/" + snapID + "/invites"},
+		{http.MethodGet, "/api/v1/review-shares/" + snapID + "/invites"},
+		{http.MethodDelete, "/api/v1/review-shares/" + snapID + "/invites/" + aliceID},
+		{http.MethodPost, "/api/v1/review-shares/" + snapID + "/digest"},
+	} {
+		r := httptest.NewRequest(tc.method, "https://hub.example.test"+tc.path, nil)
+		r = r.WithContext(context.WithValue(r.Context(), principalKey{}, principal{ID: "dev1", Role: roleReadOnly}))
+		rw := httptest.NewRecorder()
+		ownerMux.ServeHTTP(rw, r)
+		if rw.Code != http.StatusForbidden {
+			t.Fatalf("%s %s with read-only role = %d, want 403", tc.method, tc.path, rw.Code)
+		}
+	}
+}
+
+func TestReviewDigestBatchingCoalescingAndManualFlush(t *testing.T) {
+	h, mem, handler := newTestReviewHub(t)
+	wsClient := &client{device: "phone", out: make(chan []byte, 8), meta: clientMeta{features: map[string]bool{"ws_notify": true}}}
+	h.clients = map[*client]struct{}{wsClient: {}}
+	h.push = newPusher(t.TempDir(), nil, t.Logf)
+	disablePushGradingForTest(t, h.push)
+
+	snapID, rawToken := createTestReviewSnapshot(t, h, handler, map[string]any{
+		"title":     "Digest Spec",
+		"markdown":  "# Intro\n\nBody",
+		"confirmed": true,
+	})
+
+	postComment := func(author, section, body string) {
+		b, _ := json.Marshal(map[string]any{
+			"section_key":  section,
+			"display_name": author,
+			"body":         body,
+		})
+		r := httptest.NewRequest(http.MethodPost, "https://hub.example.test/api/public/reviews/"+rawToken+"/comments", bytes.NewReader(b))
+		r.RemoteAddr = "198.51.100.40:1234"
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != http.StatusCreated {
+			t.Fatalf("comment failed: %d %s", w.Code, w.Body.String())
+		}
+	}
+
+	postComment("Alice", "intro", "First note")
+	postComment("Bob", "api", "Second note")
+
+	// Wakeup channel is buffered size 1 and coalesced
+	wake := h.review.digestWakeup()
+	if len(wake) != 1 {
+		t.Fatalf("expected 1 coalesced digest wake signal, got %d", len(wake))
+	}
+	<-wake
+
+	// Quiet window prevents premature flush of fresh comments
+	n, err := h.flushReviewDigests(context.Background(), 15*time.Second)
+	if err != nil || n != 0 {
+		t.Fatalf("expected 0 flushed inside quiet window, got %d, %v", n, err)
+	}
+
+	// Backdate comments past quiet window and flush coalesced batch
+	mem.mu.Lock()
+	for i := range mem.comments[snapID] {
+		mem.comments[snapID][i].CreatedAt = time.Now().UTC().Add(-30 * time.Second)
+	}
+	mem.mu.Unlock()
+
+	n, err = h.flushReviewDigests(context.Background(), 15*time.Second)
+	if err != nil || n != 2 {
+		t.Fatalf("expected 2 flushed, got %d, %v", n, err)
+	}
+
+	select {
+	case raw := <-wsClient.out:
+		var msg map[string]any
+		if err := json.Unmarshal(raw, &msg); err != nil {
+			t.Fatal(err)
+		}
+		if msg["id"] != "review-digest-"+snapID || !strings.Contains(msg["title"].(string), "Digest Spec") || !strings.Contains(msg["body"].(string), "2 new comments") {
+			t.Fatalf("unexpected digest notification payload: %v", msg)
+		}
+	default:
+		t.Fatal("expected ws_notify digest notification")
+	}
+
+	// Idempotent: second flush delivers nothing
+	if n2, err := h.flushReviewDigests(context.Background(), 0); err != nil || n2 != 0 {
+		t.Fatalf("expected 0 on second flush, got %d, %v", n2, err)
+	}
+
+	// Post 3rd comment and flush via POST /api/v1/review-shares/{id}/digest
+	postComment("Carol", "rollout", "Third note")
+	req := httptest.NewRequest(http.MethodPost, "https://hub.example.test/api/v1/review-shares/"+snapID+"/digest", nil)
+	req.RemoteAddr = "127.0.0.1:1234"
+	req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("manual digest flush failed: %d %s", w.Code, w.Body.String())
+	}
+	var flushResp struct {
+		DigestedCount int    `json:"digested_count"`
+		TotalComments int    `json:"total_comments"`
+		Summary       string `json:"summary"`
+		Notified      bool   `json:"notified"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &flushResp)
+	if flushResp.DigestedCount != 1 || flushResp.TotalComments != 3 || !flushResp.Notified || !strings.Contains(flushResp.Summary, "Carol") {
+		t.Fatalf("unexpected manual digest response: %+v", flushResp)
+	}
+	select {
+	case <-wsClient.out:
+	default:
+		t.Fatal("expected ws_notify notification on manual digest flush")
+	}
+}
+
+func TestAssistantAppReviewsBridge(t *testing.T) {
+	h, mem, handler := newTestReviewHub(t)
+	h.cfg.Machines = []MachineConfig{{ID: "m-a"}, {ID: "m-b"}}
+	h.devices.assign = map[string]string{"m-a": assistantwire.AssistantID, "m-b": "mgr-b"}
+
+	s1, tok1 := createTestReviewSnapshot(t, h, handler, map[string]any{
+		"title":          "Owned Active",
+		"markdown":       "# Sec1\n\n# Sec2",
+		"source_machine": "m-a",
+		"source_session": "sess-1",
+		"confirmed":      true,
+	})
+	s2, _ := createTestReviewSnapshot(t, h, handler, map[string]any{
+		"title":          "Other Manager Doc",
+		"markdown":       "# Secret",
+		"source_machine": "m-b",
+		"source_session": "sess-2",
+		"confirmed":      true,
+	})
+	s3, _ := createTestReviewSnapshot(t, h, handler, map[string]any{
+		"title":          "Owned Revoked",
+		"markdown":       "# Old",
+		"source_machine": "m-a",
+		"source_session": "sess-1",
+		"confirmed":      true,
+	})
+	if _, err := mem.RevokeReviewSnapshot(context.Background(), s3); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create invite and add comments with quote anchor on s1
+	inv, err := mem.CreateReviewInvite(context.Background(), db.ReviewSnapshotInvite{
+		ID: "inv12345", SnapshotID: s1, ReviewerLabel: "Reviewer A", BypassPasscode: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	invTok := signReviewInviteToken(h.reviewInviteKey(), s1, inv.ID, inv.ReviewerLabel)
+	qs, qe := 2, 6
+	for _, c := range []map[string]any{
+		{"section_key": "sec-1", "body": "Comment 1", "quote_text": "Sec1", "quote_start": qs, "quote_end": qe},
+		{"section_key": "sec-2", "display_name": "Dana", "body": "Comment 2"},
+	} {
+		b, _ := json.Marshal(c)
+		r := httptest.NewRequest(http.MethodPost, "https://hub.example.test/api/public/reviews/"+tok1+"/comments?inv="+invTok, bytes.NewReader(b))
+		r.RemoteAddr = "198.51.100.50:1234"
+		r.Header.Set("Content-Type", "application/json")
+		rw := httptest.NewRecorder()
+		handler.ServeHTTP(rw, r)
+		if rw.Code != http.StatusCreated {
+			t.Fatalf("create comment failed: %d %s", rw.Code, rw.Body.String())
+		}
+	}
+
+	callReviews := func(from, method string, params any) (json.RawMessage, error) {
+		rawP, _ := json.Marshal(params)
+		out, handled, err := h.assistantAppCall(context.Background(), from, assistantwire.AppCall{
+			AppID:  assistantwire.AppReviews,
+			Method: method,
+			Params: rawP,
+		})
+		if !handled {
+			t.Fatalf("method %s not handled", method)
+		}
+		return out, err
+	}
+
+	// 1. reviews.list omits other manager's snapshots and revoked snapshots by default
+	rawList, err := callReviews(assistantwire.AssistantID, assistantwire.ReviewsList, assistantwire.ReviewsListParams{})
+	if err != nil {
+		t.Fatalf("reviews.list failed: %v", err)
+	}
+	var listRes assistantwire.ReviewsListResult
+	if err := json.Unmarshal(rawList, &listRes); err != nil {
+		t.Fatal(err)
+	}
+	if len(listRes.Reviews) != 1 || listRes.Reviews[0].ID != s1 || listRes.Reviews[0].CommentCount != 2 {
+		t.Fatalf("unexpected reviews.list result: %+v", listRes.Reviews)
+	}
+	if strings.Contains(string(rawList), tok1) || strings.Contains(string(rawList), mem.snapshots[s1].TokenHash) {
+		t.Fatal("reviews.list leaked token or token hash")
+	}
+
+	// IncludeRevoked=true returns s1 and s3, still omitting s2
+	rawListRev, err := callReviews(assistantwire.AssistantID, assistantwire.ReviewsList, assistantwire.ReviewsListParams{IncludeRevoked: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listRev assistantwire.ReviewsListResult
+	_ = json.Unmarshal(rawListRev, &listRev)
+	if len(listRev.Reviews) != 2 {
+		t.Fatalf("expected 2 reviews with IncludeRevoked, got %+v", listRev.Reviews)
+	}
+
+	// Filtering by another manager's SourceMachine is denied
+	if _, err := callReviews(assistantwire.AssistantID, assistantwire.ReviewsList, assistantwire.ReviewsListParams{SourceMachine: "m-b"}); err == nil {
+		t.Fatal("expected error listing another manager's machine")
+	} else {
+		var re *rpc.Error
+		if !errors.As(err, &re) || re.Code != assistantwire.CodeNoDevice {
+			t.Fatalf("expected CodeNoDevice, got %v", err)
+		}
+	}
+
+	// 2. reviews.get enforces owner scoping
+	if _, err := callReviews(assistantwire.AssistantID, assistantwire.ReviewsGet, assistantwire.ReviewsGetParams{ID: s2}); !errors.Is(err, db.ErrReviewNotFound) {
+		t.Fatalf("expected ErrReviewNotFound for other manager's snapshot, got %v", err)
+	}
+
+	// reviews.get without IncludeComments returns empty comments
+	rawGetNoComments, err := callReviews(assistantwire.AssistantID, assistantwire.ReviewsGet, assistantwire.ReviewsGetParams{ID: s1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var getNoComments assistantwire.ReviewsGetResult
+	_ = json.Unmarshal(rawGetNoComments, &getNoComments)
+	if getNoComments.Review.ID != s1 || len(getNoComments.Comments) != 0 {
+		t.Fatalf("unexpected reviews.get without comments: %+v", getNoComments)
+	}
+
+	// reviews.get with IncludeComments and SectionKey filters and redacts sensitive fields
+	rawGetSec, err := callReviews(assistantwire.AssistantID, assistantwire.ReviewsGet, assistantwire.ReviewsGetParams{
+		ID:              s1,
+		IncludeComments: true,
+		SectionKey:      "sec-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var getSec assistantwire.ReviewsGetResult
+	_ = json.Unmarshal(rawGetSec, &getSec)
+	if len(getSec.Comments) != 1 || getSec.Comments[0].QuoteText != "Sec1" || getSec.Comments[0].InviteLabel != "Reviewer A" {
+		t.Fatalf("unexpected filtered reviews.get comments: %+v", getSec.Comments)
+	}
+	for _, forbidden := range []string{tok1, mem.snapshots[s1].TokenHash, "ip_hash", "invite_id", "reviewer_id"} {
+		if strings.Contains(string(rawGetSec), forbidden) {
+			t.Fatalf("reviews.get leaked %q in JSON: %s", forbidden, string(rawGetSec))
+		}
+	}
+}

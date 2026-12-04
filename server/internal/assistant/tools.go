@@ -47,7 +47,7 @@ var toolNames = []string{"resource_status", "ask_user", "ask_user_withdraw", "no
 	"conversation_tags_set",
 	"conversation_new", "conversation_send", "task_plan", "task_plan_withdraw", "task_review", "task_scope", "task_decided", "task_start_screen", "task_start_keys", "task_retry",
 	"todo_workspace", "todo_repositories_get", "todo_repositories_set", "todo_repository_links_set", "todo_repository_links_add", "todo_list", "todo_get", "todo_create", "todo_update", "todo_complete", "todo_reopen", "todo_delete", "concern_report",
-	"direction_name", "leader_progress", "decision_record", "decisions_query", "rulebook_read"}
+	"direction_name", "leader_progress", "decision_record", "decisions_query", "rulebook_read", "review_shares_list", "review_comments_get"}
 
 // Tools are the assistant's tools (assistant.tools).
 func (s *Service) Tools(ctx context.Context) []proto.Tool {
@@ -193,6 +193,10 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		return s.toolRepositoryAdd(ctx, machine, self, args)
 	case "repositories_list", "repository_get":
 		return s.toolRepositories(ctx, name, args)
+	case "review_shares_list":
+		return s.toolReviewSharesList(ctx, args)
+	case "review_comments_get":
+		return s.toolReviewCommentsGet(ctx, args)
 	case "supervision_finish":
 		return s.toolSupervisionFinish(ctx, self, args)
 	case "ask_user":

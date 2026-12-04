@@ -200,8 +200,9 @@ type Hub struct {
 	secret       secretState   // secretkey.go
 	devtok       devTokens     // device token lookups (devicetokens.go)
 	readonlyMu   sync.Mutex    // serializes active-cap checks on read-only session issuance (readonly_sessions.go)
-	viewLinks    viewLinkStore // short-lived read-only view link tokens (view_links.go)
-	shareIngress shareIngress  // anonymous admission limits; no sharing business state
+	viewLinks    viewLinkStore      // short-lived read-only view link tokens (view_links.go)
+	shareIngress shareIngress       // anonymous admission limits; no sharing business state
+	review       reviewRuntimeState // isolated external snapshot review rate limits & IP salt (review_shares.go)
 	public       publicState   // TLS identity, listener and advertised addresses (public.go)
 	sends        sendLog       // messages being / just sent, by client_msg_id (send.go)
 	fresh        freshStarts   // agents started for a todo without a prompt, until their first message (assistant_todos.go)
@@ -409,6 +410,7 @@ func runHub(ctx context.Context, b update.Build, cfg *Config, budget *shutdownBu
 	h.push.devicesChanged = func() { go h.fleetClientsChanged() } // a phone that takes MCP forms by push (fleet_link.go)
 	h.push.onZeroAccepted = h.pushZeroAccepted                    // zero-acceptance alert push report to originating manager
 	go h.projectReviewOwnerLoop(ctx)
+	go h.reviewDigestLoop(ctx)
 	go h.push.maintenanceLoop(ctx)
 	// The machines are the manager's to connect (devices_link.go); until it reports them they show as before a
 	// restart (what it handed over), before the assistant's process starts and takes that hand-over.

@@ -117,6 +117,12 @@ func recoverPanics(h *Hub, next http.Handler) http.Handler {
 				h.shareTransportError(w, r, http.StatusInternalServerError, "internal")
 				return
 			}
+			if isReviewPath(r.URL.Path) || strings.Contains(r.URL.Path, "/review-shares") {
+				reviewHeaders(w)
+				h.logf("review handler failed on %s", routeOf(r))
+				reviewJSONError(w, http.StatusInternalServerError, "internal", "Internal error")
+				return
+			}
 			stack := debug.Stack()
 			where := r.Method + " " + routeOf(r)
 			// one Write with the marker: the log's tee does not report it again
@@ -133,7 +139,7 @@ func recoverPanics(h *Hub, next http.Handler) http.Handler {
 // routeOf says which route r is without its ids: the mux's pattern when it has one, else the path's first three
 // segments (/api/v1/sessions).
 func routeOf(r *http.Request) string {
-	if strings.HasPrefix(r.URL.Path, "/share/") || strings.HasPrefix(r.URL.Path, publicSharePrefix) {
+	if strings.HasPrefix(r.URL.Path, "/share/") || strings.HasPrefix(r.URL.Path, publicSharePrefix) || isReviewPath(r.URL.Path) {
 		return loggedPath(r.URL.Path)
 	}
 	if r.Pattern != "" {
