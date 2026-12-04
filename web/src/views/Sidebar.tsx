@@ -20,7 +20,7 @@ import { isBackgroundSupervisor } from "../lib/background-supervisor";
 import { useRecentCount } from "../lib/sidebar-recent";
 import { useTagGroupFolds } from "../lib/use-tag-group-folds";
 import { directionHint, directionLabel, useDirectionNames, useLeaderCounts } from "../lib/direction-names";
-import { sidebarConversations } from "./SidebarDirections";
+import { sidebarConversations, SidebarMainChatTasks } from "./SidebarDirections";
 import { conversationPage } from "../lib/conversation-page";
 import { href, onLinkClick, showsSession, type Route } from "../lib/router";
 import { useScrollMemory } from "../lib/scroll-memory";
@@ -95,6 +95,7 @@ export const HerdrNotices = drawnWhenIn(HerdrNoticesContent, "herdr_notices");
 const HubNoticeLine = memo(HubNoticeLineContent);
 // Side popovers, tag groups, usage card, and secondary "Local" tab load lazily on intent so cold first screens stay under budget.
 const SidebarUsage = drawnWhenIn(lazyPage(() => import("./UsageBars").then((m) => m.SidebarUsage)), "sidebar_usage");
+
 const AllChatsPopover = lazyDialog(() => import("./assistant/AllChatsPopover").then((m) => m.AllChatsPopover));
 const DerivedChatsPopover = lazyDialog(() => import("./assistant/DerivedChatsPopover").then((m) => m.DerivedChatsPopover));
 const LocalAgentsTab = lazy(() => import("./agents/LocalAgentsTab").then((m) => ({ default: m.LocalAgentsTab })));
@@ -501,8 +502,14 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
         {(chats || showWorkTabs) && (
           <div data-sidebar-workspace className="mt-2 border-t border-line pt-2">
             {chats && (
-              <div className="mb-1.5 flex items-center gap-0.5">
-                <div className="min-w-0 flex-1"><PersonaRow {...mainChat} row /></div>
+              <div className="mb-1.5 flex items-start gap-0.5">
+                <div className="min-w-0 flex-1">
+                  {narrow ? (
+                    <PersonaRow {...mainChat} row />
+                  ) : (
+                    <SidebarMainChatTasks id={assistant?.main} row={<PersonaRow {...mainChat} row />} reg={reg} hover={hover} go={go} onNavigate={onNavigate} />
+                  )}
+                </div>
                 <SectionAdd icon="compose" label={t("sidebar.new_chat")} to={{ name: "persona-new" }} go={go} active={activeKey === "j:new"} />
               </div>
             )}
