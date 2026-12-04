@@ -414,3 +414,350 @@ export function renderReviewMarkdown(markdown: string, opts: RenderOptions): Ren
 
   return sections;
 }
+
+export interface QuoteAnchor {
+  text: string;
+  prefix: string;
+  suffix: string;
+  start: number;
+  end: number;
+}
+
+export interface SelectionQuote extends QuoteAnchor {
+  sectionKey: string;
+}
+
+export interface QuoteHighlightInput {
+  commentId: string;
+  quoteText: string;
+  quoteStart?: number | null;
+  quoteEnd?: number | null;
+  active?: boolean;
+}
+
+interface TextSliceNode {
+  node: Text;
+  start: number;
+  end: number;
+}
+
+function isSvgElementNode(node: Node): boolean {
+  return node.nodeType === Node.ELEMENT_NODE && (
+    (node as Element).namespaceURI === SVG_NS ||
+    (node as Element).localName.toLowerCase() === "svg"
+  );
+}
+
+function isInsideSvg(root: Node, target: Node): boolean {
+  let cur: Node | null = target;
+  while (cur && cur !== root) {
+    if (isSvgElementNode(cur)) return true;
+    cur = cur.parentNode;
+  }
+  return false;
+}
+
+function collectTextNodes(root: HTMLElement): { fullText: string; slices: TextSliceNode[] } {
+  const slices: TextSliceNode[] = [];
+  let cursor = 0;
+  let fullText = "";
+
+  const walk = (node: Node) => {
+    if (isSvgElementNode(node)) return;
+    if (node.nodeType === Node.TEXT_NODE) {
+      const textNode = node as Text;
+      const val = textNode.nodeValue ?? "";
+      if (val.length > 0) {
+        slices.push({ node: textNode, start: cursor, end: cursor + val.length });
+        fullText += val;
+        cursor += val.length;
+      }
+      return;
+    }
+    if (node.nodeType === Node.ELEMENT_NODE) {
+      const tag = (node as Element).tagName.toLowerCase();
+      if (tag === "script" || tag === "style") return;
+      for (const child of Array.from(node.childNodes)) {
+        walk(child);
+      }
+    }
+  };
+
+  walk(root);
+  return { fullText, slices };
+}
+
+/** Removes previously injected quote <mark> wrappers while restoring contiguous text nodes. */
+export function clearQuoteHighlights(bodyEl: HTMLElement): void {
+  const marks = Array.from(bodyEl.querySelectorAll("mark.review-quote-mark"));
+  const parents = new Set<Node>();
+  for (const mark of marks) {
+    if (isInsideSvg(bodyEl, mark)) continue;
+    const parent = mark.parentNode;
+    if (!parent) continue;
+    parents.add(parent);
+    while (mark.firstChild) {
+      parent.insertBefore(mark.firstChild, mark);
+    }
+    parent.removeChild(mark);
+  }
+  for (const parent of parents) {
+    if (parent instanceof Element || parent instanceof DocumentFragment) {
+      parent.normalize();
+    }
+  }
+}
+
+/** Computes character offsets and prefix/suffix context inside a `.review-block-body` element for a DOM Range. */
+export function computeQuoteFromRange(
+  bodyEl: HTMLElement,
+  range: Range,
+  maxLen = 500,
+  contextLen = 32,
+): QuoteAnchor | null {
+  if (!bodyEl.contains(range.startContainer) || !bodyEl.contains(range.endContainer)) {
+    return null;
+  }
+  if (isInsideSvg(bodyEl, range.startContainer) || isInsideSvg(bodyEl, range.endContainer)) {
+    return null;
+  }
+
+  let cursor = 0;
+  let fullText = "";
+  let startPos: number | null = null;
+  let endPos: number | null = null;
+
+  const walk = (node: Node) => {
+    if (isSvgElementNode(node)) return;
+    if (node.nodeType === Node.TEXT_NODE) {
+      const val = node.nodeValue ?? "";
+      if (node === range.startContainer) {
+        startPos = cursor + Math.max(0, Math.min(range.startOffset, val.length));
+      }
+      if (node === range.endContainer) {
+        endPos = cursor + Math.max(0, Math.min(range.endOffset, val.length));
+      }
+      fullText += val;
+      cursor += val.length;
+      return;
+    }
+    if (node.nodeType === Node.ELEMENT_NODE) {
+      const tag = (node as Element).tagName.toLowerCase();
+      if (tag === "script" || tag === "style") return;
+      const children = Array.from(node.childNodes);
+      for (let i = 0; i < children.length; i++) {
+        if (node === range.startContainer && range.startOffset === i) startPos = cursor;
+        if (node === range.endContainer && range.endOffset === i) endPos = cursor;
+        walk(children[i]);
+      }
+      if (node === range.startContainer && range.startOffset >= children.length) startPos = cursor;
+      if (node === range.endContainer && range.endOffset >= children.length) endPos = cursor;
+    }
+  };
+
+  walk(bodyEl);
+  if (startPos === null || endPos === null || endPos <= startPos) {
+    return null;
+  }
+
+  const rawSelected = fullText.slice(startPos, endPos);
+  const leadingWs = rawSelected.length - rawSelected.trimStart().length;
+  const trailingWs = rawSelected.length - rawSelected.trimEnd().length;
+  const start = startPos + leadingWs;
+  const end = endPos - trailingWs;
+  if (end <= start) return null;
+
+  const text = fullText.slice(start, end);
+  if (!text || text.length > maxLen) return null;
+
+  return {
+    text,
+    prefix: fullText.slice(Math.max(0, start - contextLen), start),
+    suffix: fullText.slice(end, end + contextLen),
+    start,
+    end,
+  };
+}
+
+/** Computes character offsets and prefix/suffix context for a quote substring inside a body element. */
+export function computeQuoteAnchor(
+  bodyEl: HTMLElement,
+  quoteText: string,
+  startHint?: number,
+  contextLen = 32,
+): QuoteAnchor | null {
+  const clean = quoteText.trim();
+  if (!clean) return null;
+  const { fullText } = collectTextNodes(bodyEl);
+  let start = -1;
+  if (typeof startHint === "number" && startHint >= 0 && fullText.slice(startHint, startHint + clean.length) === clean) {
+    start = startHint;
+  } else {
+    start = fullText.indexOf(clean);
+  }
+  if (start < 0) return null;
+  const end = start + clean.length;
+  return {
+    text: clean,
+    prefix: fullText.slice(Math.max(0, start - contextLen), start),
+    suffix: fullText.slice(end, end + contextLen),
+    start,
+    end,
+  };
+}
+
+/** Extracts a section-scoped quote anchor from the current DOM Selection inside `.review-doc`. */
+export function extractSelectionQuote(
+  docEl: HTMLElement,
+  selection: Selection | null,
+  maxLen = 500,
+  contextLen = 32,
+): SelectionQuote | null {
+  if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return null;
+  const range = selection.getRangeAt(0);
+  const findBlock = (node: Node | null): HTMLElement | null => {
+    const el = node?.nodeType === Node.TEXT_NODE ? node.parentElement : (node as Element | null);
+    const block = el?.closest?.("[data-section-key]") as HTMLElement | null;
+    return block && docEl.contains(block) ? block : null;
+  };
+  const startBlock = findBlock(range.startContainer);
+  const endBlock = findBlock(range.endContainer);
+  if (!startBlock || startBlock !== endBlock) return null;
+  const sectionKey = startBlock.dataset.sectionKey ?? "";
+  if (!sectionKey) return null;
+  const bodyEl = startBlock.querySelector<HTMLElement>(".review-block-body");
+  if (!bodyEl) return null;
+  const anchor = computeQuoteFromRange(bodyEl, range, maxLen, contextLen);
+  if (!anchor) return null;
+  return { sectionKey, ...anchor };
+}
+
+interface HighlightSegment {
+  commentId: string;
+  start: number;
+  end: number;
+  active: boolean;
+}
+
+function subtractInterval(
+  target: HighlightSegment,
+  occupied: HighlightSegment[],
+): HighlightSegment[] {
+  let parts: HighlightSegment[] = [target];
+  for (const occ of occupied) {
+    const next: HighlightSegment[] = [];
+    for (const p of parts) {
+      if (occ.end <= p.start || occ.start >= p.end) {
+        next.push(p);
+      } else {
+        if (p.start < occ.start) {
+          next.push({ ...p, end: occ.start });
+        }
+        if (occ.end < p.end) {
+          next.push({ ...p, start: occ.end });
+        }
+      }
+    }
+    parts = next;
+    if (!parts.length) break;
+  }
+  return parts;
+}
+
+/** Deterministically highlights quoted text spans inside `bodyEl` by splitting text nodes at range boundaries. */
+export function applyQuoteHighlights(
+  bodyEl: HTMLElement,
+  quotes: QuoteHighlightInput[],
+  onClickComment?: (commentId: string) => void,
+): number {
+  clearQuoteHighlights(bodyEl);
+  if (!quotes.length) return 0;
+
+  const { fullText, slices } = collectTextNodes(bodyEl);
+  if (!fullText || !slices.length) return 0;
+
+  const resolved: HighlightSegment[] = [];
+  for (const q of quotes) {
+    if (!q.quoteText) continue;
+    let start = -1;
+    let end = -1;
+    if (
+      typeof q.quoteStart === "number" &&
+      typeof q.quoteEnd === "number" &&
+      q.quoteStart >= 0 &&
+      q.quoteEnd > q.quoteStart &&
+      q.quoteEnd <= fullText.length &&
+      fullText.slice(q.quoteStart, q.quoteEnd) === q.quoteText
+    ) {
+      start = q.quoteStart;
+      end = q.quoteEnd;
+    } else {
+      const idx = fullText.indexOf(q.quoteText);
+      if (idx >= 0) {
+        start = idx;
+        end = idx + q.quoteText.length;
+      }
+    }
+    if (start >= 0 && end > start) {
+      resolved.push({
+        commentId: q.commentId,
+        start,
+        end,
+        active: Boolean(q.active),
+      });
+    }
+  }
+
+  if (!resolved.length) return 0;
+
+  // Active highlights take priority if multiple comments overlap the same text.
+  const ordered = [
+    ...resolved.filter((r) => r.active),
+    ...resolved.filter((r) => !r.active),
+  ];
+  const segments: HighlightSegment[] = [];
+  for (const cand of ordered) {
+    for (const part of subtractInterval(cand, segments)) {
+      segments.push(part);
+    }
+  }
+
+  // Apply from highest offset to lowest so earlier text node offsets remain valid during splitting.
+  segments.sort((a, b) => b.start - a.start);
+  let highlightedCount = 0;
+
+  for (const seg of segments) {
+    const overlapping = slices.filter((s) => s.end > seg.start && s.start < seg.end);
+    for (let i = overlapping.length - 1; i >= 0; i--) {
+      const slice = overlapping[i];
+      const localStart = Math.max(0, seg.start - slice.start);
+      const localEnd = Math.min(slice.node.length, seg.end - slice.start);
+      if (localStart >= localEnd) continue;
+
+      let target = slice.node;
+      if (localEnd < target.length) {
+        target.splitText(localEnd);
+      }
+      if (localStart > 0) {
+        target = target.splitText(localStart);
+      }
+      const parent = target.parentNode;
+      if (!parent) continue;
+
+      const mark = document.createElement("mark");
+      mark.className = seg.active ? "review-quote-mark review-quote-mark-active" : "review-quote-mark";
+      mark.dataset.commentId = seg.commentId;
+      if (onClickComment) {
+        mark.addEventListener("click", (e) => {
+          e.stopPropagation();
+          onClickComment(seg.commentId);
+        });
+      }
+      parent.insertBefore(mark, target);
+      mark.appendChild(target);
+      highlightedCount++;
+    }
+  }
+
+  return highlightedCount;
+}

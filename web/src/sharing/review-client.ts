@@ -45,6 +45,26 @@ export interface ReviewExternalComment {
   section_key: string;
   author_name: string;
   body: string;
+  quote_text?: string;
+  quote_prefix?: string;
+  quote_suffix?: string;
+  quote_start?: number | null;
+  quote_end?: number | null;
+  invite_id?: string;
+  invite_label?: string;
+  created_at: string;
+}
+
+export interface ReviewInviteSummary {
+  id: string;
+  snapshot_id: string;
+  reviewer_label: string;
+  bypass_passcode: boolean;
+  signed_token: string;
+  status: "active" | "expired" | "revoked";
+  expires_at: string | null;
+  revoked_at: string | null;
+  last_used_at: string | null;
   created_at: string;
 }
 
@@ -105,6 +125,7 @@ export function getReviewShare(id: string): Promise<{
   review: ReviewSnapshotDetail;
   assets: ReviewAssetInfo[];
   comments: ReviewExternalComment[];
+  invites?: ReviewInviteSummary[];
 }> {
   return requestReviewAPI(`/review-shares/${encodeURIComponent(id)}`);
 }
@@ -118,4 +139,49 @@ export function updateReviewShare(
 
 export function revokeReviewShare(id: string): Promise<{ review: ReviewSnapshotSummary }> {
   return requestReviewAPI(`/review-shares/${encodeURIComponent(id)}`, "DELETE");
+}
+
+export function createReviewInvite(
+  reviewId: string,
+  body: { reviewer_label: string; bypass_passcode?: boolean; expires_in_hours?: number | null },
+): Promise<{ invite: ReviewInviteSummary }> {
+  return requestReviewAPI(`/review-shares/${encodeURIComponent(reviewId)}/invites`, "POST", body);
+}
+
+export function listReviewInvites(reviewId: string): Promise<{ invites: ReviewInviteSummary[] }> {
+  return requestReviewAPI(`/review-shares/${encodeURIComponent(reviewId)}/invites`);
+}
+
+export function revokeReviewInvite(reviewId: string, inviteId: string): Promise<{ invite: ReviewInviteSummary }> {
+  return requestReviewAPI(
+    `/review-shares/${encodeURIComponent(reviewId)}/invites/${encodeURIComponent(inviteId)}`,
+    "DELETE",
+  );
+}
+
+export function triggerReviewDigest(reviewId: string): Promise<{
+  digested_count: number;
+  total_comments: number;
+  summary: string;
+  notified: boolean;
+}> {
+  return requestReviewAPI(`/review-shares/${encodeURIComponent(reviewId)}/digest`, "POST");
+}
+
+export function buildSignedInviteURL(baseURL: string, signedToken: string): string {
+  const base = baseURL.trim();
+  const token = signedToken.trim();
+  if (!base || !token) return base;
+  const hasScheme = /^[a-zA-Z][a-zA-Z\d+\-.]*:/.test(base);
+  try {
+    const parsed = new URL(base, hasScheme ? undefined : "https://placeholder.local");
+    parsed.searchParams.set("inv", token);
+    if (hasScheme) return parsed.toString();
+    const rel = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    return base.startsWith("/") ? rel : rel.replace(/^\//, "");
+  } catch {
+    const [beforeHash, hash] = base.split("#", 2);
+    const sep = beforeHash.includes("?") ? "&" : "?";
+    return `${beforeHash}${sep}inv=${encodeURIComponent(token)}${hash !== undefined ? `#${hash}` : ""}`;
+  }
 }

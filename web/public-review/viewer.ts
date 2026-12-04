@@ -4,6 +4,7 @@ import {
   ReviewApiError,
   unlockPublicReview,
   updatePublicProfile,
+  type CreatePublicCommentInput,
   type PublicReviewPayload,
   type ReviewCommentItem,
   type ReviewDocumentData,
@@ -19,6 +20,22 @@ export type ViewerPhase =
   | "unavailable"
   | "error";
 
+export interface SelectedQuote {
+  sectionKey: string;
+  text: string;
+  prefix?: string;
+  suffix?: string;
+  start?: number;
+  end?: number;
+}
+
+export interface PendingCommentSubmit {
+  sectionKey: string;
+  parentId: string | null;
+  body: string;
+  quote?: SelectedQuote | null;
+}
+
 export interface ReviewViewerState {
   phase: ViewerPhase;
   busy: boolean;
@@ -28,7 +45,34 @@ export interface ReviewViewerState {
   viewer: ReviewViewerInfo;
   activeSection: string | null;
   replyToId: string | null;
-  nicknamePrompt: { open: boolean; pendingSubmit?: { sectionKey: string; parentId: string | null; body: string } };
+  selectedQuote: SelectedQuote | null;
+  activeHighlightCommentId: string | null;
+  nicknamePrompt: { open: boolean; pendingSubmit?: PendingCommentSubmit };
+}
+
+function buildCommentInput(
+  sectionKey: string,
+  parentId: string | null,
+  body: string,
+  quote?: SelectedQuote | null,
+  displayName?: string,
+): CreatePublicCommentInput {
+  const input: CreatePublicCommentInput = {
+    section_key: sectionKey,
+    parent_id: parentId,
+    body,
+  };
+  if (displayName) {
+    input.display_name = displayName;
+  }
+  if (quote && quote.sectionKey === sectionKey && !parentId) {
+    input.quote_text = quote.text;
+    if (quote.prefix !== undefined) input.quote_prefix = quote.prefix;
+    if (quote.suffix !== undefined) input.quote_suffix = quote.suffix;
+    if (quote.start !== undefined) input.quote_start = quote.start;
+    if (quote.end !== undefined) input.quote_end = quote.end;
+  }
+  return input;
 }
 
 export class ReviewViewerController {
@@ -41,12 +85,15 @@ export class ReviewViewerController {
     viewer: { display_name: "", has_name: false },
     activeSection: null,
     replyToId: null,
+    selectedQuote: null,
+    activeHighlightCommentId: null,
     nicknamePrompt: { open: false },
   };
 
   constructor(
     private readonly token: string,
     private readonly onChange: (state: ReviewViewerState) => void,
+    private readonly inviteToken?: string,
   ) {}
 
   private emit() {
@@ -63,7 +110,7 @@ export class ReviewViewerController {
     this.state.errorCode = "";
     this.emit();
     try {
-      const payload = await fetchPublicReview(this.token);
+      const payload = await fetchPublicReview(this.token, this.inviteToken);
       this.applyPayload(payload);
     } catch (err) {
       this.applyError(err);
@@ -115,8 +162,8 @@ export class ReviewViewerController {
     this.state.errorCode = "";
     this.emit();
     try {
-      await unlockPublicReview(this.token, passcode);
-      const payload = await fetchPublicReview(this.token);
+      await unlockPublicReview(this.token, passcode, this.inviteToken);
+      const payload = await fetchPublicReview(this.token, this.inviteToken);
       this.applyPayload(payload);
     } catch (err) {
       this.applyError(err);
@@ -130,6 +177,43 @@ export class ReviewViewerController {
     this.state.activeSection = sectionKey;
     this.state.replyToId = null;
     this.state.errorCode = "";
+    if (!sectionKey || (this.state.selectedQuote && this.state.selectedQuote.sectionKey !== sectionKey)) {
+      this.state.selectedQuote = null;
+    }
+    if (!sectionKey) {
+      this.state.activeHighlightCommentId = null;
+    } else if (this.state.activeHighlightCommentId) {
+      const active = this.state.comments.find((c) => c.id === this.state.activeHighlightCommentId);
+      if (!active || active.section_key !== sectionKey) {
+        this.state.activeHighlightCommentId = null;
+      }
+    }
+    this.emit();
+  }
+
+  setQuoteSelection(quote: SelectedQuote | null) {
+    if (!quote) {
+      this.clearQuoteSelection();
+      return;
+    }
+    this.state.selectedQuote = quote;
+    this.state.activeSection = quote.sectionKey;
+    this.state.replyToId = null;
+    this.state.activeHighlightCommentId = null;
+    this.state.errorCode = "";
+    this.emit();
+  }
+
+  clearQuoteSelection() {
+    this.state.selectedQuote = null;
+    this.emit();
+  }
+
+  selectQuoteComment(sectionKey: string, commentId: string) {
+    this.state.activeSection = sectionKey;
+    this.state.activeHighlightCommentId = commentId;
+    this.state.replyToId = null;
+    this.state.errorCode = "";
     this.emit();
   }
 
@@ -138,7 +222,7 @@ export class ReviewViewerController {
     this.emit();
   }
 
-  openNicknameModal(pending?: { sectionKey: string; parentId: string | null; body: string }) {
+  openNicknameModal(pending?: PendingCommentSubmit) {
     this.state.nicknamePrompt = { open: true, pendingSubmit: pending };
     this.emit();
   }
@@ -156,19 +240,22 @@ export class ReviewViewerController {
     this.state.errorCode = "";
     this.emit();
     try {
-      const { viewer } = await updatePublicProfile(this.token, trimmed);
+      const { viewer } = await updatePublicProfile(this.token, trimmed, this.inviteToken);
       this.state.viewer = viewer;
       this.state.comments = this.state.comments.map((c) => (c.is_mine ? { ...c, author_name: viewer.display_name } : c));
       this.state.nicknamePrompt = { open: false };
       if (pending) {
-        const res = await createPublicComment(this.token, {
-          section_key: pending.sectionKey,
-          parent_id: pending.parentId,
-          body: pending.body,
-          display_name: viewer.display_name,
-        });
+        const res = await createPublicComment(
+          this.token,
+          buildCommentInput(pending.sectionKey, pending.parentId, pending.body, pending.quote, viewer.display_name),
+          this.inviteToken,
+        );
         this.state.comments = [...this.state.comments, res.comment];
         this.state.replyToId = null;
+        if (pending.quote) {
+          this.state.selectedQuote = null;
+          this.state.activeHighlightCommentId = res.comment.id;
+        }
       }
     } catch (err) {
       this.applyError(err);
@@ -181,26 +268,31 @@ export class ReviewViewerController {
   async submitComment(sectionKey: string, body: string, parentId: string | null): Promise<boolean> {
     const trimmed = body.trim();
     if (!trimmed || this.state.busy || this.state.review?.locked) return false;
+    const quote = !parentId && this.state.selectedQuote?.sectionKey === sectionKey ? this.state.selectedQuote : null;
     if (!this.state.viewer.has_name) {
-      this.openNicknameModal({ sectionKey, parentId, body: trimmed });
+      this.openNicknameModal({ sectionKey, parentId, body: trimmed, quote });
       return false;
     }
     this.state.busy = true;
     this.state.errorCode = "";
     this.emit();
     try {
-      const res = await createPublicComment(this.token, {
-        section_key: sectionKey,
-        parent_id: parentId,
-        body: trimmed,
-      });
+      const res = await createPublicComment(
+        this.token,
+        buildCommentInput(sectionKey, parentId, trimmed, quote),
+        this.inviteToken,
+      );
       this.state.viewer = res.viewer;
       this.state.comments = [...this.state.comments, res.comment];
       this.state.replyToId = null;
+      if (quote) {
+        this.state.selectedQuote = null;
+        this.state.activeHighlightCommentId = res.comment.id;
+      }
       return true;
     } catch (err) {
       if (err instanceof ReviewApiError && err.code === "display_name_required") {
-        this.openNicknameModal({ sectionKey, parentId, body: trimmed });
+        this.openNicknameModal({ sectionKey, parentId, body: trimmed, quote });
       } else if (err instanceof ReviewApiError && err.code === "locked") {
         if (this.state.review) this.state.review = { ...this.state.review, locked: true };
         this.state.errorCode = "locked";

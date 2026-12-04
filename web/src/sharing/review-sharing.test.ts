@@ -5,7 +5,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n } from "../i18n";
 import { setToken } from "../lib/api";
 import { defaultReviewTitle, extractLocalReviewAssets, resolveLocalReviewAssets } from "./review-assets";
-import { createReviewShare } from "./review-client";
+import {
+  buildSignedInviteURL,
+  createReviewInvite,
+  createReviewShare,
+  listReviewInvites,
+  revokeReviewInvite,
+  triggerReviewDigest,
+  type ReviewInviteSummary,
+} from "./review-client";
 import ReviewShareDialog from "./ReviewShareDialog";
 
 function jsonResp(data: unknown, status = 200) {
@@ -192,5 +200,333 @@ describe("review snapshot assets & owner dialog", () => {
 
     await act(async () => root.unmount());
     container.remove();
+  });
+
+  it("builds signed invite URLs safely and serializes invite & digest API calls", async () => {
+    expect(buildSignedInviteURL("https://hub.example.test/r/tok123", "sig.abc")).toBe(
+      "https://hub.example.test/r/tok123?inv=sig.abc",
+    );
+    expect(buildSignedInviteURL("/r/tok123", "sig.abc")).toBe("/r/tok123?inv=sig.abc");
+    expect(buildSignedInviteURL("/r/tok123?inv=old&view=1#sec-2", "a+b/c=")).toBe(
+      "/r/tok123?inv=a%2Bb%2Fc%3D&view=1#sec-2",
+    );
+    expect(buildSignedInviteURL("", "sig.abc")).toBe("");
+    expect(buildSignedInviteURL("/r/tok123", "")).toBe("/r/tok123");
+
+    const sampleInvite: ReviewInviteSummary = {
+      id: "inv-1",
+      snapshot_id: "rev/1",
+      reviewer_label: "Alice",
+      bypass_passcode: true,
+      signed_token: "signed.tok.1",
+      status: "active",
+      expires_at: null,
+      revoked_at: null,
+      last_used_at: null,
+      created_at: "2026-12-04T10:00:00Z",
+    };
+
+    const fetchMock = vi.fn<typeof fetch>(async (url, init) => {
+      const u = String(url);
+      if (u.endsWith("/api/v1/review-shares/rev%2F1/invites") && init?.method === "POST") {
+        expect(JSON.parse(String(init.body))).toEqual({
+          reviewer_label: "Alice",
+          bypass_passcode: true,
+          expires_in_hours: 72,
+        });
+        return jsonResp({ invite: sampleInvite }, 201);
+      }
+      if (u.endsWith("/api/v1/review-shares/rev%2F1/invites") && (!init?.method || init.method === "GET")) {
+        return jsonResp({ invites: [sampleInvite] });
+      }
+      if (u.endsWith("/api/v1/review-shares/rev%2F1/invites/inv-1") && init?.method === "DELETE") {
+        return jsonResp({
+          invite: { ...sampleInvite, status: "revoked", revoked_at: "2026-12-04T10:05:00Z" },
+        });
+      }
+      if (u.endsWith("/api/v1/review-shares/rev%2F1/digest") && init?.method === "POST") {
+        return jsonResp({
+          digested_count: 2,
+          total_comments: 3,
+          summary: "- Alice: clarify auth boundary\n- Bob: add rollback note",
+          notified: true,
+        });
+      }
+      return jsonResp({}, 404);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const created = await createReviewInvite("rev/1", {
+      reviewer_label: "Alice",
+      bypass_passcode: true,
+      expires_in_hours: 72,
+    });
+    expect(created.invite.id).toBe("inv-1");
+
+    const listed = await listReviewInvites("rev/1");
+    expect(listed.invites).toHaveLength(1);
+
+    const revoked = await revokeReviewInvite("rev/1", "inv-1");
+    expect(revoked.invite.status).toBe("revoked");
+
+    const digest = await triggerReviewDigest("rev/1");
+    expect(digest).toEqual({
+      digested_count: 2,
+      total_comments: 3,
+      summary: "- Alice: clarify auth boundary\n- Bob: add rollback note",
+      notified: true,
+    });
+  });
+
+  it("remembers created URL into detail invites, assembles pasted base URLs, shows quotes/invite badges, and triggers digest", async () => {
+    const invitesStore: ReviewInviteSummary[] = [
+      {
+        id: "inv-existing",
+        snapshot_id: "rev-old",
+        reviewer_label: "Bob",
+        bypass_passcode: false,
+        signed_token: "tok.bob",
+        status: "active",
+        expires_at: null,
+        revoked_at: null,
+        last_used_at: null,
+        created_at: "2026-12-04T09:05:00Z",
+      },
+    ];
+
+    const fetchMock = vi.fn<typeof fetch>(async (url, init) => {
+      const u = String(url);
+      if (u.endsWith("/api/v1/review-shares") && init?.method === "POST") {
+        return jsonResp({
+          review: {
+            id: "rev-new",
+            token_preview: "new1…9999",
+            title: "Fresh Doc",
+            has_passcode: true,
+            locked: false,
+            status: "active",
+            expires_at: null,
+            revoked_at: null,
+            created_at: "2026-12-04T09:00:00Z",
+            updated_at: "2026-12-04T09:00:00Z",
+            comment_count: 0,
+            asset_count: 0,
+          },
+          public_url: "/r/fresh1234567890",
+        }, 201);
+      }
+      if (u.endsWith("/api/v1/review-shares") && (!init?.method || init.method === "GET")) {
+        return jsonResp({
+          reviews: [
+            {
+              id: "rev-old",
+              token_preview: "old1…8888",
+              title: "Older Proposal",
+              has_passcode: true,
+              locked: false,
+              status: "active",
+              expires_at: null,
+              revoked_at: null,
+              created_at: "2026-12-04T08:00:00Z",
+              updated_at: "2026-12-04T08:00:00Z",
+              comment_count: 1,
+              asset_count: 0,
+            },
+          ],
+        });
+      }
+      if (u.endsWith("/api/v1/review-shares/rev-new") && (!init?.method || init.method === "GET")) {
+        return jsonResp({
+          review: {
+            id: "rev-new",
+            token_preview: "new1…9999",
+            title: "Fresh Doc",
+            markdown: "# Fresh Doc",
+            has_passcode: true,
+            locked: false,
+            status: "active",
+            expires_at: null,
+            revoked_at: null,
+            created_at: "2026-12-04T09:00:00Z",
+            updated_at: "2026-12-04T09:00:00Z",
+            comment_count: 0,
+            asset_count: 0,
+          },
+          assets: [],
+          comments: [],
+          invites: [],
+        });
+      }
+      if (u.endsWith("/api/v1/review-shares/rev-old") && (!init?.method || init.method === "GET")) {
+        return jsonResp({
+          review: {
+            id: "rev-old",
+            token_preview: "old1…8888",
+            title: "Older Proposal",
+            markdown: "# Older Proposal",
+            has_passcode: true,
+            locked: false,
+            status: "active",
+            expires_at: null,
+            revoked_at: null,
+            created_at: "2026-12-04T08:00:00Z",
+            updated_at: "2026-12-04T08:00:00Z",
+            comment_count: 1,
+            asset_count: 0,
+          },
+          assets: [],
+          comments: [
+            {
+              id: "c-quoted",
+              parent_id: null,
+              section_key: "sec-auth",
+              author_name: "Bob",
+              body: "Needs explicit TTL check.",
+              quote_text: "tokens expire after 7 days",
+              invite_id: "inv-existing",
+              invite_label: "Bob",
+              created_at: "2026-12-04T09:12:00Z",
+            },
+          ],
+          invites: invitesStore,
+        });
+      }
+      if (u.endsWith("/api/v1/review-shares/rev-old/invites") && init?.method === "POST") {
+        const body = JSON.parse(String(init.body));
+        const created: ReviewInviteSummary = {
+          id: "inv-created",
+          snapshot_id: "rev-old",
+          reviewer_label: body.reviewer_label,
+          bypass_passcode: Boolean(body.bypass_passcode),
+          signed_token: "tok.carol",
+          status: "active",
+          expires_at: null,
+          revoked_at: null,
+          last_used_at: null,
+          created_at: "2026-12-04T10:00:00Z",
+        };
+        invitesStore.unshift(created);
+        return jsonResp({ invite: created }, 201);
+      }
+      if (u.endsWith("/api/v1/review-shares/rev-old/invites/inv-existing") && init?.method === "DELETE") {
+        return jsonResp({
+          invite: { ...invitesStore[1], status: "revoked", revoked_at: "2026-12-04T10:01:00Z" },
+        });
+      }
+      if (u.endsWith("/api/v1/review-shares/rev-old/digest") && init?.method === "POST") {
+        return jsonResp({
+          digested_count: 1,
+          total_comments: 1,
+          summary: "1 new comment from Bob on sec-auth",
+          notified: true,
+        });
+      }
+      return jsonResp({});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    // 1. Publish flow: created -> manage_invites remembers created URL in detail stage
+    const c1 = document.createElement("div");
+    document.body.appendChild(c1);
+    const r1 = createRoot(c1);
+    await act(async () => {
+      r1.render(createElement(ReviewShareDialog, { draft: { markdown: "# Fresh Doc" }, onClose: () => {} }));
+    });
+    for (let i = 0; i < 4; i++) await act(async () => { await Promise.resolve(); });
+    await act(async () => {
+      (document.body.querySelector('input[type="checkbox"]') as HTMLInputElement).click();
+    });
+    await act(async () => {
+      Array.from(document.body.querySelectorAll("button")).find((b) => b.textContent === "Publish review snapshot")!.click();
+    });
+    for (let i = 0; i < 4; i++) await act(async () => { await Promise.resolve(); });
+    const manageInvitesBtn = Array.from(document.body.querySelectorAll("button")).find(
+      (b) => b.textContent === "Manage invites & comments",
+    )!;
+    expect(manageInvitesBtn).toBeTruthy();
+    await act(async () => {
+      manageInvitesBtn.click();
+    });
+    for (let i = 0; i < 4; i++) await act(async () => { await Promise.resolve(); });
+    expect(document.body.querySelector("[data-review-known-base-url]")?.textContent).toContain("/r/fresh1234567890");
+    await act(async () => r1.unmount());
+    c1.remove();
+
+    // 2. Older snapshot manage flow: paste base URL, create/revoke invite, verify quote + invite badge, trigger digest
+    const c2 = document.createElement("div");
+    document.body.appendChild(c2);
+    const r2 = createRoot(c2);
+    await act(async () => {
+      r2.render(createElement(ReviewShareDialog, { onClose: () => {} }));
+    });
+    for (let i = 0; i < 4; i++) await act(async () => { await Promise.resolve(); });
+
+    await act(async () => {
+      Array.from(document.body.querySelectorAll("button")).find((b) => b.textContent === "Manage")!.click();
+    });
+    for (let i = 0; i < 4; i++) await act(async () => { await Promise.resolve(); });
+
+    // Without pasted base URL, shows ?inv= param
+    expect(document.body.querySelector("[data-review-invite-url]")?.textContent).toBe("?inv=tok.bob");
+
+    // Quote preview, invite badge, and untrusted warning framing
+    expect(document.body.querySelector('[role="note"]')?.textContent).toContain("Untrusted external review input");
+    expect(document.body.querySelector("[data-review-comment-quote]")?.textContent).toContain("tokens expire after 7 days");
+    expect(document.body.querySelector("[data-review-invite-badge]")?.textContent).toContain("Bob");
+
+    // Paste base review link -> full URL assembled
+    const baseInput = document.body.querySelector('input[placeholder*="Paste /r/"]') as HTMLInputElement;
+    const setInputValue = (el: HTMLInputElement, val: string) => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(el, val);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    await act(async () => {
+      setInputValue(baseInput, "https://hub.example.test/r/older999");
+    });
+    expect(document.body.querySelector("[data-review-invite-url]")?.textContent).toBe(
+      "https://hub.example.test/r/older999?inv=tok.bob",
+    );
+
+    // Create new invite with passcode bypass toggled on
+    const labelInput = document.body.querySelector('input[placeholder*="Alice"]') as HTMLInputElement;
+    await act(async () => {
+      setInputValue(labelInput, "Carol (Security)");
+    });
+    const bypassSwitch = document.body.querySelector('button[role="switch"][aria-label="Bypass snapshot passcode"]') as HTMLButtonElement;
+    await act(async () => {
+      bypassSwitch.click();
+    });
+    await act(async () => {
+      Array.from(document.body.querySelectorAll("button")).find((b) => b.textContent === "Create invite")!.click();
+    });
+    for (let i = 0; i < 4; i++) await act(async () => { await Promise.resolve(); });
+    expect(document.body.querySelector('[data-review-invite-id="inv-created"] [data-review-invite-url]')?.textContent).toBe(
+      "https://hub.example.test/r/older999?inv=tok.carol",
+    );
+
+    // Revoke existing invite
+    const revokeBtns = Array.from(
+      document.body.querySelectorAll<HTMLButtonElement>('[data-review-invite-id="inv-existing"] button'),
+    );
+    const revokeInviteBtn = revokeBtns.find((b) => b.textContent === "Revoke invite");
+    expect(revokeInviteBtn).toBeTruthy();
+    await act(async () => {
+      revokeInviteBtn!.click();
+    });
+    for (let i = 0; i < 4; i++) await act(async () => { await Promise.resolve(); });
+    expect(document.body.querySelector('[data-review-invite-id="inv-existing"]')?.textContent).toContain("Revoked");
+
+    // Trigger digest
+    await act(async () => {
+      Array.from(document.body.querySelectorAll("button")).find((b) => b.textContent === "Send digest now")!.click();
+    });
+    for (let i = 0; i < 4; i++) await act(async () => { await Promise.resolve(); });
+    const digestBox = document.body.querySelector("[data-review-digest-result]")!;
+    expect(digestBox.textContent).toContain("1 new comment(s)");
+    expect(digestBox.textContent).toContain("1 new comment from Bob on sec-auth");
+
+    await act(async () => r2.unmount());
+    c2.remove();
   });
 });

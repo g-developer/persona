@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 var (
@@ -57,16 +58,41 @@ type ReviewReviewerIdentity struct {
 }
 
 type ReviewComment struct {
-	ID         string    `json:"id"`
-	SnapshotID string    `json:"-"`
-	ReviewerID string    `json:"-"`
-	ParentID   *string   `json:"parent_id"`
-	SectionKey string    `json:"section_key"`
-	AuthorName string    `json:"author_name"`
-	Body       string    `json:"body"`
-	IPHash     string    `json:"-"`
-	IsMine     bool      `json:"is_mine"`
-	CreatedAt  time.Time `json:"created_at"`
+	ID          string    `json:"id"`
+	SnapshotID  string    `json:"-"`
+	ReviewerID  string    `json:"-"`
+	ParentID    *string   `json:"parent_id"`
+	SectionKey  string    `json:"section_key"`
+	AuthorName  string    `json:"author_name"`
+	QuoteText   string    `json:"quote_text,omitempty"`
+	QuotePrefix string    `json:"quote_prefix,omitempty"`
+	QuoteSuffix string    `json:"quote_suffix,omitempty"`
+	QuoteStart  *int      `json:"quote_start,omitempty"`
+	QuoteEnd    *int      `json:"quote_end,omitempty"`
+	InviteID    string    `json:"invite_id,omitempty"`
+	InviteLabel string    `json:"invite_label,omitempty"`
+	Body        string    `json:"body"`
+	IPHash      string    `json:"-"`
+	IsMine      bool      `json:"is_mine"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+// ReviewSnapshotInvite represents a reviewer-specific invite link for a snapshot.
+type ReviewSnapshotInvite struct {
+	ID             string     `json:"id"`
+	SnapshotID     string     `json:"snapshot_id"`
+	ReviewerLabel  string     `json:"reviewer_label"`
+	BypassPasscode bool       `json:"bypass_passcode"`
+	ExpiresAt      *time.Time `json:"expires_at,omitempty"`
+	RevokedAt      *time.Time `json:"revoked_at,omitempty"`
+	LastUsedAt     *time.Time `json:"last_used_at,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
+}
+
+// ReviewCommentDigestBatch groups undigested comments for one active snapshot.
+type ReviewCommentDigestBatch struct {
+	Snapshot ReviewSnapshot
+	Comments []ReviewComment
 }
 
 type ReviewSnapshotUpdate struct {
@@ -421,13 +447,23 @@ func (d *DB) RecordReviewUnlock(ctx context.Context, snapshotID, reviewerID stri
 	return err
 }
 
+const reviewCommentColumns = `id, snapshot_id, reviewer_id, parent_id, section_key, author_name, quote_text, quote_prefix, quote_suffix, quote_start, quote_end, invite_id, invite_label, body, created_at`
+
+func scanReviewCommentFields(c *ReviewComment) []any {
+	return []any{
+		&c.ID, &c.SnapshotID, &c.ReviewerID, &c.ParentID, &c.SectionKey, &c.AuthorName,
+		&c.QuoteText, &c.QuotePrefix, &c.QuoteSuffix, &c.QuoteStart, &c.QuoteEnd, &c.InviteID, &c.InviteLabel,
+		&c.Body, &c.CreatedAt,
+	}
+}
+
 func (d *DB) ReviewComments(ctx context.Context, snapshotID, viewerReviewerID string) ([]ReviewComment, error) {
 	return d.reviewComments(ctx, snapshotID, viewerReviewerID)
 }
 
 func (d *DB) reviewComments(ctx context.Context, snapshotID, viewerReviewerID string) ([]ReviewComment, error) {
 	rows, err := d.pool.Query(ctx, `
-		SELECT id, snapshot_id, reviewer_id, parent_id, section_key, author_name, body, created_at
+		SELECT `+reviewCommentColumns+`
 		FROM review_comments
 		WHERE snapshot_id = $1
 		ORDER BY created_at ASC, id ASC`, snapshotID,
@@ -439,7 +475,7 @@ func (d *DB) reviewComments(ctx context.Context, snapshotID, viewerReviewerID st
 	out := []ReviewComment{}
 	for rows.Next() {
 		var c ReviewComment
-		if err := rows.Scan(&c.ID, &c.SnapshotID, &c.ReviewerID, &c.ParentID, &c.SectionKey, &c.AuthorName, &c.Body, &c.CreatedAt); err != nil {
+		if err := rows.Scan(scanReviewCommentFields(&c)...); err != nil {
 			return nil, err
 		}
 		c.IsMine = viewerReviewerID != "" && c.ReviewerID == viewerReviewerID
@@ -464,11 +500,17 @@ func (d *DB) CreateReviewComment(ctx context.Context, c ReviewComment) (ReviewCo
 			}
 		}
 		err := tx.QueryRow(ctx, `
-			INSERT INTO review_comments (id, snapshot_id, reviewer_id, parent_id, section_key, author_name, body, ip_hash)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-			RETURNING id, snapshot_id, reviewer_id, parent_id, section_key, author_name, body, created_at`,
-			c.ID, c.SnapshotID, c.ReviewerID, c.ParentID, c.SectionKey, c.AuthorName, c.Body, c.IPHash,
-		).Scan(&created.ID, &created.SnapshotID, &created.ReviewerID, &created.ParentID, &created.SectionKey, &created.AuthorName, &created.Body, &created.CreatedAt)
+			INSERT INTO review_comments (
+				id, snapshot_id, reviewer_id, parent_id, section_key, author_name,
+				quote_text, quote_prefix, quote_suffix, quote_start, quote_end, invite_id, invite_label,
+				body, ip_hash
+			)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+			RETURNING `+reviewCommentColumns,
+			c.ID, c.SnapshotID, c.ReviewerID, c.ParentID, c.SectionKey, c.AuthorName,
+			c.QuoteText, c.QuotePrefix, c.QuoteSuffix, c.QuoteStart, c.QuoteEnd, c.InviteID, c.InviteLabel,
+			c.Body, c.IPHash,
+		).Scan(scanReviewCommentFields(&created)...)
 		if err != nil {
 			return err
 		}
@@ -476,4 +518,214 @@ func (d *DB) CreateReviewComment(ctx context.Context, c ReviewComment) (ReviewCo
 		return nil
 	})
 	return created, err
+}
+
+const reviewInviteColumns = `id, snapshot_id, reviewer_label, bypass_passcode, expires_at, revoked_at, last_used_at, created_at`
+
+func scanReviewInviteFields(inv *ReviewSnapshotInvite) []any {
+	return []any{
+		&inv.ID, &inv.SnapshotID, &inv.ReviewerLabel, &inv.BypassPasscode,
+		&inv.ExpiresAt, &inv.RevokedAt, &inv.LastUsedAt, &inv.CreatedAt,
+	}
+}
+
+// CreateReviewInvite creates a reviewer-specific invite for an existing snapshot.
+func (d *DB) CreateReviewInvite(ctx context.Context, inv ReviewSnapshotInvite) (ReviewSnapshotInvite, error) {
+	var created ReviewSnapshotInvite
+	err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		var exists bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM review_snapshots WHERE id = $1)`, inv.SnapshotID).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			return ErrReviewNotFound
+		}
+		err := tx.QueryRow(ctx, `
+			INSERT INTO review_snapshot_invites (id, snapshot_id, reviewer_label, bypass_passcode, expires_at)
+			VALUES ($1, $2, $3, $4, $5)
+			RETURNING `+reviewInviteColumns,
+			inv.ID, inv.SnapshotID, inv.ReviewerLabel, inv.BypassPasscode, inv.ExpiresAt,
+		).Scan(scanReviewInviteFields(&created)...)
+		var pe *pgconn.PgError
+		if errors.As(err, &pe) && pe.Code == "23503" {
+			return ErrReviewNotFound
+		}
+		return err
+	})
+	return created, err
+}
+
+// ListReviewInvites returns all invites for snapshotID, newest first.
+func (d *DB) ListReviewInvites(ctx context.Context, snapshotID string) ([]ReviewSnapshotInvite, error) {
+	rows, err := d.pool.Query(ctx, `
+		SELECT `+reviewInviteColumns+`
+		FROM review_snapshot_invites
+		WHERE snapshot_id = $1
+		ORDER BY created_at DESC, id DESC`, snapshotID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ReviewSnapshotInvite{}
+	for rows.Next() {
+		var inv ReviewSnapshotInvite
+		if err := rows.Scan(scanReviewInviteFields(&inv)...); err != nil {
+			return nil, err
+		}
+		out = append(out, inv)
+	}
+	return out, rows.Err()
+}
+
+// ReviewInviteByID returns a single invite belonging to snapshotID, or ErrReviewNotFound.
+func (d *DB) ReviewInviteByID(ctx context.Context, snapshotID, inviteID string) (*ReviewSnapshotInvite, error) {
+	var inv ReviewSnapshotInvite
+	err := d.pool.QueryRow(ctx, `
+		SELECT `+reviewInviteColumns+`
+		FROM review_snapshot_invites
+		WHERE snapshot_id = $1 AND id = $2`, snapshotID, inviteID,
+	).Scan(scanReviewInviteFields(&inv)...)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrReviewNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &inv, nil
+}
+
+// RevokeReviewInvite idempotently marks an invite revoked, or returns ErrReviewNotFound.
+func (d *DB) RevokeReviewInvite(ctx context.Context, snapshotID, inviteID string) (*ReviewSnapshotInvite, error) {
+	var inv ReviewSnapshotInvite
+	err := d.pool.QueryRow(ctx, `
+		UPDATE review_snapshot_invites
+		SET revoked_at = COALESCE(revoked_at, now())
+		WHERE snapshot_id = $1 AND id = $2
+		RETURNING `+reviewInviteColumns,
+		snapshotID, inviteID,
+	).Scan(scanReviewInviteFields(&inv)...)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrReviewNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &inv, nil
+}
+
+// MarkReviewInviteUsed updates last_used_at for inviteID.
+func (d *DB) MarkReviewInviteUsed(ctx context.Context, inviteID string, at time.Time) error {
+	if at.IsZero() {
+		at = time.Now().UTC()
+	}
+	_, err := d.pool.Exec(ctx, `
+		UPDATE review_snapshot_invites
+		SET last_used_at = $2
+		WHERE id = $1`, inviteID, at.UTC(),
+	)
+	return err
+}
+
+const (
+	defaultReviewDigestLimit = 100
+	maxReviewDigestLimit     = 500
+)
+
+func normalizeReviewDigestLimit(limit int) int {
+	if limit <= 0 {
+		return defaultReviewDigestLimit
+	}
+	if limit > maxReviewDigestLimit {
+		return maxReviewDigestLimit
+	}
+	return limit
+}
+
+type pendingReviewCommentRow struct {
+	snapshot ReviewSnapshot
+	comment  ReviewComment
+}
+
+func groupReviewCommentDigests(rows []pendingReviewCommentRow) []ReviewCommentDigestBatch {
+	batches := []ReviewCommentDigestBatch{}
+	indexBySnapshot := make(map[string]int, len(rows))
+	for _, r := range rows {
+		idx, ok := indexBySnapshot[r.snapshot.ID]
+		if !ok {
+			idx = len(batches)
+			indexBySnapshot[r.snapshot.ID] = idx
+			batches = append(batches, ReviewCommentDigestBatch{
+				Snapshot: r.snapshot,
+				Comments: []ReviewComment{},
+			})
+		}
+		batches[idx].Comments = append(batches[idx].Comments, r.comment)
+	}
+	return batches
+}
+
+// PendingReviewCommentDigests returns undigested comments (created at or before createdBefore)
+// grouped per non-revoked, non-expired snapshot, ordered oldest first.
+func (d *DB) PendingReviewCommentDigests(ctx context.Context, createdBefore time.Time, limit int) ([]ReviewCommentDigestBatch, error) {
+	if createdBefore.IsZero() {
+		createdBefore = time.Now().UTC()
+	}
+	limit = normalizeReviewDigestLimit(limit)
+	rows, err := d.pool.Query(ctx, `
+		SELECT
+			s.id, s.token_preview, s.title,
+			s.source_machine, s.source_session, s.source_item_id, s.owner_credential_id,
+			(s.passcode_hash <> ''), s.locked, s.expires_at, s.revoked_at, s.created_at, s.updated_at,
+			c.id, c.snapshot_id, c.reviewer_id, c.parent_id, c.section_key, c.author_name,
+			c.quote_text, c.quote_prefix, c.quote_suffix, c.quote_start, c.quote_end, c.invite_id, c.invite_label,
+			c.body, c.created_at
+		FROM review_comments c
+		JOIN review_snapshots s ON s.id = c.snapshot_id
+		WHERE c.digested_at IS NULL
+		  AND c.created_at <= $1
+		  AND s.revoked_at IS NULL
+		  AND (s.expires_at IS NULL OR s.expires_at > now())
+		ORDER BY c.created_at ASC, c.id ASC
+		LIMIT $2`,
+		createdBefore.UTC(), limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var collected []pendingReviewCommentRow
+	for rows.Next() {
+		var row pendingReviewCommentRow
+		dest := append([]any{
+			&row.snapshot.ID, &row.snapshot.TokenPreview, &row.snapshot.Title,
+			&row.snapshot.SourceMachine, &row.snapshot.SourceSession, &row.snapshot.SourceItemID, &row.snapshot.OwnerCredentialID,
+			&row.snapshot.HasPasscode, &row.snapshot.Locked, &row.snapshot.ExpiresAt, &row.snapshot.RevokedAt, &row.snapshot.CreatedAt, &row.snapshot.UpdatedAt,
+		}, scanReviewCommentFields(&row.comment)...)
+		if err := rows.Scan(dest...); err != nil {
+			return nil, err
+		}
+		collected = append(collected, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return groupReviewCommentDigests(collected), nil
+}
+
+// MarkReviewCommentsDigested idempotently marks commentIDs as digested at the given timestamp.
+func (d *DB) MarkReviewCommentsDigested(ctx context.Context, commentIDs []string, at time.Time) error {
+	if len(commentIDs) == 0 {
+		return nil
+	}
+	if at.IsZero() {
+		at = time.Now().UTC()
+	}
+	_, err := d.pool.Exec(ctx, `
+		UPDATE review_comments
+		SET digested_at = COALESCE(digested_at, $2)
+		WHERE id = ANY($1::text[])`,
+		commentIDs, at.UTC(),
+	)
+	return err
 }

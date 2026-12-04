@@ -4,7 +4,14 @@ import "./style.css";
 import en from "../src/i18n/locales/en/public-review.json";
 import zh from "../src/i18n/locales/zh-Hans/public-review.json";
 import ja from "../src/i18n/locales/ja/public-review.json";
-import { renderReviewMarkdown, type RenderedSection } from "./markdown";
+import { resolveInviteToken } from "./api";
+import {
+  applyQuoteHighlights,
+  extractSelectionQuote,
+  renderReviewMarkdown,
+  type RenderedSection,
+  type SelectionQuote,
+} from "./markdown";
 import { ReviewViewerController, threadsForSection, type ReviewViewerState } from "./viewer";
 
 const primary = navigator.language.split("-")[0];
@@ -34,16 +41,85 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, t
   return node;
 }
 
-const root = document.querySelector<HTMLElement>("#viewer")!;
+const root = document.querySelector<HTMLElement>("#viewer");
 const match = /^\/r\/([A-Za-z0-9_-]{22,128})$/.exec(location.pathname);
 const token = match?.[1] ?? "";
+if (token) {
+  resolveInviteToken(token);
+}
 
 let cachedReviewId = "";
 let cachedSections: RenderedSection[] = [];
 let draftCommentBody = "";
 let draftReplyBody = "";
+let activeDocEl: HTMLElement | null = null;
+let pendingSelection: SelectionQuote | null = null;
 
 const controller = new ReviewViewerController(token, render);
+
+const selectionBar = el("div", "review-selection-bar");
+selectionBar.hidden = true;
+const selectionBtn = el("button", "review-btn review-btn-primary", t("public-review.comment_selection"));
+selectionBtn.type = "button";
+selectionBtn.addEventListener("mousedown", (e) => {
+  e.preventDefault();
+});
+selectionBtn.addEventListener("click", () => {
+  if (!pendingSelection) return;
+  const picked = pendingSelection;
+  pendingSelection = null;
+  selectionBar.hidden = true;
+  window.getSelection()?.removeAllRanges();
+  controller.setQuoteSelection(picked);
+});
+selectionBar.append(selectionBtn);
+if (document.body) {
+  document.body.append(selectionBar);
+}
+
+function hideSelectionBar() {
+  pendingSelection = null;
+  selectionBar.hidden = true;
+}
+
+function positionSelectionBar(range: Range) {
+  selectionBar.hidden = false;
+  const rect = typeof range.getBoundingClientRect === "function" ? range.getBoundingClientRect() : null;
+  if (rect && (rect.width > 0 || rect.height > 0)) {
+    const approxWidth = 180;
+    const left = Math.max(12, Math.min(window.innerWidth - approxWidth - 12, rect.left + rect.width / 2 - approxWidth / 2));
+    const top = rect.top > 56 ? rect.top - 44 : Math.min(window.innerHeight - 48, rect.bottom + 8);
+    selectionBar.style.left = `${left}px`;
+    selectionBar.style.top = `${top}px`;
+    selectionBar.classList.remove("review-selection-bar-fallback");
+  } else {
+    selectionBar.style.left = "";
+    selectionBar.style.top = "";
+    selectionBar.classList.add("review-selection-bar-fallback");
+  }
+}
+
+function syncSelectionBar() {
+  if (!activeDocEl || controller.state.phase !== "ready" || controller.state.review?.locked) {
+    hideSelectionBar();
+    return;
+  }
+  const sel = window.getSelection();
+  const quote = extractSelectionQuote(activeDocEl, sel);
+  if (!quote || !sel || sel.rangeCount === 0) {
+    hideSelectionBar();
+    return;
+  }
+  pendingSelection = quote;
+  positionSelectionBar(sel.getRangeAt(0));
+}
+
+document.addEventListener("selectionchange", () => {
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed) {
+    hideSelectionBar();
+  }
+});
 
 function formatDate(iso: string): string {
   const d = new Date(iso);
@@ -52,6 +128,7 @@ function formatDate(iso: string): string {
 }
 
 function render(state: ReviewViewerState) {
+  if (!root) return;
   const masthead = el("header", "review-masthead");
   masthead.append(el("div", "review-eyebrow", t("public-review.eyebrow")));
 
@@ -71,6 +148,11 @@ function render(state: ReviewViewerState) {
     );
 
     const reviewerBar = el("div", "review-reviewer-bar");
+    if (state.viewer.invited_as) {
+      reviewerBar.append(
+        el("span", "review-badge review-badge-invite", t("public-review.invited_as", { label: state.viewer.invited_as })),
+      );
+    }
     reviewerBar.append(
       el("span", undefined, state.viewer.has_name ? t("public-review.reviewer_label", { name: state.viewer.display_name }) : t("public-review.reviewer_unset")),
     );
@@ -93,13 +175,24 @@ function render(state: ReviewViewerState) {
 
     const layout = el("div", "review-layout");
     const docCol = el("article", "review-doc");
+    activeDocEl = docCol;
     if (rev.locked) {
+      hideSelectionBar();
       docCol.append(el("div", "review-locked-banner", t("public-review.locked_banner")));
+    } else {
+      docCol.addEventListener("mouseup", syncSelectionBar);
+      docCol.addEventListener("keyup", syncSelectionBar);
     }
 
     const counts = new Map<string, number>();
+    const quotesBySection = new Map<string, ReviewViewerState["comments"]>();
     for (const c of state.comments) {
       counts.set(c.section_key, (counts.get(c.section_key) ?? 0) + 1);
+      if (c.quote_text) {
+        const list = quotesBySection.get(c.section_key) ?? [];
+        list.push(c);
+        quotesBySection.set(c.section_key, list);
+      }
     }
 
     for (const sec of cachedSections) {
@@ -110,6 +203,18 @@ function render(state: ReviewViewerState) {
 
       const bodyWrap = el("div", "review-block-body");
       bodyWrap.append(sec.element);
+      const sectionQuotes = quotesBySection.get(sec.sectionKey) ?? [];
+      applyQuoteHighlights(
+        bodyWrap,
+        sectionQuotes.map((c) => ({
+          commentId: c.id,
+          quoteText: c.quote_text!,
+          quoteStart: c.quote_start,
+          quoteEnd: c.quote_end,
+          active: state.activeHighlightCommentId === c.id,
+        })),
+        (commentId) => controller.selectQuoteComment(sec.sectionKey, commentId),
+      );
 
       const anchorBtn = el("button", `review-anchor-btn${count > 0 ? " review-anchor-btn-has" : ""}`);
       anchorBtn.type = "button";
@@ -126,9 +231,19 @@ function render(state: ReviewViewerState) {
     const nodes: HTMLElement[] = [masthead, layout, el("footer", "review-footer", t("public-review.footer_note"))];
     if (state.nicknamePrompt.open) nodes.push(renderNicknameModal(state));
     root.replaceChildren(...nodes);
+
+    if (state.activeHighlightCommentId) {
+      const targetCard = Array.from(root.querySelectorAll<HTMLElement>(".review-comment"))
+        .find((node) => node.dataset.commentId === state.activeHighlightCommentId);
+      if (targetCard && typeof targetCard.scrollIntoView === "function") {
+        targetCard.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      }
+    }
     return;
   }
 
+  activeDocEl = null;
+  hideSelectionBar();
   document.title = `${t("public-review.title")} · Persona`;
   masthead.append(el("h1", "review-title", t("public-review.title")));
 
@@ -207,27 +322,43 @@ function renderDrawer(state: ReviewViewerState): HTMLElement {
       list.append(renderCommentCard(reply, true, state));
     }
     if (state.replyToId === thread.comment.id && !state.review?.locked) {
-      list.append(renderCommentForm(activeKey, thread.comment.id, thread.comment.author_name, state.busy));
+      list.append(renderCommentForm(activeKey, thread.comment.id, thread.comment.author_name, state));
     }
   }
   aside.append(list);
 
   if (!state.review?.locked) {
-    aside.append(renderCommentForm(activeKey, null, null, state.busy));
+    aside.append(renderCommentForm(activeKey, null, null, state));
   }
   return aside;
 }
 
 function renderCommentCard(c: ReviewViewerState["comments"][number], isReply: boolean, state: ReviewViewerState): HTMLElement {
-  const card = el("div", `review-comment${isReply ? " review-comment-reply" : ""}`);
+  const isHighlighted = state.activeHighlightCommentId === c.id;
+  const card = el(
+    "div",
+    `review-comment${isReply ? " review-comment-reply" : ""}${isHighlighted ? " review-comment-highlighted" : ""}`,
+  );
+  card.dataset.commentId = c.id;
   const head = el("div", "review-comment-head");
-  const authorWrap = el("span");
+  const authorWrap = el("span", "review-comment-author-wrap");
   authorWrap.append(el("span", "review-comment-author", c.author_name));
+  if (c.invite_label) {
+    authorWrap.append(el("span", "review-badge review-badge-invite", c.invite_label));
+  }
   if (c.is_mine) {
     authorWrap.append(el("span", "review-comment-mine", `(${t("public-review.mine")})`));
   }
   head.append(authorWrap, el("span", "review-comment-time", formatDate(c.created_at)));
-  card.append(head, el("div", "review-comment-body", c.body));
+  card.append(head);
+
+  if (c.quote_text) {
+    const quoteEl = el("blockquote", "review-comment-quote", c.quote_text);
+    quoteEl.addEventListener("click", () => controller.selectQuoteComment(c.section_key, c.id));
+    card.append(quoteEl);
+  }
+
+  card.append(el("div", "review-comment-body", c.body));
   if (!isReply && !state.review?.locked) {
     const actions = el("div", "review-comment-actions");
     const replyBtn = el("button", "review-btn review-btn-quiet", t("public-review.reply"));
@@ -239,10 +370,26 @@ function renderCommentCard(c: ReviewViewerState["comments"][number], isReply: bo
   return card;
 }
 
-function renderCommentForm(sectionKey: string, parentId: string | null, replyAuthor: string | null, busy: boolean): HTMLElement {
+function renderCommentForm(
+  sectionKey: string,
+  parentId: string | null,
+  replyAuthor: string | null,
+  state: ReviewViewerState,
+): HTMLElement {
   const form = el("form", "review-form");
   if (replyAuthor) {
     form.append(el("div", "review-hint", t("public-review.replying_to", { name: replyAuthor })));
+  }
+  if (!parentId && state.selectedQuote?.sectionKey === sectionKey) {
+    const chip = el("div", "review-quote-chip");
+    const chipHead = el("div", "review-quote-chip-head");
+    chipHead.append(el("span", "review-quote-chip-label", t("public-review.selected_quote_label")));
+    const removeBtn = el("button", "review-btn review-btn-quiet review-quote-chip-remove", t("public-review.remove_quote"));
+    removeBtn.type = "button";
+    removeBtn.addEventListener("click", () => controller.clearQuoteSelection());
+    chipHead.append(removeBtn);
+    chip.append(chipHead, el("blockquote", "review-quote-chip-text", state.selectedQuote.text));
+    form.append(chip);
   }
   const textarea = el("textarea", "review-textarea");
   textarea.placeholder = t(parentId ? "public-review.reply_placeholder" : "public-review.comment_placeholder");
@@ -255,7 +402,7 @@ function renderCommentForm(sectionKey: string, parentId: string | null, replyAut
   const row = el("div", "review-meta");
   const btn = el("button", "review-btn review-btn-primary", t(parentId ? "public-review.submit" : "public-review.add_comment"));
   btn.type = "submit";
-  btn.disabled = busy;
+  btn.disabled = state.busy;
   row.append(btn);
   if (parentId) {
     const cancel = el("button", "review-btn review-btn-quiet", t("public-review.cancel"));
@@ -311,9 +458,11 @@ function renderNicknameModal(state: ReviewViewerState): HTMLElement {
   return backdrop;
 }
 
-if (token) {
-  render(controller.state);
-  void controller.load();
-} else {
-  render({ ...controller.state, phase: "unavailable" });
+if (root) {
+  if (token) {
+    render(controller.state);
+    void controller.load();
+  } else {
+    render({ ...controller.state, phase: "unavailable" });
+  }
 }
