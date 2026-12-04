@@ -437,7 +437,9 @@ function readNativeError(rawId,native=nativeStateOf(rawId),transcript=exportedTr
     entry.key === nativeCutKeyWithState(transcriptKey, native) ? entry.verifiedSteps : -1;
 }
 
-function isSessionFilesQuiet(rawId, quietMs = 6e4) {
+const SESSION_FILES_QUIET_MS = 60_000;
+
+function isSessionFilesQuiet(rawId, quietMs = SESSION_FILES_QUIET_MS) {
   const store = join(agyDir, "conversations", `${rawId}.db`);
   const logs = join(brainDirOf(rawId), ".system_generated", "logs");
   const cutoff = Date.now() - quietMs;
@@ -772,6 +774,19 @@ function clearSummaryLagTimer(rawId) {
 }
 function clearSummaryLag(rawId) { clearSummaryLagTimer(rawId); summaryLagCache.delete(rawId); }
 function clearAllSummaryLags() { for (const t of summaryLagTimers.values()) clearTimeout(t); summaryLagTimers.clear(); summaryLagCache.clear(); }
+
+function beginSummaryLag(rawId, entry, now, deadline) {
+  if (!entry.lagSince) {
+    entry.lagSince = now;
+    entry.retries = 0;
+  }
+  const nextDeadline = deadline ?? (entry.lagSince + summaryBehindGraceMs);
+  if (entry.lagDeadline !== nextDeadline) {
+    clearSummaryLagTimer(rawId);
+    entry.lagDeadline = nextDeadline;
+  }
+}
+
 function putSummaryLag(rawId, entry) {
   summaryLagCache.delete(rawId);
   summaryLagCache.set(rawId, entry);
@@ -852,11 +867,7 @@ function reconcileSummaryBehind(rawId, pid, native, state, stateEvidence, status
       }
       if (state.reason === "summary_behind") {
         const now = Date.now();
-        if (!existing.lagSince) {
-          existing.lagSince = now;
-          existing.lagDeadline = now + summaryBehindGraceMs;
-          existing.retries = 0;
-        }
+        beginSummaryLag(rawId, existing, now);
         if (now < existing.lagDeadline) {
           existing.status = status;
           existing.source = "resolved";
@@ -879,6 +890,7 @@ function reconcileSummaryBehind(rawId, pid, native, state, stateEvidence, status
       contextTokens: compacted ? 0 : retainedTokens,
       summaryStepCount: stepCount ?? (isLive ? existing?.summaryStepCount : undefined),
       maxStep: isLive ? (existing?.maxStep ?? lastIndex) : lastIndex,
+      nativeWorkingUntil: source === "native_working" ? Date.now() + SESSION_FILES_QUIET_MS : 0,
       preLiveSource: isLive ? (existing?.source === "live" ? existing.preLiveSource : existing?.source) : undefined,
       preLiveMaxStep: isLive ? (existing?.source === "live" ? existing.preLiveMaxStep : (existing?.maxStep ?? -1)) : -1,
     }));
@@ -891,7 +903,11 @@ function reconcileSummaryBehind(rawId, pid, native, state, stateEvidence, status
     else if (existing && !compacted && curTokens > 0) existing.contextTokens = curTokens;
     return { status, contextTokens: curTokens };
   }
-  if (state.reason !== "summary_behind") {
+  // A blank summary can interrupt a native turn while agy is still exporting steps.
+  const unspecified = isUnspecifiedSummaryStatus(native?.status);
+  const holdUnspecifiedWork = state.reason === "summary_not_idle" && unspecified &&
+    existing?.source === "native_working" && lastIndex > existing.maxStep;
+  if (state.reason !== "summary_behind" && !holdUnspecifiedWork) {
     clearSummaryLag(rawId);
     return { status, contextTokens: curTokens };
   }
@@ -905,7 +921,7 @@ function reconcileSummaryBehind(rawId, pid, native, state, stateEvidence, status
   }
   const eligible = (existing.source === "summary" || existing.source === "native_working" || existing.source === "live") &&
     (existing.source !== "live" || existing.preLiveSource === "summary" || existing.preLiveSource === "native_working" || lastIndex > existing.preLiveMaxStep);
-  const canHoldStatus = eligible && (existing.source === "native_working" || last?.completed === true ||
+  const canHoldStatus = eligible && (existing.source === "native_working" ? !unspecified || holdUnspecifiedWork : last?.completed === true ||
     (existing.source === "summary" && existing.status === "idle" && last?.type === "GENERIC"));
   const canHoldTokens = eligible && !compacted && curTokens === 0 && existing.contextTokens > 0;
   if (!canHoldStatus && !canHoldTokens) {
@@ -913,11 +929,7 @@ function reconcileSummaryBehind(rawId, pid, native, state, stateEvidence, status
     return { status, contextTokens: curTokens };
   }
   const now = Date.now();
-  if (!existing.lagSince) {
-    existing.lagSince = now;
-    existing.lagDeadline = now + summaryBehindGraceMs;
-    existing.retries = 0;
-  }
+  beginSummaryLag(rawId, existing, now, holdUnspecifiedWork ? existing.nativeWorkingUntil : undefined);
   if (now < existing.lagDeadline) {
     existing.lagNativeKey = nativeHistoryKey(native);
     if (curTokens > 0) existing.contextTokens = curTokens;
