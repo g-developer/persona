@@ -2205,6 +2205,7 @@ struct Index {
           onOpenConversation: (row: ResourceRow) => {
             this.spacesSheetShown = false;
             this.openPickedChat(row);
+            if (this.model.connected) this.model.refresh().catch(() => undefined);
           },
           onClose: () => { this.spacesSheetShown = false; }
         })
