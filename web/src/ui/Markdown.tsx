@@ -12,6 +12,7 @@ import { tableHtml, tableToTsv, writeTableClipboard } from "./tableCopy";
 import { t } from "../i18n";
 import { Icon } from "./icons";
 import { lazyPage } from "../lib/lazy-page";
+import { lazyOverlay } from "../views/LazyOverlay";
 import { ExternalImage } from "./ExternalImage";
 import { ReplyPicturesContext } from "./reply-pictures-context";
 import { LocalImageRun, ReplyImagesRun, useReplyImages } from "./reply-images-lazy";
@@ -373,6 +374,9 @@ function Link({ href, children, mid, cwd, line, title: hover, readOnly }: { href
   const title = textOf(children).trim();
   const path = mid && href && isMachineRef(href) ? resolveRef(cwd ?? "", href) : "";
   const targetLine = line ?? (path && href ? linkLine(href) : undefined);
+  if (path && mid && !readOnly && MD_LINK_PATH.test(path)) {
+    return <MarkdownReviewLink mid={mid} cwd={cwd} path={path} targetLine={targetLine} hover={hover}>{children}</MarkdownReviewLink>;
+  }
   return (
     <a
       href={path && mid ? pathHref(mid, cwd, path, targetLine) : href ? linkHref(href) : undefined}
@@ -390,6 +394,101 @@ function Link({ href, children, mid, cwd, line, title: hover, readOnly }: { href
     >
       {children}
     </a>
+  );
+}
+
+const MD_LINK_PATH = /[^/\\]\.(?:md|markdown|mdx|mkd)$/i;
+export const MarkdownReviewPopover = lazyOverlay(() => import("./MarkdownReviewPopover").then((m) => m.MarkdownReviewPopover));
+
+function MarkdownReviewLink({
+  mid,
+  cwd,
+  path,
+  targetLine,
+  hover,
+  children,
+}: {
+  mid: string;
+  cwd?: string;
+  path: string;
+  targetLine?: number;
+  hover?: string;
+  children?: React.ReactNode;
+}) {
+  const [pop, setPop] = useState(false);
+  const [mounted, setMounted] = useState(false);
+  const anchorRef = useRef<HTMLAnchorElement>(null);
+  const timer = useRef(0);
+  const touchRef = useRef(false);
+
+  const open = () => {
+    clearTimeout(timer.current);
+    setMounted(true);
+    setPop(true);
+  };
+  const closeSoon = () => {
+    clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setPop(false), 150);
+  };
+  const closeNow = () => {
+    clearTimeout(timer.current);
+    setPop(false);
+  };
+  useEffect(() => () => clearTimeout(timer.current), []);
+
+  return (
+    <>
+      <a
+        ref={anchorRef}
+        href={pathHref(mid, cwd, path, targetLine)}
+        title={pop ? undefined : hover}
+        data-path={path}
+        target="_blank"
+        rel="noreferrer noopener"
+        onPointerDown={(e) => {
+          if (e.pointerType === "touch") touchRef.current = true;
+          closeNow();
+        }}
+        onClick={(e) => {
+          closeNow();
+          openPathRef(e, mid, cwd, path, targetLine);
+        }}
+        onPointerEnter={(e) => {
+          if (e.pointerType !== "touch") open();
+        }}
+        onPointerLeave={(e) => {
+          if (e.pointerType !== "touch") closeSoon();
+        }}
+        onFocus={() => {
+          if (touchRef.current) {
+            touchRef.current = false;
+            return;
+          }
+          open();
+        }}
+        onBlur={(e) => {
+          if (e.relatedTarget instanceof Element && e.relatedTarget.closest("[data-markdown-review-popover]")) return;
+          closeSoon();
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") closeNow();
+        }}
+      >
+        {children}
+      </a>
+      {mounted && (
+        <MarkdownReviewPopover
+          open={pop}
+          anchorRef={anchorRef}
+          mid={mid}
+          cwd={cwd}
+          path={path}
+          onKeepOpen={open}
+          onLeaveSoon={closeSoon}
+          onClose={closeNow}
+        />
+      )}
+    </>
   );
 }
 
