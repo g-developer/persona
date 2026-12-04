@@ -5,13 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/db/dbtest"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -818,4 +823,244 @@ func TestShutdownDrainLogsHonestlyOnTimeout(t *testing.T) {
 	releaseRelayOnce.Do(func() { close(releaseRelay) })
 	s.sched.inflight.Wait()
 	s.relays.inflight.Wait()
+}
+
+type roleRecordingLeaseStore struct {
+	*casTestClient
+	mu           sync.Mutex
+	acquireRoles []db.PoolRole
+	renewRoles   []db.PoolRole
+	releaseRoles []db.PoolRole
+	onRenew      func(ctx context.Context, lease *db.ManagerWriterLease, ttl time.Duration) error
+}
+
+func (r *roleRecordingLeaseStore) AcquireManagerWriterLease(ctx context.Context, holder string, ttl time.Duration) (*db.ManagerWriterLease, error) {
+	r.mu.Lock()
+	r.acquireRoles = append(r.acquireRoles, db.PoolRoleFromContext(ctx))
+	r.mu.Unlock()
+	return r.casTestClient.AcquireManagerWriterLease(ctx, holder, ttl)
+}
+
+func (r *roleRecordingLeaseStore) RenewManagerWriterLease(ctx context.Context, lease *db.ManagerWriterLease, ttl time.Duration) error {
+	r.mu.Lock()
+	r.renewRoles = append(r.renewRoles, db.PoolRoleFromContext(ctx))
+	fn := r.onRenew
+	r.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, lease, ttl)
+	}
+	return r.casTestClient.RenewManagerWriterLease(ctx, lease, ttl)
+}
+
+func (r *roleRecordingLeaseStore) ReleaseManagerWriterLease(ctx context.Context, lease *db.ManagerWriterLease) error {
+	r.mu.Lock()
+	r.releaseRoles = append(r.releaseRoles, db.PoolRoleFromContext(ctx))
+	r.mu.Unlock()
+	return r.casTestClient.ReleaseManagerWriterLease(ctx, lease)
+}
+
+func TestWriterLeaseLifecyclePassesControlPoolContext(t *testing.T) {
+	base := newCASTestStore()
+	spy := &roleRecordingLeaseStore{casTestClient: base.client()}
+
+	// Even when the caller passes Background (e.g. bg pool) context, lease lifecycle calls must force PoolControl.
+	callerCtx := db.Background(t.Context())
+	lease, err := acquireManagerWriterLease(callerCtx, spy, "mgr-role", 150*time.Millisecond, 10*time.Millisecond, nil)
+	if err != nil || lease == nil {
+		t.Fatalf("acquireManagerWriterLease: lease=%+v err=%v", lease, err)
+	}
+
+	renewed := make(chan struct{}, 2)
+	spy.mu.Lock()
+	spy.onRenew = func(ctx context.Context, l *db.ManagerWriterLease, ttl time.Duration) error {
+		select {
+		case renewed <- struct{}{}:
+		default:
+		}
+		return spy.casTestClient.RenewManagerWriterLease(ctx, l, ttl)
+	}
+	spy.mu.Unlock()
+
+	stopRenew := startWriterLeaseRenewal(callerCtx, spy, lease, 150*time.Millisecond, func() {
+		t.Error("unexpected onLost during healthy renewal")
+	}, nil)
+	select {
+	case <-renewed:
+	case <-time.After(3 * time.Second):
+		stopRenew()
+		t.Fatal("startWriterLeaseRenewal did not run renewal tick")
+	}
+	stopRenew()
+	releaseManagerWriterLease(spy, lease, nil)
+
+	spy.mu.Lock()
+	defer spy.mu.Unlock()
+	if len(spy.acquireRoles) == 0 || slices.ContainsFunc(spy.acquireRoles, func(r db.PoolRole) bool { return r != db.PoolControl }) {
+		t.Fatalf("acquireRoles = %v, want all PoolControl", spy.acquireRoles)
+	}
+	if len(spy.renewRoles) == 0 || slices.ContainsFunc(spy.renewRoles, func(r db.PoolRole) bool { return r != db.PoolControl }) {
+		t.Fatalf("renewRoles = %v, want all PoolControl", spy.renewRoles)
+	}
+	if len(spy.releaseRoles) == 0 || slices.ContainsFunc(spy.releaseRoles, func(r db.PoolRole) bool { return r != db.PoolControl }) {
+		t.Fatalf("releaseRoles = %v, want all PoolControl", spy.releaseRoles)
+	}
+}
+
+func TestWriterLeaseRenewalLogsPhaseDiagnostics(t *testing.T) {
+	base := newCASTestStore()
+	spy := &roleRecordingLeaseStore{casTestClient: base.client()}
+	lease, err := acquireManagerWriterLease(t.Context(), spy, "mgr-diag", 5*time.Second, 10*time.Millisecond, nil)
+	if err != nil || lease == nil {
+		t.Fatalf("acquire: lease=%+v err=%v", lease, err)
+	}
+
+	var step atomic.Int32
+	lostCh := make(chan struct{})
+	var lostOnce sync.Once
+	spy.onRenew = func(ctx context.Context, l *db.ManagerWriterLease, ttl time.Duration) error {
+		switch step.Add(1) {
+		case 1:
+			// Pool acquisition saturation/timeout: must NOT trigger onLost.
+			return &db.WriterLeaseError{
+				Op:         "renew",
+				Phase:      db.WriterLeasePhasePoolAcquire,
+				PoolRole:   db.PoolControl,
+				AcquireDur: 45 * time.Millisecond,
+				Err:        db.ErrPoolSaturated,
+			}
+		case 2:
+			// SQL execution lock error: must NOT trigger onLost.
+			return &db.WriterLeaseError{
+				Op:         "renew",
+				Phase:      db.WriterLeasePhaseSQLExec,
+				PoolRole:   db.PoolControl,
+				AcquireDur: time.Millisecond,
+				ExecDur:    40 * time.Millisecond,
+				Err:        errors.New("ERROR: canceling statement due to lock timeout (SQLSTATE 55P03)"),
+			}
+		case 3:
+			// Slow renewal due to pool acquisition (succeeds, triggers slowdown log with phase=pool_acquire).
+			time.Sleep(30 * time.Millisecond)
+			if tptr := db.WriterLeaseTimingFromContext(ctx); tptr != nil {
+				tptr.PoolRole = db.PoolControl
+				tptr.AcquireDur = 30 * time.Millisecond
+				tptr.ExecDur = time.Millisecond
+			}
+			return spy.casTestClient.RenewManagerWriterLease(ctx, l, 5*time.Second)
+		case 4:
+			// Slow renewal due to SQL execution (succeeds, triggers slowdown log with phase=sql_exec).
+			time.Sleep(30 * time.Millisecond)
+			if tptr := db.WriterLeaseTimingFromContext(ctx); tptr != nil {
+				tptr.PoolRole = db.PoolControl
+				tptr.AcquireDur = time.Millisecond
+				tptr.ExecDur = 30 * time.Millisecond
+			}
+			return spy.casTestClient.RenewManagerWriterLease(ctx, l, 5*time.Second)
+		case 5:
+			// Superseded lease wrapped with phase diagnostics: must preserve ErrWriterLeaseLost and invoke onLost.
+			return &db.WriterLeaseError{
+				Op:         "renew",
+				Phase:      db.WriterLeasePhaseSQLExec,
+				PoolRole:   db.PoolControl,
+				AcquireDur: time.Millisecond,
+				ExecDur:    2 * time.Millisecond,
+				Err:        db.ErrWriterLeaseLost,
+			}
+		default:
+			return db.ErrWriterLeaseLost
+		}
+	}
+
+	logs := &logBuffer{}
+	stopRenew := startWriterLeaseRenewal(t.Context(), spy, lease, 150*time.Millisecond, func() {
+		lostOnce.Do(func() { close(lostCh) })
+	}, logs.logf)
+	defer stopRenew()
+
+	select {
+	case <-lostCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("expected wrapped ErrWriterLeaseLost to invoke onLost")
+	}
+	stopRenew()
+
+	got := logs.String()
+	if !strings.Contains(got, "writer lease renew failed") || !strings.Contains(got, "phase=pool_acquire pool=ctl") {
+		t.Fatalf("expected pool_acquire failure diagnostic log, got:\n%s", got)
+	}
+	if !strings.Contains(got, "writer lease renew failed") || !strings.Contains(got, "phase=sql_exec pool=ctl") {
+		t.Fatalf("expected sql_exec failure diagnostic log, got:\n%s", got)
+	}
+	if !strings.Contains(got, "writer lease renew slow") || !strings.Contains(got, "phase=pool_acquire pool=ctl") {
+		t.Fatalf("expected pool_acquire slowdown diagnostic log, got:\n%s", got)
+	}
+	if !strings.Contains(got, "writer lease renew slow") || !strings.Contains(got, "phase=sql_exec pool=ctl") {
+		t.Fatalf("expected sql_exec slowdown diagnostic log, got:\n%s", got)
+	}
+	if !strings.Contains(got, "writer lease lost") {
+		t.Fatalf("expected writer lease lost diagnostic log, got:\n%s", got)
+	}
+}
+
+func TestWriterLeaseRenewalSurvivesForegroundPoolSaturationPostgres(t *testing.T) {
+	base := os.Getenv("PERSONA_TEST_DATABASE_URL")
+	if base == "" {
+		t.Skip("PERSONA_TEST_DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	url, cleanup, err := dbtest.Own(ctx, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+
+	database, err := db.Open(ctx, url, db.ManagerSet,
+		db.WithPoolRole(db.PoolForeground), db.WithMaxConns(1),
+		db.WithRolePool(db.PoolControl, 1),
+		db.WithLogf(t.Logf))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(database.Close)
+
+	const ttl = 180 * time.Millisecond
+	logs := &logBuffer{}
+	lease, err := acquireManagerWriterLease(ctx, database, "mgr-pg-ctl", ttl, 20*time.Millisecond, logs.logf)
+	if err != nil || lease == nil {
+		t.Fatalf("acquireManagerWriterLease: lease=%+v err=%v", lease, err)
+	}
+
+	var lost atomic.Bool
+	stopRenew := startWriterLeaseRenewal(ctx, database, lease, ttl, func() {
+		lost.Store(true)
+	}, logs.logf)
+	defer func() {
+		stopRenew()
+		releaseManagerWriterLease(database, lease, logs.logf)
+	}()
+
+	// Hold the foreground pool's only connection longer than TTL (300ms > 180ms).
+	fgHeld, fgRelease := make(chan struct{}), make(chan struct{})
+	fgDone := make(chan error, 1)
+	go func() {
+		fgDone <- database.Transaction(ctx, func(pgx.Tx) error {
+			close(fgHeld)
+			<-fgRelease
+			return nil
+		})
+	}()
+	<-fgHeld
+
+	time.Sleep(300 * time.Millisecond)
+	close(fgRelease)
+	if err := <-fgDone; err != nil {
+		t.Fatalf("fg holder tx: %v", err)
+	}
+
+	if lost.Load() {
+		t.Fatalf("writer lease lost while foreground pool was saturated:\n%s", logs.String())
+	}
+	if err := database.PutSetting(ctx, "assistant.tasks.pg-ctl-ok", []string{"alive"}); err != nil {
+		t.Fatalf("PutSetting after fg saturation failed: %v\nlogs:\n%s", err, logs.String())
+	}
 }

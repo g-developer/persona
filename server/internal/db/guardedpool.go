@@ -209,6 +209,17 @@ func WithRole(ctx context.Context, role PoolRole) context.Context {
 	return context.WithValue(ctx, poolRoleKey{}, role)
 }
 
+// PoolRoleFromContext returns the pool role carried on ctx, or PoolPrimary if none is set.
+func PoolRoleFromContext(ctx context.Context) PoolRole {
+	if ctx == nil {
+		return PoolPrimary
+	}
+	if r, ok := ctx.Value(poolRoleKey{}).(PoolRole); ok {
+		return r
+	}
+	return PoolPrimary
+}
+
 // WithAcquireWait gives the acquires made under ctx (without a deadline) wait instead of the default budget; 0 or less
 // waits without bound, as a bare pool does. Maintenance that queues on purpose (migrations, a copy between databases)
 // uses it.
@@ -680,6 +691,14 @@ func (t releaseTracer) TraceRelease(_ *pgxpool.Pool, data pgxpool.TraceReleaseDa
 func (g *guardedPool) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	c, _, err := g.acquire(ctx)
 	return c, err
+}
+
+func (g *guardedPool) acquireWithRole(ctx context.Context) (*pgxpool.Conn, PoolRole, error) {
+	c, rp, err := g.acquire(ctx)
+	if rp == nil {
+		return c, PoolPrimary, err
+	}
+	return c, rp.role, err
 }
 
 func (g *guardedPool) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
