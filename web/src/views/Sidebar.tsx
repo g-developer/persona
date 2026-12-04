@@ -815,8 +815,8 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
   );
 }
 
-function PendingAgents({ route, reg, hover, go, onNewAgent, onNavigate }: {
-  route: Route; reg: RegFn; hover: (key: string | null) => void; go: GoFn; onNewAgent: () => void; onNavigate?: () => void;
+function PendingAgents({ route, reg, hover, go, onNewAgent, onNavigate, onShowAgents, onCodeProjects }: {
+  route: Route; reg: RegFn; hover: (key: string | null) => void; go: GoFn; onNewAgent: () => void; onNavigate?: () => void; onShowAgents?: () => void; onCodeProjects?: () => void;
 }) {
   const scope = useScope();
   const { sessions, loaded } = usePendingWorkSessions(scope.several ? scope.id : undefined);
@@ -826,7 +826,7 @@ function PendingAgents({ route, reg, hover, go, onNewAgent, onNavigate }: {
   const rows = useMemo(() => sidebarPending(sessions, interactions, answered), [sessions, interactions, answered]);
   const [folded, toggle] = useFolded("work-pending", false, { all: false });
   return (
-    <Section top title={t("work-entry.pending")} folded={folded} onToggle={toggle} right={<AgentsAdd onNewAgent={onNewAgent} onNavigate={onNavigate} />}>
+    <Section top title={t("work-entry.pending")} folded={folded} onToggle={toggle} right={<>{onCodeProjects && <SectionAdd icon="folder" label={t("lib-agent-groups.by_code_projects")} onClick={onCodeProjects} />}{onShowAgents && <SectionAdd icon="agent" label={t("work-entry.all")} onClick={onShowAgents} />}<AgentsAdd onNewAgent={onNewAgent} onNavigate={onNavigate} /></>}>
       {loaded && !rows.length && <p className="px-2 py-1.5 text-[12px] text-ink-3">{t("work-entry.pending_empty")}</p>}
       {rows.map((row) => {
         const card = row.cards[0];
