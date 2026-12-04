@@ -129,6 +129,7 @@ function useGlide(activeKey: string) {
   const lastKey = useRef<string | null>(null);
   const following = useRef(false);
   const hovered = useRef<string | null>(null);
+  const gapClear = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [box] = useState(glideStore);
   const active = useRef(activeKey);
   active.current = activeKey;
@@ -177,6 +178,8 @@ function useGlide(activeKey: string) {
       ro.disconnect();
       sizes.current = null;
       cancelAnimationFrame(frame);
+      if (gapClear.current) clearTimeout(gapClear.current);
+      gapClear.current = null;
     };
   }, []);
   useLayoutEffect(() => {
@@ -210,11 +213,54 @@ function useGlide(activeKey: string) {
     };
   });
   const [hover] = useState(() => (k: string | null) => {
+    if (gapClear.current) {
+      clearTimeout(gapClear.current);
+      gapClear.current = null;
+    }
     hovered.current = k;
     measure.current();
   });
+  // Clear stale glide when the pointer moves from a registered row onto a non-glide heading, control, or whitespace
+  // inside nav, while keeping the row's own .group/row wrapper (overlay ⋯ / pin buttons) and 1px flex gaps smooth.
+  const [hoverOver] = useState(() => (e: React.MouseEvent<HTMLElement>) => {
+    const k = hovered.current;
+    if (!k) return;
+    const el = rows.current.get(k);
+    const own = el ? (el.closest<HTMLElement>(".group\\/row") ?? el) : null;
+    const target = e.target as HTMLElement | null;
+    if (own && target && own.contains(target)) {
+      if (gapClear.current) {
+        clearTimeout(gapClear.current);
+        gapClear.current = null;
+      }
+      return;
+    }
+    if (target) {
+      for (const [rk, r] of rows.current) {
+        if ((r.closest<HTMLElement>(".group\\/row") ?? r).contains(target)) {
+          if (rk !== k) {
+            hover(rk);
+          } else if (gapClear.current) {
+            clearTimeout(gapClear.current);
+            gapClear.current = null;
+          }
+          return;
+        }
+      }
+    }
+    if (own && target && target.classList.contains("gap-px") && target.contains(own)) {
+      if (!gapClear.current) {
+        gapClear.current = setTimeout(() => {
+          gapClear.current = null;
+          hover(null);
+        }, 40);
+      }
+      return;
+    }
+    hover(null);
+  });
   const highlight = <GlideHighlight box={box} />;
-  return { nav, track, reg, hover, highlight };
+  return { nav, track, reg, hover, hoverOver, highlight };
 }
 
 type GlideState = { at: GlideBox | null; on: boolean; snap?: boolean };
@@ -402,7 +448,7 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
     const unreadCount = listedChats.filter(unreadShown).length;
     return { chatsActiveCount: activeCount, chatsBadgeCount: activeCount > 0 ? activeCount : unreadCount };
   }, [listedChats]);
-  const { nav, track, reg, hover, highlight } = useGlide(activeKey);
+  const { nav, track, reg, hover, hoverOver, highlight } = useGlide(activeKey);
   const go = useGo(onNavigate);
   const [savedPrimaryTab, setSavedPrimaryTab] = useState<PrimaryTab>(() => {
     if (hasDimFilter) return "local";
@@ -479,7 +525,7 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
       </div>
 
       <div className="relative flex min-h-0 flex-1 flex-col">
-      <div ref={nav} data-sidebar-rows onMouseLeave={() => hover(null)} className="relative isolate flex min-h-0 flex-1 flex-col scroll-pt-16 px-2.5">
+      <div ref={nav} data-sidebar-rows onMouseOver={hoverOver} onMouseLeave={() => hover(null)} className="relative isolate flex min-h-0 flex-1 flex-col scroll-pt-16 px-2.5">
         <div ref={track} data-row-scroller data-sidebar-scroller className="relative min-h-0 flex-1 -mx-2.5 overflow-y-auto overscroll-contain px-2.5 pb-3">
         {highlight}
         {narrow ? (
@@ -507,7 +553,7 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
                   {narrow ? (
                     <PersonaRow {...mainChat} row />
                   ) : (
-                    <SidebarMainChatTasks id={assistant?.main} row={<PersonaRow {...mainChat} row />} reg={reg} hover={hover} go={go} onNavigate={onNavigate} />
+                    <SidebarMainChatTasks id={assistant?.main} row={(leading) => <PersonaRow {...mainChat} row leading={leading} />} reg={reg} hover={hover} go={go} onNavigate={onNavigate} />
                   )}
                 </div>
                 <SectionAdd icon="compose" label={t("sidebar.new_chat")} to={{ name: "persona-new" }} go={go} active={activeKey === "j:new"} />
@@ -799,7 +845,7 @@ function PendingAgents({ route, reg, hover, go, onNewAgent, onNavigate }: {
 
 export function AgentsList({ route, onNewAgent, workspaceActions }: { route: Route; onNewAgent: () => void; workspaceActions?: WorkspaceTreeActions }) {
   const activeKey = useActiveKey(route);
-  const { nav, reg, hover, highlight } = useGlide(activeKey);
+  const { nav, reg, hover, hoverOver, highlight } = useGlide(activeKey);
   const go = useGo();
   const bare = useStore((s) => s.loaded && s.machines.length === 0 && Object.keys(s.launches).length === 0);
   const none = useAgentSessions().length === 0 && bare;
@@ -809,7 +855,7 @@ export function AgentsList({ route, onNewAgent, workspaceActions }: { route: Rou
   return (
     <div className="relative flex h-full flex-col">
       <div ref={scroller} data-row-scroller className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-        <div ref={nav} onMouseLeave={() => hover(null)} className="relative mx-auto max-w-[640px] px-2.5 pb-6">
+        <div ref={nav} onMouseOver={hoverOver} onMouseLeave={() => hover(null)} className="relative mx-auto max-w-[640px] px-2.5 pb-6">
           {highlight}
           {none ? <NoComputers body={t("agentspage.no_computers_body")} onAdd={adding.open} /> : <AgentsBlock reg={reg} hover={hover} activeKey={activeKey} go={go} onNewAgent={onNewAgent} workspaceActions={workspaceActions} add={false} />}
           <NavRow k="terminal" reg={reg} hover={hover} active={activeKey === "terminal"} to={{ name: "terminal" }} go={go} label={t("work-entry.title")} icon={HISTORY_ICON} />
