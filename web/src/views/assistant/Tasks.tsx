@@ -331,13 +331,23 @@ export const FeedLineView = memo(function FeedLineView({ item, simplified = fals
       // an urgent call (docs/assistant/urgent-call.md): its row, loaded with the first one
       return <Suspense fallback={null}><LazyUrgentCallLine item={item} /></Suspense>;
     case "notice": {
-      // a line the hub wrote (#4305): small and centered, as the chat's own notices
       const text = feedNotice(item);
-      return text ? (
-        <p data-testid="feed-notice" className="px-6 text-center text-label text-ink-2 [overflow-wrap:anywhere]">
-          {text}
-        </p>
-      ) : null;
+      if (!text) return null;
+      if (!text.includes("\n") && text.length <= 60 && !item.ref) {
+        // a short unreferenced line the hub wrote (#4305): small and centered, as the chat's own notices
+        return (
+          <p data-testid="feed-notice" className="px-6 text-center text-label text-ink-2 [overflow-wrap:anywhere]">
+            {text}
+          </p>
+        );
+      }
+      return (
+        <FeedNoticeCard
+          text={text}
+          title={known ? title : undefined}
+          onOpenTask={known && item.ref ? () => openTask(item.ref!) : undefined}
+        />
+      );
     }
     case "view":
       // a live card: drawn where it was first shown, again at each version (ui/AssistantCard.tsx)
@@ -346,6 +356,101 @@ export const FeedLineView = memo(function FeedLineView({ item, simplified = fals
       return null;
   }
 });
+
+function NoticeChevron({ open, className }: { open: boolean; className?: string }) {
+  return (
+    <Icon
+      name="chevronRight"
+      size={12}
+      stroke={2.2}
+      className={cx("shrink-0 text-ink-3 transition-transform duration-200", className)}
+      style={{ transform: open ? "rotate(90deg)" : "none" }}
+    />
+  );
+}
+
+/** A left-aligned collapsible card for multi-line, long (> 60 chars), or task-referenced hub notices.
+ *  Short single-line unreferenced notices stay a centered line in FeedLineView. */
+function FeedNoticeCard({ text, title, onOpenTask }: { text: string; title?: string; onOpenTask?: () => void }) {
+  const [open, setOpen] = useState(false);
+  const nl = text.indexOf("\n");
+  const firstLine = nl >= 0 ? text.slice(0, nl).trim() : "";
+  const body = nl >= 0 ? text.slice(nl + 1).trim() : text;
+  const header = firstLine || (onOpenTask ? title : "");
+
+  const toggle = () => {
+    // Let drag-selection in the notice text complete without toggling collapse state.
+    if (typeof window !== "undefined" && window.getSelection()?.toString()) return;
+    setOpen((o) => !o);
+  };
+
+  const bodyClass = cx(
+    "min-w-0 text-[12.5px] leading-relaxed whitespace-pre-wrap text-ink-2 select-text [overflow-wrap:anywhere]",
+    !open && "line-clamp-4",
+  );
+  const headerClass = cx(
+    "min-w-0 text-left text-[12.5px] leading-snug font-medium text-ink [overflow-wrap:anywhere]",
+    !open && "truncate",
+  );
+
+  if (!header) {
+    return (
+      <button
+        type="button"
+        data-testid="feed-notice"
+        aria-expanded={open}
+        onClick={toggle}
+        className="flex w-full cursor-pointer items-start gap-2 rounded-card bg-inset px-3 py-2 text-left shadow-hairline"
+      >
+        <Icon name="info" size={13} className="mt-[3px] shrink-0 text-ink-3" />
+        <span className={cx(bodyClass, "flex-1")}>{body}</span>
+        <NoticeChevron open={open} className="mt-[4px]" />
+      </button>
+    );
+  }
+
+  return (
+    <div
+      data-testid="feed-notice"
+      className="flex w-full items-start gap-2 rounded-card bg-inset px-3 py-2 text-left shadow-hairline"
+    >
+      <Icon name="info" size={13} className="mt-[3px] shrink-0 text-ink-3" />
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <div className="flex min-w-0 items-start gap-1.5">
+          {onOpenTask ? (
+            <>
+              <button type="button" onClick={onOpenTask} className={cx(headerClass, "hover:underline")}>
+                {header}
+              </button>
+              <button
+                type="button"
+                aria-expanded={open}
+                aria-label={t("assistant-assistantchat.details")}
+                onClick={() => setOpen((o) => !o)}
+                className="flex min-w-6 flex-1 cursor-pointer items-center justify-end pt-0.5 text-ink-3 hover:text-ink"
+              >
+                <NoticeChevron open={open} />
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              aria-expanded={open}
+              onClick={() => setOpen((o) => !o)}
+              className="flex w-full min-w-0 cursor-pointer items-start justify-between gap-2 text-left"
+            >
+              <span className={cx(headerClass, "flex-1")}>{header}</span>
+              <NoticeChevron open={open} className="mt-0.5" />
+            </button>
+          )}
+        </div>
+        <p onClick={toggle} className={cx(bodyClass, "cursor-pointer")}>
+          {body}
+        </p>
+      </div>
+    </div>
+  );
+}
 
 /** Under a message to a task whose Agents had all stopped: the hand-off card of the new Agent it started (#4754, #5096).
  *  Without its computer (an older hub, a to-do not refreshed yet) the card opens the task, which leads to the same Agent. */
