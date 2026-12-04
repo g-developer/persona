@@ -30,8 +30,9 @@ import { conversationTitle, newestFirst } from "./assistant/conversations";
 import { holdArrangeDown, preloadHoldArrange } from "./assistant/hold-arrange-trigger";
 import { sameManager, useShownManager } from "../lib/manager-choice";
 import type { Session } from "../lib/types";
-import { cx, EASE, Menu } from "../ui/atoms";
+import { Collapse, cx, EASE, Menu } from "../ui/atoms";
 import { Icon } from "../ui/icons";
+import { StateTally } from "../ui/StatusMark";
 import { HubNoticeLine as HubNoticeLineContent } from "./agents/HubNoticeRow";
 import type { MenuAt } from "../ui/menu-model";
 import { lazyDialog } from "./LazyOverlay";
@@ -51,7 +52,7 @@ import { NoComputers, useAddComputer } from "./machines/AddComputerEntry";
 import { SectionAdd } from "./SectionAdd";
 import { BADGE_CLASS, DOT_CLASS, type GoFn, GROUP_FILL, HISTORY_ICON, morePagesLabel, morePagesMenu, type NavPage, pageIconStyle, pageLabel, type RegFn, type RowMenuFn, Section, TITLE_ICON_TOUCH, useActiveKey, useGo, useNavPages } from "./SidebarParts";
 import { NavPageIcon } from "./extensions/NavPageIcon";
-import { InGroupFill, InSidebarRoot, NavRow, PersonalAgents, PersonaRow, SessionRow, unreadShown } from "./SidebarRows";
+import { InGroupFill, InSidebarRoot, NavRow, PersonalAgents, PersonaRow, SessionRow, SubHeading, unreadShown } from "./SidebarRows";
 import type { WorkspaceTreeActions } from "./SidebarTree";
 import { CollapseButton, PagesTally } from "./SidebarRail";
 import type { PageSection } from "../lib/sidebar-pages";
@@ -434,6 +435,7 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
   if (convMenu?.main && convMenu.s.session_id !== assistant?.main) setConvMenu(null);
   const mainlineShown = [...pinnedChats, ...pinnedTagGroups.flatMap((g) => g.items), ...recent];
   const [recentFolded, toggleRecent] = useFolded("recent-chats", false, { holds: recent.some((c) => activeKey === `j:${c.session_id}`) });
+  const unreadRecent = recent.filter(unreadShown).length;
   const [chatSubTab, setChatSubTab] = useState<ChatSubTab>("mine");
   const effectiveChatSubTab: ChatSubTab = chatSubTab === "continuations" && continuations.length === 0
     ? "mine"
@@ -507,7 +509,6 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
     onToggleAllChats: narrow ? undefined : toggleAllChats,
   };
   const showPrimaryTabBar = (chats ? 1 : 0) + (showWorkTabs ? (todosSupported !== false ? 2 : 1) : 0) > 1;
-
   return (
     <InSidebarRoot.Provider value>
     <aside data-sidebar-root className="flex h-full w-full flex-col bg-canvas">
@@ -702,19 +703,33 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
                         <div className={GROUP_FILL} onPointerDown={arrangeDown} onPointerEnter={preloadHoldArrange}>
                           {pinnedChats.map((c) => chatRow(c))}
                           {hasPinnedTags ? (
-                            <Suspense fallback={null}>
-                              <SidebarTagGroups
-                                groups={pinnedTagGroups}
-                                recent={recent}
-                                isGroupFolded={isTagGroupFolded}
-                                onToggleGroup={toggleTagGroup}
-                                recentFolded={recentFolded}
-                                onToggleRecent={toggleRecent}
-                                counts={counts}
-                                renderRow={(c) => chatRow(c)}
-                                allChatsRow={null}
-                              />
-                            </Suspense>
+                            <>
+                              <Suspense fallback={null}>
+                                <SidebarTagGroups
+                                  groups={pinnedTagGroups}
+                                  isGroupFolded={isTagGroupFolded}
+                                  onToggleGroup={toggleTagGroup}
+                                  counts={counts}
+                                  renderRow={(c) => chatRow(c)}
+                                />
+                              </Suspense>
+                              {recent.length > 0 && (
+                                <>
+                                  <SubHeading
+                                    label={t("sidebar.recent_chats")}
+                                    folded={recentFolded}
+                                    onToggle={toggleRecent}
+                                    help={t("sidebar.recent_chats_help")}
+                                    tally={recentFolded && unreadRecent > 0 ? <StateTally chats counts={{ needs_you: 0, working: 0, bg_waiting: 0, unread: unreadRecent }} /> : undefined}
+                                  />
+                                  <Collapse open={!recentFolded} sidebarFold>
+                                    <div className="sidebar-indent" inert={recentFolded || undefined}>
+                                      {recent.map((c) => chatRow(c))}
+                                    </div>
+                                  </Collapse>
+                                </>
+                              )}
+                            </>
                           ) : recent.map((c) => chatRow(c))}
                         </div>
                       </InGroupFill.Provider>
