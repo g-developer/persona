@@ -176,6 +176,7 @@ func NewBusHub(o BusOptions) *BusHub {
 			assistantwire.MethodApp:          true,
 			assistantwire.MethodDeviceRetire: true,
 			devicewire.MethodLinkSwitchBegin: true,
+			devicewire.MethodSSHProbe:        true,
 		},
 		Hub: o.Hub, Token: o.Token, HTTPClient: o.HTTPClient, Logf: o.Logf, Backoff: o.Backoff,
 		StopWhenRevoked: o.StopWhenRevoked, StopWhenRejected: o.StopWhenRejected,
@@ -193,7 +194,7 @@ func NewBusHub(o BusOptions) *BusHub {
 				assistantwire.CapabilityMCPWait, assistantwire.CapabilitySessionsSideFold, assistantwire.CapabilitySessionsSpaceOrder, assistantwire.CapabilityCountsView, assistantwire.CapabilityRemoteImages, assistantwire.CapabilityTodoView,
 				assistantwire.CapabilityTodoRevision, assistantwire.CapabilityTodoPlaces, assistantwire.CapabilityTodoAsks, assistantwire.CapabilityCriterionReview, assistantwire.CapabilityTodoTimeline, assistantwire.CapabilityTodoImages, devicewire.SharingCapability, devicewire.DevelopmentPackagesCapability, devicewire.PublishedPackagesCapability,
 				assistantwire.CapabilityExtensionInfoAccessScoped, assistantwire.CapabilityConversationTopics, assistantwire.CapabilityTaskContracts,
-				assistantwire.CapabilityTaskReadRoutes, assistantwire.CapabilityTaskWriteRoutes, assistantwire.CapabilityManagerRestart}
+				assistantwire.CapabilityTaskReadRoutes, assistantwire.CapabilityTaskWriteRoutes, assistantwire.CapabilityManagerRestart, devicewire.SSHProbeCapability}
 			if reviewEnabled {
 				capabilities = append(capabilities, assistantwire.CapabilityProjectReview)
 			}
@@ -225,6 +226,11 @@ func NewBusHub(o BusOptions) *BusHub {
 					return
 				}
 				if o.Devices != nil && o.Devices.Event(event, params) {
+					if event == devicewire.EventConfig {
+						if svc := b.service(); svc != nil {
+							svc.invalidateDevicesList()
+						}
+					}
 					return // the computers' (devices.go), in the order they came
 				}
 				if o.Extensions != nil && o.Extensions.Event(event, params) {
@@ -256,6 +262,7 @@ func loopbackHub(hub string) bool {
 // Run keeps the connection to the hub up and serves it with svc, and runs svc's own work (its schedule) from when it
 // first connected (it needs the hub's hello: where it runs, the user's time zone), until ctx ends.
 func (b *BusHub) Run(ctx context.Context, svc *Service) error {
+	go svc.sourceSyncLoop(ctx)
 	go func() {
 		if b.client.Wait(ctx) == nil {
 			svc.Run(ctx)
@@ -328,13 +335,17 @@ func (b *BusHub) onHello(res json.RawMessage) error {
 	b.mu.Lock()
 	svc, ctx := b.svc, b.ctx
 	b.mu.Unlock()
-	keep := func() { h = b.setHello(h) }
+	if svc != nil {
+		svc.invalidateDevicesList()
+	}
+	keep := func() { h = b.storeHello(h) }
 	keepHello := func() {
 		if svc == nil {
 			keep()
 		} else {
 			svc.refreshToolVisibility(ctx, func() bool { return true }, keep)
 		}
+		b.markHelloed()
 	}
 	keepHello()
 	// The outbox waits until what follows has reported the manager's state on this connection (its extensions, its
@@ -421,6 +432,16 @@ func (b *BusHub) Client() *bus.Client { return b.client }
 // hand edit is taken up at the next hello) and returns what it kept. A manager.json that no longer reads keeps the
 // sections it last read (the manager started with them), not the hello's bare defaults.
 func (b *BusHub) setHello(h Hello) Hello {
+	out := b.storeHello(h)
+	b.markHelloed()
+	return out
+}
+
+func (b *BusHub) markHelloed() {
+	b.helloOnce.Do(func() { close(b.helloed) })
+}
+
+func (b *BusHub) storeHello(h Hello) Hello {
 	b.legacyMu.Lock()
 	if len(h.LegacyConfig) > 0 && b.opts.ConfigFile != "" {
 		b.legacy, b.legacySaid = h.LegacyConfig, false // kept until it is taken over (manager.updated does not carry it)
@@ -457,7 +478,6 @@ func (b *BusHub) setHello(h Hello) Hello {
 	b.mu.Lock()
 	b.hello = h
 	b.mu.Unlock()
-	b.helloOnce.Do(func() { close(b.helloed) })
 	return h
 }
 
@@ -986,6 +1006,12 @@ func (b *BusHub) request(ctx context.Context, method string, params json.RawMess
 			}
 		}
 		if out, ok, err := d.Request(ctx, method, params); ok { // devices.* (devices.go)
+			if err == nil {
+				switch method {
+				case devicewire.MethodMachinesPut, devicewire.MethodMachinesRemove, devicewire.MethodEnginePut:
+					s.invalidateDevicesList()
+				}
+			}
 			if err != nil && (method == devicewire.MethodCall || method == devicewire.MethodReadCall) {
 				var p devicewire.NodeCall
 				if json.Unmarshal(params, &p) == nil && p.Method == assistantwire.DeviceSessionItem {
@@ -1182,6 +1208,7 @@ func (b *BusHub) event(ctx context.Context, ev busEvent) error {
 		}
 		if p.Source != "" {
 			s.noteOwnerInstruction(ctx, p.SessionRef, p.Text, p.Source, p.ClientMsgID.String(), p.At)
+			s.noteOwnerAgentInput(p.SessionRef, p.Text, p.Source, p.At)
 		}
 		s.userSpokeMessage(ctx, p.SessionRef, p.Text, p.ClientMsgID.String())
 	case assistantwire.EventUserStopped:
@@ -1226,6 +1253,12 @@ func (b *BusHub) event(ctx context.Context, ev busEvent) error {
 			return err
 		}
 		go s.ConversationSent(ev.ctx(context.WithoutCancel(ctx)), p) // with the connection it came on (direction_notes.go)
+	case assistantwire.EventPushDeliveryFailed:
+		var p PushDeliveryFailed
+		if err := decode(&p); err != nil {
+			return err
+		}
+		s.pushDeliveryFailedAsync(ev.ctx(context.WithoutCancel(ctx)), p)
 	case assistantwire.EventInteractionResolved:
 		var p InteractionResolved
 		if err := decode(&p); err != nil {
@@ -1249,16 +1282,18 @@ func (b *BusHub) event(ctx context.Context, ev busEvent) error {
 		var before []string
 		if !s.refreshToolVisibility(ctx, func() bool { return ev.conn == 0 || ev.conn == b.conns.Load() }, func() {
 			before = b.helloNow().Assistant.Machines
-			h = b.setHello(h)
+			h = b.storeHello(h)
 		}) {
 			return nil // a later connection's hello supersedes this update
 		}
+		b.markHelloed()
 		if e := b.opts.Extensions; e != nil { // the extensions go by the same sections (kb off, the owner's name)
 			if mine, err := json.Marshal(h); err == nil {
 				e.Hello(mine)
 			}
 		}
 		// A computer just confirmed gets its keys (machine_trust.go).
+		s.invalidateDevicesList()
 		s.trustChanged(ctx, before, h.Assistant.Machines)
 		s.ProfileChanged(ctx) // the live context and the settings are read again
 		s.Resync(ctx)         // and the hub gets the profile in effect now (the default machine may be another)

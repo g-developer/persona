@@ -6,6 +6,8 @@ import { Symbols } from '../design/Symbols';
 import { Tokens } from '../design/Tokens';
 import { tr } from '../design/Strings';
 import { ClientModel } from '../models/ClientModel';
+import { AssistantNotificationsStore, assistantNotificationsStore } from '../models/AssistantNotificationsStore';
+import { savedPromptsStore, SavedPromptsStore } from '../models/SavedPromptsStore';
 import { starredStore } from '../models/StarredStore';
 import { ResourceRow, Wire } from '../models/Wire';
 import { herdrTabName } from '../core/SessionNaming';
@@ -20,6 +22,7 @@ import {
 } from '../core/QuickCommandPalette';
 import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
 import { Haptics } from '../platform/Haptics';
+import { SavedPromptsSheet } from './SavedPromptsSheet';
 import { NeedsYouPulseDot, WorkingArcSpinner } from './StatusMotionMarks';
 
 /**
@@ -32,14 +35,33 @@ export struct QuickCommandSheet {
   @Param showWorkbench: boolean = false;
   @Param showLiveView: boolean = true;
   @Param showExportChat: boolean = false;
+  @Param showSavedPrompts: boolean = true;
   @Param showShortcuts: boolean = false;
   @Param autoFocus: boolean = false;
   @Event onSelectEntry: (entry: QuickCommandEntry) => void = () => {};
   @Event onClose: () => void = () => {};
   @Local private query: string = '';
   @Local private pressedEntryId: string = '';
+  @Local private savedPromptsOpen: boolean = false;
+  @Local private savedPromptsStore: SavedPromptsStore = savedPromptsStore;
+  @Local private notificationsStore: AssistantNotificationsStore = assistantNotificationsStore;
   @Local private env: NativeEnvironment = nativeEnvironment;
   private searchFieldController: TextInputController = new TextInputController();
+
+  aboutToAppear(): void {
+    this.notificationsStore.configure(this.model);
+    if (this.showSavedPrompts) {
+      this.savedPromptsStore.configure(this.model);
+    }
+  }
+
+  @Monitor('model', 'model.connected', 'model.demo', 'model.profile')
+  onModelChanged(): void {
+    this.notificationsStore.configure(this.model);
+    if (this.showSavedPrompts) {
+      this.savedPromptsStore.configure(this.model);
+    }
+  }
 
   private sessionInputs(): QuickSessionInput[] {
     const rows = this.model.directoryReady && this.model.directorySessions.length
@@ -105,9 +127,11 @@ export struct QuickCommandSheet {
       allChats: tr('flow_all_chats'),
       openSpaces: tr('spaces_title'),
       openDirections: tr('directions_title'),
+      openNotifications: tr('notif_center_title'),
       openPushIntercepts: tr('push_intercepts_title'),
       openOwnerApproval: tr('owner_approval_title'),
       openStorageMap: tr('storage_map_title'),
+      openSavedPrompts: tr('saved_prompts_title'),
       needsYou: tr('needs_you'),
       working: tr('working'),
       unread: tr('agent_group_unread'),
@@ -132,9 +156,13 @@ export struct QuickCommandSheet {
       showAllChats: this.model.connected,
       showSpaces: this.model.connected,
       showDirections: this.model.connected,
+      showNotifications: this.model.connected || this.model.demo,
+      unhandledNotificationCount: this.notificationsStore.unhandledCount,
       showPushIntercepts: this.model.connected,
       showOwnerApproval: this.model.connected,
       showStorageMap: this.model.connected || this.model.machines.length > 0,
+      showSavedPrompts: this.showSavedPrompts,
+      savedPrompts: this.showSavedPrompts ? this.savedPromptsStore.prompts : [],
       showShortcuts: this.showShortcuts,
       isDark: this.env.dark,
       labels: this.paletteLabels()
@@ -144,6 +172,7 @@ export struct QuickCommandSheet {
   private categoryTitle(category: QuickCommandCategory): string {
     if (category === 'agents') return tr('quick_palette_agents');
     if (category === 'workspaces') return tr('quick_palette_workspaces');
+    if (category === 'prompts') return tr('quick_palette_prompts');
     return tr('quick_palette_actions');
   }
 
@@ -194,14 +223,29 @@ export struct QuickCommandSheet {
     if (entry.iconKey === 'all_chats') return Symbols.persona;
     if (entry.iconKey === 'spaces') return Symbols.spaces;
     if (entry.iconKey === 'directions') return $r('sys.symbol.pin');
+    if (entry.iconKey === 'notifications') return $r('sys.symbol.bell');
     if (entry.iconKey === 'push_intercepts') return $r('sys.symbol.bell_slash');
     if (entry.iconKey === 'owner_approval') return $r('sys.symbol.checkmark_shield');
     if (entry.iconKey === 'storage_map') return $r('sys.symbol.externaldrive');
+    if (entry.iconKey === 'prompt') return $r('sys.symbol.doc_text_on_doc_text');
+    if (entry.iconKey === 'saved_prompts') return $r('sys.symbol.doc_plaintext');
     return Symbols.agent;
   }
 
   private triggerEntry(entry: QuickCommandEntry): void {
     Haptics.selection();
+    if (entry.category === 'prompts' && entry.promptText) {
+      this.savedPromptsStore.insertIntoDraft(this.model, entry.promptText);
+      this.onClose();
+      return;
+    }
+    if (entry.actionId === 'open_saved_prompts') {
+      this.searchFieldController.stopEditing();
+      Motion.run(this.getUIContext(), Motion.sharedElement(this.env.reduceMotion), () => {
+        this.savedPromptsOpen = true;
+      });
+      return;
+    }
     this.onSelectEntry(entry);
     this.onClose();
   }
@@ -268,7 +312,7 @@ export struct QuickCommandSheet {
         if (entry.badge) {
           PersonaStatusPill({ tone: this.pillTone(entry.tone), label: entry.badge })
         }
-        if (entry.category !== 'actions') {
+        if (entry.category !== 'actions' && entry.category !== 'prompts') {
           SymbolGlyph(Symbols.expand)
             .fontSize(Tokens.cappedFontVp('label', this.env.fontScale, this.env.isCompactSlab))
             .fontColor([Colors.tertiary])
@@ -294,7 +338,28 @@ export struct QuickCommandSheet {
   }
 
   build() {
-    Column({ space: Tokens.spaceM }) {
+    if (this.savedPromptsOpen) {
+      Column() {
+        SavedPromptsSheet({
+          model: this.model,
+          leadingMark: 'navigationBack',
+          canInsertToChat: this.model.isChat(),
+          onInsertPrompt: () => {
+            this.savedPromptsOpen = false;
+            this.onClose();
+          },
+          onClose: () => {
+            Motion.run(this.getUIContext(), Motion.sharedElement(this.env.reduceMotion), () => {
+              this.savedPromptsOpen = false;
+            });
+          }
+        })
+      }
+      .width('100%')
+      .height('100%')
+      .geometryTransition(Motion.geometryId('quick.saved_prompts', 'surface', this.env.reduceMotion))
+    } else {
+      Column({ space: Tokens.spaceM }) {
       PersonaSheetHeader({
         title: tr('quick_palette_title'),
         trailingShortcut: this.showShortcuts ? '⌘K' : '',
@@ -409,6 +474,8 @@ export struct QuickCommandSheet {
     .width('100%')
     .height('100%')
     .backgroundColor(Colors.sheetBackground)
+    .geometryTransition(Motion.geometryId('quick.saved_prompts', 'surface', this.env.reduceMotion))
     .id('quick.palette.sheet')
+    }
   }
 }

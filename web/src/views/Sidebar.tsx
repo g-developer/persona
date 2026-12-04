@@ -27,6 +27,7 @@ import { useScrollMemory } from "../lib/scroll-memory";
 import { useAgentSessions, useFullAgentSessions } from "../lib/sessions";
 import { useHubUnreachable, useStore } from "../lib/store";
 import { conversationTitle, newestFirst } from "./assistant/conversations";
+import { holdArrangeDown, preloadHoldArrange } from "./assistant/hold-arrange-trigger";
 import { sameManager, useShownManager } from "../lib/manager-choice";
 import type { Session } from "../lib/types";
 import { cx, EASE, Menu } from "../ui/atoms";
@@ -48,7 +49,7 @@ import { useAgentListFilters } from "../lib/agent-list-filters";
 import { indexDerivedByConversation } from "../lib/conversation-derived";
 import { NoComputers, useAddComputer } from "./machines/AddComputerEntry";
 import { SectionAdd } from "./SectionAdd";
-import { BADGE_CLASS, DOT_CLASS, type GoFn, GROUP_FILL, HISTORY_ICON, morePagesMenu, type NavPage, pageIconStyle, pageLabel, type RegFn, type RowMenuFn, Section, TITLE_ICON_TOUCH, useActiveKey, useGo, useNavPages } from "./SidebarParts";
+import { BADGE_CLASS, DOT_CLASS, type GoFn, GROUP_FILL, HISTORY_ICON, morePagesLabel, morePagesMenu, type NavPage, pageIconStyle, pageLabel, type RegFn, type RowMenuFn, Section, TITLE_ICON_TOUCH, useActiveKey, useGo, useNavPages } from "./SidebarParts";
 import { NavPageIcon } from "./extensions/NavPageIcon";
 import { InGroupFill, InSidebarRoot, NavRow, PersonalAgents, PersonaRow, SessionRow, unreadShown } from "./SidebarRows";
 import type { WorkspaceTreeActions } from "./SidebarTree";
@@ -98,7 +99,6 @@ const AllChatsPopover = lazyDialog(() => import("./assistant/AllChatsPopover").t
 const DerivedChatsPopover = lazyDialog(() => import("./assistant/DerivedChatsPopover").then((m) => m.DerivedChatsPopover));
 const LocalAgentsTab = lazy(() => import("./agents/LocalAgentsTab").then((m) => ({ default: m.LocalAgentsTab })));
 const ConversationRowMenu = lazy(() => import("./ConversationRowMenu"));
-const SidebarConversationArrange = lazy(() => import("./assistant/SidebarConversationArrange"));
 const SidebarTagGroups = lazy(() => import("./SidebarTagGroups"));
 const SidebarTagGroupsEditor = lazy(() => import("./assistant/SidebarTagGroupsEditor"));
 
@@ -330,9 +330,9 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
   const chatRoute = useCallback((c: Session) => conversationPage(c.session_id, c.machine_id, c.manager), []);
   const recentCount = useRecentCount();
   const ownChats = recentConversations(mainline, assistant?.main, leaders, background, false, assistant?.conversation_order);
+  const arrangeDown = (e: React.PointerEvent<HTMLElement>) => holdArrangeDown(e, () => ownChats);
   const tagFiltersSupported = assistant?.conversation_tag_filters !== undefined;
   const tagFiltersCustomized = Array.isArray(assistant?.conversation_tag_filters);
-  const [arranging, setArranging] = useState(false);
   const [editingTagGroups, setEditingTagGroups] = useState(false);
   const { groups: pinnedTagGroups, ungrouped: ungroupedChats } = useMemo(
     () => groupConversationsByPinnedTags(ownChats, assistant?.conversation_tag_filters),
@@ -443,7 +443,7 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
     const title = conversationTitle(c);
     const hasDerived = Boolean(!narrow && derived && derived.total > 0);
     return <SessionRow key={c.session_id} s={c} k={`j:${c.session_id}`} reg={reg} hover={hover} active={activeKey === `j:${c.session_id}`} to={chatRoute(c)} go={go}
-      label={pinned ? directionLabel(directionNames, c.session_id, title) : title} hint={hint} hintFull keepTrailing={pinned || Boolean(hint)}
+      label={pinned ? directionLabel(directionNames, c.session_id, title) : title} arrangeId={c.session_id} hint={hint} hintFull keepTrailing={pinned || Boolean(hint)}
       showState={showState} workingMark={Boolean((pinned && count?.running) || (derived && derived.working > 0))} onMenu={onConvMenu} menuLabel={t("conversation-menu.actions")}
       onRowClick={hasDerived ? onChatRowClick : undefined} hasPopover={hasDerived} popoverOpen={derivedPopover?.target.kind === "conversation" && derivedPopover.target.conversation.session_id === c.session_id} />;
   };
@@ -631,7 +631,6 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
                       active={editingTagGroups}
                       className={!hasPinnedTags && !editingTagGroups ? "opacity-0 group-hover/sec:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100" : undefined}
                       onClick={() => {
-                        setArranging(false);
                         setEditingTagGroups((v) => !v);
                       }}
                     />
@@ -647,13 +646,9 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
                     )}
                     {mainlineShown.length > 0 ? (
                       <InGroupFill.Provider value>
-                        <div className={GROUP_FILL}>
+                        <div className={GROUP_FILL} onPointerDown={arrangeDown} onPointerEnter={preloadHoldArrange}>
                           {pinnedChats.map((c) => chatRow(c))}
-                          {arranging && ownChats.length > 0 ? (
-                            <Suspense fallback={null}>
-                              <SidebarConversationArrange rows={ownChats} row={chatRow} onClose={() => setArranging(false)} />
-                            </Suspense>
-                          ) : hasPinnedTags ? (
+                          {hasPinnedTags ? (
                             <Suspense fallback={null}>
                               <SidebarTagGroups
                                 groups={pinnedTagGroups}
@@ -752,8 +747,8 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
               at={convMenu.at}
               onClose={() => setConvMenu(null)}
               onNavigate={onNavigate}
-              onArrange={ownChats.includes(activeSession) ? () => { setChatSubTab("mine"); setEditingTagGroups(false); setArranging(true); } : undefined}
-              onEditTagGroups={tagFiltersSupported ? () => { setChatSubTab("mine"); setArranging(false); setEditingTagGroups(true); } : undefined}
+              order={ownChats.includes(activeSession) ? ownChats : undefined}
+              onEditTagGroups={tagFiltersSupported ? () => { setChatSubTab("mine"); setEditingTagGroups(true); } : undefined}
             />
           </Suspense>
         );
@@ -787,8 +782,8 @@ function PendingAgents({ route, reg, hover, go, onNewAgent, onNavigate }: {
           : row.to.name === "session" && showsSession(route, row.to.mid, row.to.sid);
         return <NavRow key={row.key} k={row.key} reg={reg} hover={hover} active={active} to={row.to}
           go={(to) => (e) => { onLinkClick(e, to, card ? cardState(card.id) : null); if (e.defaultPrevented) onNavigate?.(); }}
-          label={label} title={[label, machineWithHub(row.machineId, machines)].filter(Boolean).join(" · ")} icon="chat" dot="needs_you"
-          badge={row.cards.length > 1 ? row.cards.length : undefined} badgeTone="attention" />;
+          label={label} title={[label, machineWithHub(row.machineId, machines), row.cards.length > 1 ? t("sidebar.pending_requests_badge_title", { count: row.cards.length }) : ""].filter(Boolean).join(" · ")} icon="chat" dot="needs_you"
+          badge={row.cards.length > 1 ? row.cards.length : undefined} badgeTone="attention" badgeLabel={row.cards.length > 1 ? t("sidebar.pending_requests_badge_title", { count: row.cards.length }) : undefined} />;
       })}
       <NavRow k="work:all" reg={reg} hover={hover} active={false} to={{ name: "terminal" }} go={go} label={t("work-entry.all")} icon={HISTORY_ICON} />
     </Section>
@@ -872,7 +867,7 @@ export function NavGrid({ showHubNotice, pages, more = [], activeKey, go, onNavi
           onClick={(e) => setMenuEl(menuEl ? null : e.currentTarget)}
           aria-haspopup="menu"
           aria-expanded={!!menuEl}
-          aria-label={t("sidebar.more_pages_count", { count: more.length })}
+          aria-label={morePagesLabel(more)}
           className={cx("relative z-10 flex min-h-12 min-w-0 flex-col items-center justify-center gap-1 rounded-[9px] px-0.5 py-1.5 transition-[background-color,transform] duration-150 active:scale-[0.96]", moreActive || menuEl ? "bg-hover" : "hover:bg-hover")}
         >
           <span className={cx("relative", moreActive ? "text-ink" : "text-ink-3")}>

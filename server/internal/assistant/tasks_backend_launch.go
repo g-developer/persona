@@ -478,6 +478,9 @@ func (s *Service) startBackendTask(ctx context.Context, t *PlanTask, params map[
 		params["host"] = host
 	}
 	var result json.RawMessage
+	if t.launchAttempted != nil {
+		t.launchAttempted.Store(true)
+	}
 	err := s.call(ctx, t.Machine, DeviceSessionStart, params, &result)
 	if err != nil {
 		// A lost reply may hide a committed Node receipt. Reconcile the exact use.
@@ -504,7 +507,11 @@ func (s *Service) startBackendTask(ctx context.Context, t *PlanTask, params map[
 					return json.Unmarshal(result, out)
 				}
 			}
-			return taskworkspace.Failure("operation_unknown", "start", req.OperationID, "", t.Cwd)
+			unknown := taskworkspace.FailureReason("operation_unknown", "start", req.OperationID, "", t.Cwd, err)
+			if inspectErr != nil {
+				unknown.Reason = err.Error() + "; reconcile inspect failed: " + inspectErr.Error()
+			}
+			return unknown
 		}
 		return err
 	}

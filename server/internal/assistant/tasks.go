@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
@@ -116,9 +117,12 @@ type PlanTask struct {
 	RetryFromAllowAll bool   `json:"retry_from_allow_all,omitempty"`
 	// Ultracode: the agent starts with Claude Code's ultracode on (#12). A pointer so that an edit from the card can
 	// turn it off, and one from a client that does not know it keeps the assistant's choice.
-	Ultracode        *bool `json:"ultracode,omitempty"`
-	Readonly         bool  `json:"readonly,omitempty"`
-	MultiIssueReport bool  `json:"multi_issue_report,omitempty"`
+	Ultracode *bool `json:"ultracode,omitempty"`
+	// AgyMode: optional Antigravity execution mode ("boost", "goal", "teamwork", or "" to opt out). A pointer so that
+	// an edit from the card can clear it, and a client that omits the field keeps the assistant's choice.
+	AgyMode          *string `json:"agy_mode,omitempty"`
+	Readonly         bool    `json:"readonly,omitempty"`
+	MultiIssueReport bool    `json:"multi_issue_report,omitempty"`
 	// UserRequested: the user asked for this very task in the turn that planned it (#2559); with
 	// assistant.start_requested_tasks on it starts without the card's "Start".
 	UserRequested bool `json:"user_requested,omitempty"`
@@ -320,6 +324,10 @@ type PlanTask struct {
 	// good, so the slot stays counted through the metrics/ledger gap. Never serialized (admission.go).
 	admissionRelease      func()
 	admissionClaimMachine string
+	// launchAttempted, when non-nil, records that this start attempted a node launch or reached an
+	// unconfirmed no-replay outcome. Completion hooks use it to tell a pre-launch early return apart
+	// from an unconfirmed node launch. Never serialized.
+	launchAttempted *atomic.Bool
 }
 
 // Keep the default protection unless the owner opted into instructions only. Spawned helpers keep their caller's mode.
@@ -392,10 +400,23 @@ const routedFromAssistant = "assistant"
 
 const trustSetting = "tasks.trust"
 
+// fastDoneSettleDelay caps the task turn settlement wait after a supervised task Agent explicitly
+// reports kind="done" and ends its turn cleanly. Keeping a brief debounce lets native transcript
+// flushes or immediate turn bounces land before settleTurn reads the transcript, while avoiding
+// the full 60s DoneDelayMS hold for completed tasks.
+const fastDoneSettleDelay = 2 * time.Second
+
 // settleDelay is how long a task's agents stay still before it counts as done: as long as the hub waits before its
 // own finished push.
 func (s *Service) settleDelay(ctx context.Context) time.Duration {
 	return time.Duration(s.hello(ctx).DoneDelayMS) * time.Millisecond
+}
+
+type taskSettleTimer struct {
+	timer   *time.Timer
+	endedAt time.Time
+	fireAt  time.Time
+	seq     uint64
 }
 
 type tasksState struct {
@@ -427,9 +448,18 @@ type tasksState struct {
 	recheckCtx     context.Context
 	recheckCancel  context.CancelFunc
 	recheckWG      sync.WaitGroup
-	reachAttempts  int
-	reachBackoff   time.Duration
-	reachMax       time.Duration
+	// settleTimers tracks each session's pending task-turn settlement timer (scheduleTaskTurnSettle)
+	// so an explicit report_to_supervisor(done) within DoneDelayMS can shorten it without duplicate runs,
+	// a resumed turn can cancel it, and test teardown can stop, cancel, and drain it cleanly.
+	settleStopped bool
+	settleSeq     uint64
+	settleTimers  map[SessionRef]*taskSettleTimer
+	settleCtx     context.Context
+	settleCancel  context.CancelFunc
+	settleWG      sync.WaitGroup
+	reachAttempts int
+	reachBackoff  time.Duration
+	reachMax      time.Duration
 	// sendsOut: by agent (machine, session), the sends of more for its accepted task from a conversation that may ask
 	// for it (noteAgentSend: agent_send, agent_interrupt with then, the owner's message on a task's card), while each
 	// still counts, and a turn of the agent held for them (closedTurnHeld). A task its supervisor accepted opens again
@@ -496,6 +526,10 @@ type tasksState struct {
 	todoVersion    uint64
 	overlapCache   map[string]planOverlapCache
 	overlapRefresh map[string]uint64
+	// admissionClaimsRecovered records that startup recovery has swept persisted stale admission-queue claims once.
+	admissionClaimsRecovered atomic.Bool
+	// admissionDispatching tracks admission-queue retries currently in flight in this process (by todo ID), under mu.
+	admissionDispatching map[string]int
 }
 
 func newTasksState() tasksState {
@@ -516,13 +550,22 @@ func newTasksState() tasksState {
 
 // ---- plans and the feed: storage ----
 
+func clonePlan(p *TaskPlan) *TaskPlan {
+	return planFromRow(db.TaskPlanRow{
+		ID:           p.ID,
+		Conversation: p.Conversation,
+		Tasks:        marshalPlanTasks(p.Tasks),
+		State:        p.State,
+		CreatedAt:    p.CreatedAt,
+		UpdatedAt:    p.UpdatedAt,
+	})
+}
+
 func (s *Service) savePlan(ctx context.Context, p *TaskPlan) error {
 	st := s.store()
 	if st == nil {
 		s.tasks.mu.Lock()
-		cp := *p
-		cp.Tasks = append([]PlanTask(nil), p.Tasks...)
-		s.tasks.plans[p.ID] = &cp
+		s.tasks.plans[p.ID] = clonePlan(p)
 		s.tasks.mu.Unlock()
 		return nil
 	}
@@ -542,9 +585,7 @@ func (s *Service) loadPlan(ctx context.Context, id string) (*TaskPlan, error) {
 		if p == nil {
 			return nil, errPlanNotFound
 		}
-		cp := *p
-		cp.Tasks = append([]PlanTask(nil), p.Tasks...)
-		return &cp, nil
+		return clonePlan(p), nil
 	}
 	row, err := st.TaskPlan(ctx, id)
 	if errors.Is(err, db.ErrTaskPlanNotFound) {
@@ -572,9 +613,7 @@ func (s *Service) conversationPlans(ctx context.Context, conversation string) ([
 		defer s.tasks.mu.Unlock()
 		for _, plan := range s.tasks.plans {
 			if plan.Conversation == conversation {
-				cp := *plan
-				cp.Tasks = append([]PlanTask(nil), plan.Tasks...)
-				plans = append(plans, &cp)
+				plans = append(plans, clonePlan(plan))
 			}
 		}
 	}
@@ -641,9 +680,7 @@ func (s *Service) movePlanVersion(ctx context.Context, p *TaskPlan, from string,
 		if cur == nil || cur.State != from || previous != nil && !cur.UpdatedAt.Equal(*previous) {
 			return false, nil
 		}
-		cp := *p
-		cp.Tasks = append([]PlanTask(nil), p.Tasks...)
-		s.tasks.plans[p.ID] = &cp
+		s.tasks.plans[p.ID] = clonePlan(p)
 		return true, nil
 	}
 	raw := marshalPlanTasks(p.Tasks)
