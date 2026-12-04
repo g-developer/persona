@@ -208,7 +208,9 @@ func TestDistBudget(t *testing.T) {
 	// Antigravity quota through the zero-token `agy usage --json` (agy 1.5.22+) in place of a cold ACP worker, with the
 	// ACP fallback for older agy and the sign-in-stamped GetUserStatus cache (acp.js, usage.js, runtime.js) adds 1,489 B
 	// (406,230 B -> 407,719 B).
-	const budget = 407_719
+	// External agy CLI lagging/absent summary working-status recovery during active RUNNING / tool_calls / GENERIC
+	// transcript steps (integrations/antigravity/lib/map.js, runtime.js) adds 782 B (407,719 B -> 408,501 B).
+	const budget = 408_501
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {
