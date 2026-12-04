@@ -105,6 +105,18 @@ func TestDoctorClaudePlugin(t *testing.T) {
 	}
 }
 
+func TestDoctorClaudePluginAcceptsNewerVersion(t *testing.T) {
+	check, include, fixed := checkClaudePlugin(t.Context(), i18n.En, true, func(_ context.Context, op claudeplugin.Op) (proto.ClaudePlugin, error) {
+		if op != claudeplugin.OpStatus {
+			t.Fatalf("doctor attempted %s for a newer installed plugin", op)
+		}
+		return proto.ClaudePlugin{State: proto.ClaudePluginInstalled, Version: "0.3.3", Bundled: "0.1.0"}, nil
+	})
+	if check.Status != DoctorOK || !include || fixed {
+		t.Fatalf("check %+v, include=%t, fixed=%t", check, include, fixed)
+	}
+}
+
 func TestDoctorClaudePluginFixRecorded(t *testing.T) {
 	e := newDoctorEnv(t)
 	e.healthy(t)

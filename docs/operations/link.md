@@ -110,7 +110,7 @@ A device runs persona-node (`server/cmd/persona-node`), the node and the command
 
 The Persona plugin for Claude Code (`integrations/claude-code-plugin`) lets the owner's own messages reach a Claude Code session Persona has no terminal for, such as a Code session in Claude's desktop app, the way typed input does. The resident node carries the plugin of its own build and keeps it installed; Persona Link shows it and switches it. Implementation: `server/internal/claudeplugin`, wired into the node in `server/internal/node/claudeplugin.go`.
 
-**Where it comes from.** The plugin's files are packed into personad and persona-node at build time (`go generate ./internal/runtimepkg`, which `scripts/deploy/deploy.sh`, `scripts/release/publish.sh`, the `Dockerfile` and `scripts/app/mac-link.sh` run; `runtimepkg.Assets`), so the installed plugin is always the node's own version. A node built without that step (a plain `go build`) reports `unavailable`. Updating the node, by Redeploy ([node-update.md](node-update.md)) or a new Link install, brings a new plugin, which the node puts in place at its next check.
+**Where it comes from.** The plugin's files are packed into personad and persona-node at build time (`go generate ./internal/runtimepkg`, which `scripts/deploy/deploy.sh`, `scripts/release/publish.sh`, the `Dockerfile` and `scripts/app/mac-link.sh` run; `runtimepkg.Assets`). A node built without that step (a plain `go build`) reports `unavailable`. Updating the node, by Redeploy ([node-update.md](node-update.md)) or a new Link install, brings a new plugin, which the node can install at its next check. When nodes share a Claude Code config directory, each accepts an installed plugin whose version is at least as recent as its bundle.
 
 **How it is installed.** Only with Claude Code's own CLI, never by editing Claude Code's files, and every command names this plugin or its marketplace alone:
 
@@ -125,7 +125,7 @@ The node writes the plugin to `~/.persona/claude-code-plugin` (under `PERSONA_HO
 
 **Which config directories.** The user's `~/.claude`, which the desktop app's Code sessions use whatever the environment says, and the directory the node's own `CLAUDE_CONFIG_DIR` names when that is another one outside the data directory. Commands for `~/.claude` run with `CLAUDE_CONFIG_DIR` unset, never set to `~/.claude` ([lessons/agents.md](../lessons/agents.md) "Claude Code plugins from a folder marketplace"). Persona's own profiles and the throwaway directories other claudes were seen with are left alone, and a directory that does not exist yet is never created.
 
-**When.** The resident node checks about 20 seconds after it starts, then every hour; a check that failed is tried again after 1, 5 and 15 minutes, then hourly. A check runs `claude --version` and `claude plugin list --json` for each directory (a few seconds) and installs or updates only when something differs. Checks never overlap: the node and the commands below take `~/.persona/claude-plugin.lock`.
+**When.** The resident node checks about 20 seconds after it starts, then every hour. A check that failed is tried again after 1, 5 and 15 minutes, then hourly. A check runs `claude --version` and `claude plugin list --json` for each directory and installs or updates the plugin as needed. The node and its commands share a lock under that node's Persona data directory.
 
 **Your choices win.**
 

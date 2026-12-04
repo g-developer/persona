@@ -43,8 +43,7 @@ func checkClaudePlugin(ctx context.Context, lang i18n.Lang, fix bool,
 	if err == nil && st.State == proto.ClaudePluginClaudeMissing {
 		return DoctorCheck{}, false, false
 	}
-	current := err == nil && st.State == proto.ClaudePluginInstalled && st.Bundled != "" && st.Version == st.Bundled
-	fixed := fix && !current
+	fixed := fix && !claudePluginCurrent(st, err)
 	if fixed {
 		st, err = do(ctx, claudeplugin.OpInstall)
 	}
@@ -55,7 +54,7 @@ func formatClaudePluginCheck(lang i18n.Lang, st proto.ClaudePlugin, err error, f
 	if err == nil && st.State == proto.ClaudePluginClaudeMissing {
 		return DoctorCheck{}, false, false
 	}
-	current := err == nil && st.State == proto.ClaudePluginInstalled && st.Bundled != "" && st.Version == st.Bundled
+	current := claudePluginCurrent(st, err)
 	c := DoctorCheck{Name: "claude-plugin", Status: DoctorWarn,
 		Detail: i18n.T(lang, "node-doctor.claude_plugin_warn"), Hint: i18n.T(lang, "node-doctor.claude_plugin_hint")}
 	if current {
@@ -70,4 +69,9 @@ func formatClaudePluginCheck(lang i18n.Lang, st proto.ClaudePlugin, err error, f
 		}
 	}
 	return c, true, fixed && current
+}
+
+func claudePluginCurrent(st proto.ClaudePlugin, err error) bool {
+	return err == nil && st.State == proto.ClaudePluginInstalled && st.Bundled != "" &&
+		claudeplugin.IsCurrentVersion(st.Version, st.Bundled)
 }

@@ -789,6 +789,8 @@ Measured with `claude plugin … --json` in throwaway `CLAUDE_CONFIG_DIR`s while
 - `marketplace add` of another folder under a name already added re-points that marketplace silently ("now points at …"), and adding the
   same folder again is a no-op. Failures print `{"outcome":"failed","failureCode":…}` on stdout and exit 1:
   `already_in_goal_state` (enable / disable), `not_installed` (uninstall), `not_configured` (marketplace remove), `not_found`.
+- Nodes sharing a Claude Code config directory can carry different versions. Check the installed version before writing
+  the folder or repointing the marketplace so a node carrying an older bundle preserves the active plugin files.
 - Uninstalling leaves `"enabledPlugins": {}` and `"extraKnownMarketplaces": {}` in `settings.json`; every other key stays as it was.
 - Each command takes about 1.5 s on Windows. The desktop app (the Store build, Claude-3p) ships its own, newer CLI under
   `%LOCALAPPDATA%\Claude-3p\claude-code\<version>\<build>\claude.exe` (2.1.308 there while `PATH` had 2.1.291): a computer with only the
