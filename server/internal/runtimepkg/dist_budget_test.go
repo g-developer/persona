@@ -208,9 +208,11 @@ func TestDistBudget(t *testing.T) {
 	// Antigravity quota through the zero-token `agy usage --json` (agy 1.5.22+) in place of a cold ACP worker, with the
 	// ACP fallback for older agy and the sign-in-stamped GetUserStatus cache (acp.js, usage.js, runtime.js) adds 1,489 B
 	// (406,230 B -> 407,719 B).
-	// External agy CLI lagging/absent summary working-status recovery during active RUNNING / tool_calls / GENERIC
-	// transcript steps (integrations/antigravity/lib/map.js, runtime.js) adds 782 B (407,719 B -> 408,501 B).
-	const budget = 408_501
+	// Rereading the small files a session list reads only after they change, and keying a watched poll on its own
+	// conversation (#21676), add 586 B measured on that main (407,719 B -> 408,305 B).
+	// Antigravity zero-blackout queue-to-turn handoff flush and early turn preparation with setup-failure rollback (#22388) add 178 B (408,305 B -> 408,483 B).
+	// Antigravity unchanged-option mid-turn steer guard for interjection preemption (#22475) adds 267 B (408,483 B -> 408,750 B).
+	const budget = 408_750
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

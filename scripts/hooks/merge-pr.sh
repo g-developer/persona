@@ -9,7 +9,8 @@
 # strict Core review instead of a required label (scripts/hooks/core-change-check.py, advisory since #17195), and one that
 # adds a weak type to the contract packages or the hub's handlers is refused, counted on the merge result
 # (scripts/ci/merge_wire_types.py). It refuses a description that links no issue and a title or description that is not
-# English (scripts/hooks/pr_text_check.py, #22564), and a merge that raises any ratchet baseline (changed_ratchets.py).
+# English (scripts/hooks/pr_text_check.py, #22564), and a merge that raises any ratchet baseline (changed_ratchets.py)
+# or adds assistant root package files or Service fields without allowance rows (scripts/ci/merge_assistant_root.py).
 set -euo pipefail
 expect_head="${PR_WATCH_EXPECT_HEAD:-}"
 expect_base="${PR_WATCH_EXPECT_BASE:-}"
@@ -125,6 +126,10 @@ python3 "$root/scripts/ci/changed_ratchets.py" --root "$root" --base "$base_sha"
 # Module-only, docs-only and tests-only PRs pass untouched.
 git -C "$root" diff --no-renames --name-only -z "$base_sha...$head" > "$tmp/changed-files" \
   || { echo "merge-pr: could not list the files #$pr changes" >&2; exit 1; }
+if python3 -c 'import sys; sys.exit(0 if any(p.startswith(b"integrations/antigravity/") for p in open(sys.argv[1], "rb").read().split(b"\0")) else 1)' "$tmp/changed-files"; then
+  python3 -B "$root/scripts/hooks/check_antigravity_manifest.py" --root "$root" --commit "$head" \
+    || { echo "merge-pr: #$pr not merged: rebuild integrations/antigravity TypeScript outputs first" >&2; exit 1; }
+fi
 # A web PR's final build line is part of its evidence (docs/web/web.md "Running it"). Re-surface it when the room it
 # reports is below FIRST_SCREEN_LOW_ROOM at this head. This is deliberately advisory: no second build, no new failure,
 # and non-web PRs return before reading either the source or the body. The last such line is the final build's.
@@ -152,6 +157,10 @@ python3 "$root/scripts/hooks/core-change-check.py" --snapshot "$tmp/pr.json" --f
 # here, not found on main later (scripts/ci/merge_wire_types.py, #15397). Needs Go; without it nothing is merged.
 python3 "$root/scripts/ci/merge_wire_types.py" --root "$root" --base "$base_sha" --head "$head" \
   || { echo "merge-pr: #$pr not merged: type the weak fields above in the PR first" >&2; exit 1; }
+# The assistant root package only shrinks (#22545): the merge may not add root files or Service fields without
+# allowance rows (scripts/ci/merge_assistant_root.py runs TestAssistantRootOnlyShrinks on the merge). Needs Go.
+python3 "$root/scripts/ci/merge_assistant_root.py" --root "$root" --base "$base_sha" --head "$head" \
+  || { echo "merge-pr: #$pr not merged: fix the assistant root package failures above in the PR first" >&2; exit 1; }
 # From outside the repository, by name: gh then only merges on GitHub. (--delete-branch inside a worktree also checks
 # out the base branch locally and fails when another worktree holds it; and it fails when GitHub already deleted the
 # branch on merge.) The branch is deleted here instead, if it is still there.
