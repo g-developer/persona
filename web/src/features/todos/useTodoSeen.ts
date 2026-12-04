@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef } from "react";
 import { t } from "../../i18n";
 import { credentialOwner, errorText } from "../../lib/api";
-import { useStore } from "../../lib/store";
+import { getState, useStore } from "../../lib/store";
 import { timeMs } from "../../lib/times";
+import { isFinishedUnseen } from "../../lib/todo-details";
 import { setTodoSeen, todoSeenOn } from "../../lib/todo-seen";
 import { triage } from "../../lib/todo-triage";
 import type { SessionLookup, Todo } from "../../lib/todos";
@@ -22,17 +23,15 @@ export function useTodoSeen({
   projection: ReturnType<typeof useTodoProjection>;
 }) {
   const { restored, superseded, sectionOf, todosById } = projection;
-  // Got it on a Just finished row (#5707, docs/assistant/todo-status-sop.md "Seen"): filed under Done at once, the hub
-  // keeps the mark for every device, and the toast's Undo takes it off. Only while the hub keeps seen marks.
+  // Got it acknowledges a finished turn (#5707). The hub keeps the receipt for every device and Undo clears it.
   const seenOn = useStore((s) => todoSeenOn(s.features));
-  // Opening a Just finished to-do is seeing it too: it is filed under Done once the page leaves it (another to-do, the
-  // list, another page), so its row does not move while it is read. Nothing is said: the user did not ask for it.
+  // Opening a finished to-do counts as seeing it. Wait until the user leaves so its row stays put while they read.
   const seenOnLeave = useRef<string | undefined>(undefined);
   // to-dos the user pressed Got it on here: their own choice (and its Undo) stands, leaving one marks nothing
   const decided = useRef(new Set<string>());
   // what the rows' callback reads when it runs, so it stays the same function and a push re-renders no row
-  const seenInputs = useRef({ todos, lookup, restored, superseded });
-  seenInputs.current = { todos, lookup, restored, superseded };
+  const seenInputs = useRef({ todos, lookup, restored, superseded, sectionOf });
+  seenInputs.current = { todos, lookup, restored, superseded, sectionOf };
   const onSeen = useCallback(async (id: string) => {
     const failed = (error: unknown) => {
       if (owner === credentialOwner()) toast(t("todos.action_failed", { error: errorText(error) }), "error");
@@ -68,17 +67,28 @@ export function useTodoSeen({
     boardOpenedId.current = undefined;
   }
   const openedFromBoard = boardOn || (selectedId !== undefined && boardOpenedId.current === selectedId);
-  const openedJustDone = layoutReady && seenOn && !openedFromBoard && selectedId !== undefined &&
-    sectionOf.get(selectedId) === "just_done" && !todosById.get(selectedId)?.view?.seen;
+  const selected = selectedId === undefined ? undefined : todosById.get(selectedId);
+  const openedUnseen = layoutReady && seenOn && !openedFromBoard && selected !== undefined &&
+    isFinishedUnseen(selected, sectionOf.get(selected.id));
   useEffect(() => {
-    if (openedJustDone && !decided.current.has(selectedId!)) seenOnLeave.current = selectedId;
-  }, [openedJustDone, selectedId]);
+    if (selectedId === undefined) return;
+    if (openedUnseen && !decided.current.has(selectedId)) seenOnLeave.current = selectedId;
+    else if (seenOnLeave.current === selectedId) seenOnLeave.current = undefined;
+  }, [openedUnseen, selectedId]);
   useEffect(() => {
     const id = selectedId;
     return () => {
       if (id === undefined || seenOnLeave.current !== id || boardOpenedId.current === id) return;
       seenOnLeave.current = undefined;
-      void setTodoSeen(id, true).catch(() => {}); // it stays in Just finished, as if never opened
+      // A hub update can arrive as the detail closes. Check the current row before writing its receipt.
+      const { todos: current, features } = getState();
+      const todo = current.find((row) => row.id === id);
+      if (!todo || !todoSeenOn(features)) return;
+      const { lookup: look, restored: back, superseded: sup, sectionOf: sections } = seenInputs.current;
+      const section = sections.get(id) ?? triage(todo, look, Date.now(), back.get(id) ?? 0, sup.has(id)).section;
+      if (isFinishedUnseen(todo, section)) {
+        void setTodoSeen(id, true).catch(() => {}); // A failed quiet receipt leaves the row unread.
+      }
     };
   }, [selectedId]);
 

@@ -2,7 +2,7 @@ import { TodoDirectionPicker } from "../../../components/TodoDirectionPicker";
 import { TodoParentPicker } from "../../../components/TodoParentPicker";
 import { t } from "../../../i18n";
 import { refreshTodos } from "../../../lib/store";
-import { seenCanFile } from "../../../lib/todo-details";
+import { isFinishedUnseen, seenCanFile } from "../../../lib/todo-details";
 import { eligibleParentTargets } from "../../../lib/todo-reorganize";
 import type { Todo } from "../../../lib/todos";
 import type { Machine } from "../../../lib/types";
@@ -71,7 +71,7 @@ export function TodoDialogs({
             save: (patch) => void savePlan(menuTodo.id, patch),
             pickDue: () => setDueFor(menuTodo.id),
             handOver: () => openHandover(menuTodo.id),
-            ...(todosV2 && seenOn && sectionOf.get(menuTodo.id) === "just_done" && seenCanFile(menuTodo) && !menuTodo.view?.seen
+            ...(todosV2 && seenOn && isFinishedUnseen(menuTodo, sectionOf.get(menuTodo.id)) && seenCanFile(menuTodo)
               ? { markSeen: () => void onSeen(menuTodo.id) }
               : {}),
             ...(todosV2 && (reorganizeDirections.length > 0 || Boolean(menuTodo.direction_id))

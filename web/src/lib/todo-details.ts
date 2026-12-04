@@ -2,9 +2,22 @@
 // first-screen to-do module avoids sending their XML, source-label and link-resolution code before a view needs it.
 import { t } from "../i18n";
 import { contextBody } from "./context-body";
-import { findTodoForSpace, isCancelled, type SessionLookup, type Todo, type TodoAgent, type TodoSpace } from "./todos";
 import { reviewState } from "./supervision";
+import { timeMs } from "./times";
+import type { TriageSection } from "./todo-triage";
+import { findTodoForSpace, isCancelled, type SessionLookup, type Todo, type TodoAgent, type TodoSpace } from "./todos";
 import type { Session } from "./types";
+
+/** The hub can put an unread delivery outside Just finished. Older rows can still use their Just finished placement. */
+export function isFinishedUnseen(todo: Todo, section?: TriageSection): boolean {
+  const { view } = todo;
+  if (view?.seen) return false;
+  // The receipt can arrive before the board and its views catch up.
+  const since = timeMs(view?.since);
+  if (since && timeMs(todo.seen_at) >= since) return false;
+  if (view?.reason === "finished_unseen") return true;
+  return section === "just_done" && (!view || (view.section === "just_finished" && view.reason !== "finished_recent"));
+}
 
 /** Whether Got it can file a finished turn. An open concern moves to Other open after Seen and bypasses only the
  *  ordinary live-delivery restriction; review and supervision still block filing. Seen is never acceptance (#5732). */
