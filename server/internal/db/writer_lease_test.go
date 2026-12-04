@@ -1,11 +1,15 @@
 package db
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestSettingsRevisionAndCompareSettingRevision(t *testing.T) {
@@ -206,5 +210,230 @@ func TestManagerWriterLeaseEpochAndFencing(t *testing.T) {
 	}
 	if err := p1.PutSetting(ctx, "assistant.tasks.lease", []string{"expired-p1"}); !errors.Is(err, ErrWriterLeaseLost) {
 		t.Fatalf("expired p1 PutSetting err = %v, want ErrWriterLeaseLost", err)
+	}
+}
+
+func poolAcquireCount(d *DB, role PoolRole) int64 {
+	for _, p := range d.PoolStats().Pools {
+		if p.Role == role.String() {
+			return p.AcquireCount
+		}
+	}
+	return -1
+}
+
+func TestManagerWriterLeaseUsesControlPoolUnderForegroundSaturation(t *testing.T) {
+	_ = open(t)
+	ctx := t.Context()
+
+	m1, _ := guardedTestDB(t, ManagerSet,
+		WithPoolRole(PoolForeground), WithMaxConns(1),
+		WithRolePool(PoolControl, 1))
+	m2, _ := guardedTestDB(t, ManagerSet,
+		WithPoolRole(PoolForeground), WithMaxConns(1),
+		WithRolePool(PoolControl, 1))
+
+	const ttl = 160 * time.Millisecond
+	fgBefore := poolAcquireCount(m1, PoolForeground)
+	ctlBefore := poolAcquireCount(m1, PoolControl)
+
+	l1, err := m1.AcquireManagerWriterLease(ctx, "mgr-ctl-1", ttl)
+	if err != nil || l1 == nil || l1.Epoch != 1 {
+		t.Fatalf("m1 acquire: lease=%+v err=%v", l1, err)
+	}
+	m1.SetWriterLease(l1)
+	if gotFG, gotCTL := poolAcquireCount(m1, PoolForeground), poolAcquireCount(m1, PoolControl); gotFG != fgBefore || gotCTL != ctlBefore+1 {
+		t.Fatalf("acquire pool counts: fg=%d->%d ctl=%d->%d, want ctl+1 only", fgBefore, gotFG, ctlBefore, gotCTL)
+	}
+
+	// Saturate m1's only foreground connection longer than TTL.
+	fgHeld, fgRelease := make(chan struct{}), make(chan struct{})
+	fgDone := make(chan error, 1)
+	go func() {
+		fgDone <- m1.Transaction(ctx, func(pgx.Tx) error {
+			close(fgHeld)
+			<-fgRelease
+			return nil
+		})
+	}()
+	<-fgHeld
+
+	// Renew repeatedly across > TTL while fg stays completely blocked.
+	for i := range 4 {
+		time.Sleep(55 * time.Millisecond)
+		var timing WriterLeaseTiming
+		if err := m1.RenewManagerWriterLease(WithWriterLeaseTiming(ctx, &timing), l1, ttl); err != nil {
+			close(fgRelease)
+			<-fgDone
+			t.Fatalf("renew %d failed while fg saturated: %v", i+1, err)
+		}
+		if timing.PoolRole != PoolControl {
+			close(fgRelease)
+			<-fgDone
+			t.Fatalf("renew %d ran on pool %q, want %q", i+1, timing.PoolRole, PoolControl)
+		}
+	}
+	if gotCTL := poolAcquireCount(m1, PoolControl); gotCTL != ctlBefore+5 {
+		close(fgRelease)
+		<-fgDone
+		t.Fatalf("ctl AcquireCount = %d, want %d", gotCTL, ctlBefore+5)
+	}
+
+	close(fgRelease)
+	if err := <-fgDone; err != nil {
+		t.Fatalf("fg holder tx: %v", err)
+	}
+
+	// Lease stayed alive through >220ms of fg saturation (longer than 160ms TTL).
+	if err := m1.PutSetting(ctx, "assistant.tasks.ctl-alive", []string{"ok"}); err != nil {
+		t.Fatalf("PutSetting after fg saturation failed: %v", err)
+	}
+
+	// Takeover and Release also route through Control when fg is saturated.
+	fg2Held, fg2Release := make(chan struct{}), make(chan struct{})
+	fg2Done := make(chan error, 1)
+	go func() {
+		fg2Done <- m2.Transaction(ctx, func(pgx.Tx) error {
+			close(fg2Held)
+			<-fg2Release
+			return nil
+		})
+	}()
+	<-fg2Held
+	defer func() {
+		close(fg2Release)
+		<-fg2Done
+	}()
+
+	ctl2Before := poolAcquireCount(m2, PoolControl)
+	l2, err := m2.TakeoverManagerWriterLease(ctx, "mgr-ctl-2", 5*time.Second)
+	if err != nil || l2 == nil || l2.Epoch != 2 {
+		t.Fatalf("m2 takeover under fg saturation: lease=%+v err=%v", l2, err)
+	}
+	if err := m2.ReleaseManagerWriterLease(ctx, l2); err != nil {
+		t.Fatalf("m2 release under fg saturation: %v", err)
+	}
+	if gotCTL2 := poolAcquireCount(m2, PoolControl); gotCTL2 != ctl2Before+2 {
+		t.Fatalf("m2 ctl AcquireCount = %d, want %d", gotCTL2, ctl2Before+2)
+	}
+}
+
+func TestManagerWriterLeaseRenewalDistinguishesPoolSaturationVsSQLLock(t *testing.T) {
+	_ = open(t)
+	ctx := t.Context()
+
+	m, _ := guardedTestDB(t, ManagerSet,
+		WithPoolRole(PoolForeground), WithMaxConns(1),
+		WithRolePool(PoolControl, 1),
+		WithDefaultAcquireWait(120*time.Millisecond),
+		WithSessionTimeouts(5*time.Second, 120*time.Millisecond))
+
+	l, err := m.AcquireManagerWriterLease(ctx, "mgr-diag", 5*time.Second)
+	if err != nil || l == nil {
+		t.Fatalf("acquire: lease=%+v err=%v", l, err)
+	}
+
+	// 1) Pool saturation with caller deadline -> Phase=pool_acquire, context.DeadlineExceeded, NOT ErrWriterLeaseLost.
+	ctlConn, err := m.pool.Acquire(Control(ctx))
+	if err != nil {
+		t.Fatalf("hold ctl conn: %v", err)
+	}
+	rctx, rcancel := context.WithTimeout(ctx, 80*time.Millisecond)
+	err = m.RenewManagerWriterLease(rctx, l, 5*time.Second)
+	rcancel()
+	if err == nil || errors.Is(err, ErrWriterLeaseLost) || !errors.Is(err, context.DeadlineExceeded) {
+		ctlConn.Release()
+		t.Fatalf("deadline pool saturation err = %v, want DeadlineExceeded (not ErrWriterLeaseLost)", err)
+	}
+	var wlErr *WriterLeaseError
+	if !errors.As(err, &wlErr) || wlErr.Phase != WriterLeasePhasePoolAcquire || wlErr.PoolRole != PoolControl || wlErr.ExecDur != 0 {
+		ctlConn.Release()
+		t.Fatalf("deadline pool saturation WriterLeaseError = %+v, want Phase=pool_acquire PoolRole=ctl ExecDur=0", wlErr)
+	}
+
+	// 2) Pool saturation without caller deadline -> Phase=pool_acquire, ErrPoolSaturated, NOT ErrWriterLeaseLost.
+	err = m.RenewManagerWriterLease(ctx, l, 5*time.Second)
+	ctlConn.Release()
+	if !errors.Is(err, ErrPoolSaturated) || errors.Is(err, ErrWriterLeaseLost) {
+		t.Fatalf("unbounded pool saturation err = %v, want ErrPoolSaturated (not ErrWriterLeaseLost)", err)
+	}
+	wlErr = nil
+	if !errors.As(err, &wlErr) || wlErr.Phase != WriterLeasePhasePoolAcquire || wlErr.PoolRole != PoolControl {
+		t.Fatalf("unbounded pool saturation WriterLeaseError = %+v, want Phase=pool_acquire PoolRole=ctl", wlErr)
+	}
+
+	// 3) Pool free, Postgres row lock held on assistant.writer_lease -> Phase=sql_exec, SQLSTATE 55P03, NOT ErrWriterLeaseLost.
+	locker := connectTestDB(t)
+	rowLocked, releaseRow := make(chan struct{}), make(chan struct{})
+	lockDone := make(chan error, 1)
+	go func() {
+		lockDone <- locker.Transaction(ctx, func(tx pgx.Tx) error {
+			var one int
+			if err := tx.QueryRow(ctx, `SELECT 1 FROM settings WHERE key = $1 FOR UPDATE`, ManagerWriterLeaseKey).Scan(&one); err != nil {
+				return err
+			}
+			close(rowLocked)
+			<-releaseRow
+			return nil
+		})
+	}()
+	<-rowLocked
+
+	err = m.RenewManagerWriterLease(ctx, l, 5*time.Second)
+	close(releaseRow)
+	if lerr := <-lockDone; lerr != nil {
+		t.Fatalf("locker tx: %v", lerr)
+	}
+	if err == nil || errors.Is(err, ErrWriterLeaseLost) {
+		t.Fatalf("SQL lock failure err = %v, want non-lease-lost SQL error", err)
+	}
+	wlErr = nil
+	if !errors.As(err, &wlErr) || wlErr.Phase != WriterLeasePhaseSQLExec || wlErr.PoolRole != PoolControl {
+		t.Fatalf("SQL lock WriterLeaseError = %+v, want Phase=sql_exec PoolRole=ctl", wlErr)
+	}
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
+		t.Fatalf("SQL lock error = %v, want SQLSTATE 55P03", err)
+	}
+
+	// 4) Lease superseded -> Phase=sql_exec AND errors.Is(err, ErrWriterLeaseLost) preserved.
+	if _, err := locker.TakeoverManagerWriterLease(ctx, "mgr-takeover", 5*time.Second); err != nil {
+		t.Fatalf("takeover: %v", err)
+	}
+	err = m.RenewManagerWriterLease(ctx, l, 5*time.Second)
+	if !errors.Is(err, ErrWriterLeaseLost) {
+		t.Fatalf("superseded renew err = %v, want ErrWriterLeaseLost", err)
+	}
+	wlErr = nil
+	if !errors.As(err, &wlErr) || wlErr.Phase != WriterLeasePhaseSQLExec || wlErr.PoolRole != PoolControl {
+		t.Fatalf("superseded renew WriterLeaseError = %+v, want Phase=sql_exec PoolRole=ctl", wlErr)
+	}
+}
+
+func TestManagerWriterLeaseFallbackWithoutControlPool(t *testing.T) {
+	_ = open(t)
+	ctx := t.Context()
+
+	// No WithRolePool(PoolControl, ...): Control(ctx) falls back cleanly to primary pool.
+	m, _ := guardedTestDB(t, ManagerSet, WithPoolRole(PoolForeground), WithMaxConns(1))
+	fgBefore := poolAcquireCount(m, PoolForeground)
+
+	var timing WriterLeaseTiming
+	l, err := m.AcquireManagerWriterLease(WithWriterLeaseTiming(ctx, &timing), "mgr-fallback", 5*time.Second)
+	if err != nil || l == nil || l.Epoch != 1 {
+		t.Fatalf("fallback acquire: lease=%+v err=%v", l, err)
+	}
+	if timing.PoolRole != PoolForeground || poolAcquireCount(m, PoolForeground) != fgBefore+1 {
+		t.Fatalf("expected fallback onto primary fg pool, timing=%+v fg=%d->%d", timing, fgBefore, poolAcquireCount(m, PoolForeground))
+	}
+	if err := m.RenewManagerWriterLease(ctx, l, 5*time.Second); err != nil {
+		t.Fatalf("fallback renew: %v", err)
+	}
+	l2, err := m.TakeoverManagerWriterLease(ctx, "mgr-fallback-2", 5*time.Second)
+	if err != nil || l2 == nil || l2.Epoch != 2 {
+		t.Fatalf("fallback takeover: lease=%+v err=%v", l2, err)
+	}
+	if err := m.ReleaseManagerWriterLease(ctx, l2); err != nil {
+		t.Fatalf("fallback release: %v", err)
 	}
 }
