@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -219,6 +220,82 @@ test('retains working across native_working -> summary_behind and handles same-m
 
   await until('same-mtime DB catch-up refreshes status to idle', () => fx.rowOf(ID1)?.status === 'idle')
   assert.equal(fx.rowOf(ID1).context_tokens, 80000)
+})
+
+for (const [signal, summary] of [
+  ['RUNNING', { status: 'CASCADE_RUN_STATUS_RUNNING' }],
+  ['not_fully_idle', { status: '', not_fully_idle: 1 }],
+]) {
+  test(`standalone turn with ${signal} stays working under a blank summary until its files settle`, { timeout: 15_000 }, async (t) => {
+    const input = { step_index: 0, type: 'USER_INPUT', status: 'DONE', created_at: AT, content: 'Run tests' }
+    const fx = await setupRuntime(t, {
+      sessions: [{ rawId: ID1, steps: [input], summary: { ...summary, step_count: 1 } }],
+    })
+    assert.equal(fx.rowOf(ID1).status, 'working')
+    assert.equal(fx.rowOf(ID1).agy_native, true)
+
+    const file = fx.transcriptPath(ID1)
+    appendFileSync(file, line({ step_index: 1, type: 'GENERIC', status: 'DONE', created_at: AT2, content: 'Test output' }))
+    fx.upsert(ID1, { status: '', step_count: 2 })
+    assert.equal((await fx.refresh(ID1, 'Running tests')).status, 'working')
+
+    appendFileSync(file, line({ step_index: 2, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: AT3, content: 'All tests passed' }))
+    fx.upsert(ID1, { status: '', step_count: 3 })
+    assert.equal((await fx.refresh(ID1, 'Finishing')).status, 'working', 'a response can still be progress narration')
+
+    const quiet = new Date(Date.now() - 61_000)
+    utimesSync(file, quiet, quiet)
+    assert.equal((await fx.refresh(ID1, 'Finished')).status, 'done')
+
+    utimesSync(file, new Date(), new Date())
+    assert.equal((await fx.refresh(ID1, 'History touched')).status, 'unknown', 'the completed turn cannot seed new work')
+  })
+}
+
+test('matching turn completion ends retained native work while the summary is still blank', { timeout: 15_000 }, async (t) => {
+  const input = { step_index: 0, type: 'USER_INPUT', status: 'DONE', created_at: AT, content: 'Run tests' }
+  const fx = await setupRuntime(t, {
+    sessions: [{ rawId: ID1, steps: [input], summary: { status: 'CASCADE_RUN_STATUS_RUNNING', step_count: 1 } }],
+  })
+  const reply = { step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: AT2, content: 'All tests passed' }
+  appendFileSync(fx.transcriptPath(ID1), line(reply))
+  fx.upsert(ID1, { status: '', step_count: 2 })
+  assert.equal((await fx.refresh(ID1, 'Reply exported')).status, 'working')
+
+  const { history } = await fx.node.peer.call('session.items', { session_id: `agy-${ID1}` })
+  const exportedHistory = history.replace(/:projected:[0-9a-f]{8}$/, '')
+  const completion = createHash('sha256').update(`${exportedHistory}|${reply.step_index}|${reply.content}`).digest('hex')
+  writeFileSync(join(fx.agyDir, 'brain', ID1, '.persona-turn-completion'), completion)
+  assert.equal((await fx.refresh(ID1, 'Turn completed')).status, 'done')
+})
+
+test('blank summary retention expires even if the conversation WAL stays fresh', { timeout: 15_000 }, async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  const input = { step_index: 0, type: 'USER_INPUT', status: 'DONE', created_at: AT, content: 'Run tests' }
+  const fx = await setupRuntime(t, {
+    sessions: [{ rawId: ID1, steps: [input], summary: { status: 'CASCADE_RUN_STATUS_RUNNING', step_count: 1 } }],
+  })
+  assert.equal(fx.rowOf(ID1).status, 'working')
+
+  appendFileSync(fx.transcriptPath(ID1), line({ step_index: 1, type: 'GENERIC', status: 'DONE', created_at: AT2, content: 'Test output' }))
+  fx.upsert(ID1, { status: '', step_count: 2 })
+  assert.equal((await fx.refresh(ID1, 'Running tests')).status, 'working')
+
+  t.mock.timers.tick(3_000)
+  assert.equal((await fx.refresh(ID1, 'Still running')).status, 'working')
+
+  t.mock.timers.tick(58_000)
+  const convDir = join(fx.agyDir, 'conversations')
+  const wal = join(convDir, `${ID1}.db-wal`)
+  mkdirSync(convDir, { recursive: true })
+  writeFileSync(wal, 'wal')
+  utimesSync(wal, new Date(), new Date())
+  assert.equal((await fx.refresh(ID1, 'Unconfirmed')).status, 'unknown')
+  assert.equal((await fx.refresh(ID1, 'Still unconfirmed')).status, 'unknown')
+
+  const quiet = new Date(Date.now() - 61_000)
+  utimesSync(wal, quiet, quiet)
+  assert.equal((await fx.refresh(ID1, 'Quiet')).status, 'idle')
 })
 
 test('falls back cleanly to unknown after grace window expires without getting stuck on stale state', { timeout: 15_000 }, async (t) => {
