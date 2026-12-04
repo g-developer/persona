@@ -26,6 +26,7 @@ var InboxRoutes = []string{
 	"GET /api/v1/inbox/done",
 	"GET /api/v1/inbox/done/days",
 	"GET /api/v1/inbox/scopes",
+	"GET /api/v1/inbox/sources",
 	"GET /api/v1/inbox/{id}",
 	"GET /api/v1/inbox/{id}/senders",
 	"POST /api/v1/inbox/{id}/done",
@@ -568,6 +569,8 @@ type InboxConfig struct {
 	// Extensions are the connectors a plugin provides (installed, or hub.json's), whether or not a round read them:
 	// their items have no fallback tier (a model sorts them, or they wait), from the manager's start on.
 	Extensions []string `json:"extensions,omitempty"`
+	// SourceOptions are registered connectors that can feed the Inbox.
+	SourceOptions []InboxSourceChoice `json:"source_options,omitempty"`
 }
 
 // InboxVisibilityConfig quarantines matching stored items from AI handling. Explicit chat ids work for groups and
@@ -715,6 +718,17 @@ type InboxReport struct {
 type InboxItemResult struct {
 	Item json.RawMessage `json:"item,omitempty"`
 	OK   bool            `json:"ok"`
+}
+
+type InboxSourceOptions struct {
+	SourceOptions []InboxSourceChoice `json:"source_options"`
+}
+
+func CompareInboxSourceOptions(a, b InboxSourceChoice) int {
+	if order := strings.Compare(a.Source, b.Source); order != 0 {
+		return order
+	}
+	return strings.Compare(a.SourceLabel, b.SourceLabel)
 }
 
 // AsksAgent: text posted as the user would come back as their request to start an agent (a plugin's /agent:

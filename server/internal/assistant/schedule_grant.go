@@ -369,15 +369,19 @@ func (s *Service) scheduledRoundOf(ctx context.Context, machine, session string)
 		return Task{}, false
 	}
 	t.runGrantBasis = r.basis
-	items, read := s.lastTurnItems(ctx, machine, session)
-	if !read {
-		return Task{}, false
-	}
-	_, turn := splitLastTurn(items)
-	if !roundTurn(turn, r.at, t.label()) {
+	if !s.roundHasScheduledPrompt(ctx, machine, session, r, t) {
 		return Task{}, false
 	}
 	return t, true
+}
+
+func (s *Service) roundHasScheduledPrompt(ctx context.Context, machine, session string, r schedRound, t Task) bool {
+	items, read := s.lastTurnItems(ctx, machine, session)
+	if !read {
+		return false
+	}
+	_, turn := splitLastTurn(items)
+	return roundTurn(turn, r.at, t.label())
 }
 
 // roundEarly is how much earlier than the hub's note of a round its prompt's own time may be (clocks of the hub and

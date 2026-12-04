@@ -1,6 +1,6 @@
-Create a routine, or pass `id` from list_followups to edit fields. Use `time` (+ optional `weekdays`) or 5-field `cron` in user's zone (>=5m apart; aliases, 0/7=Sun, Vixie day OR; no seconds/@every/TZ=; check next runs).
+Create a routine, or pass `id` (from list_followups) to edit. Use `time` (+ `weekdays`) or 5-field `cron` in user's zone (>=5m apart; aliases, 0/7=Sun, day OR; no seconds/@every/TZ=; check next runs).
 
-Inherits Main launcher/model/effort unless set (or `tier`); permission mode is user's. `fresh_each_run: true` starts a new chat per run with state note. `todo_id` links a supervised to-do (omit keeps; "" clears; checks progress from run 2, asks on stalls). `page_id` refreshes a dashboard page (1/page, immutable, >=60m, no push/inbox/report/todo_id; held on draft until Keep, data-only on kept). Creating/editing runs directly only when owner explicitly asked this turn (`user_requested: true`, server-verified); inferred, unattended, or cross-turn calls show a phone confirmation card (75s wait, card stays pending). Pure pause (`enabled: false` alone) and `delete_routine` need no card.{{template "shared/mcp_language" .}}
+Inherits Main launcher/model/effort (or `tier`); keeps permission mode. `fresh_each_run: true` starts a new chat per run with state note. `todo_id` links supervised to-do ("" clears; checks progress from run 2, asks on stalls). `page_id` refreshes dashboard page (1/page, immutable, >=60m, no push/inbox/report/todo_id; draft until Keep, data-only when kept). Create/edit runs directly only if owner asked this turn (`user_requested: true`, server-verified); else phone confirmation card (75s wait, stays pending). Pause (`enabled: false` alone) and `delete_routine` need no card.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -12,16 +12,16 @@ Inherits Main launcher/model/effort unless set (or `tier`); permission mode is u
     },
     "page_id": {
       "type": "string",
-      "description": "pg_ dashboard page (immutable, <=1/h, no push/inbox/report/todo_id)"
+      "description": "pg_ page (immutable, <=1/h, no push/inbox/report/todo_id)"
     },
     "fresh_each_run": { "type": "boolean" },
     "user_requested": {
       "type": "boolean",
-      "description": "true only when owner explicitly asked this turn; server-verified"
+      "description": "owner asked this turn; server-verified"
     },
     "id": {
       "type": "string",
-      "description": "existing id to edit"
+      "description": "id to edit"
     },
     "title": {
       "type": "string",
@@ -29,7 +29,7 @@ Inherits Main launcher/model/effort unless set (or `tier`); permission mode is u
     },
     "prompt": {
       "type": "string",
-      "description": "self-contained instructions"
+      "description": "self-contained prompt"
     },
     "time": {
       "type": "string",
@@ -53,21 +53,30 @@ Inherits Main launcher/model/effort unless set (or `tier`); permission mode is u
     },
     "report": {
       "type": "boolean",
-      "description": "daily report north-star lines; omit keeps"
+      "description": "daily report north-star lines"
     },
     "push": {
       "type": "string",
       "enum": ["every", "asked"],
-      "description": "asked (default): notify_user only (watches); every: push each run (pass explicitly for briefings/reports). Omit keeps"
+      "description": "asked (default): notify_user only; every: push each run; omit keeps"
     },
     "inbox": {
       "type": "string",
       "enum": ["off", "worthy", "every"],
-      "description": "Inbox rows if asked: off (default), worthy, every. Omit keeps"
+      "description": "off (default), worthy, every; omit keeps"
+    },
+    "inbox_source": {
+      "type": "string",
+      "maxLength": 24,
+      "description": "source label (\"\"=Scheduled Tasks; omit=keep)"
+    },
+    "inbox_folder": {
+      "type": "string",
+      "description": "folder path, e.g. Work/Briefings (\"\"=default; omit=keep)"
     },
     "run_if": {
       "type": ["object", "null"],
-      "description": "owner-approved pre-run shell check (0 runs, 1 skips; null removes; omit keeps)",
+      "description": "owner-approved pre-run shell check (0 runs, 1 skips; null clears)",
       "properties": {
         "command": {"type": "string", "maxLength": 4096},
         "timeout_s": {"type": "integer", "minimum": 1, "maximum": 60, "default": 30},
@@ -78,7 +87,7 @@ Inherits Main launcher/model/effort unless set (or `tier`); permission mode is u
     },
     "until": {
       "type": ["string", "null"],
-      "description": "end time (RFC3339 or 30m/2h/1d); null clears, omit keeps"
+      "description": "end (RFC3339 or 30m/2h/1d); null clears, omit keeps"
     },
     "launcher": {
       "type": "string",
