@@ -292,7 +292,7 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
       aria-label={t("assistant-history.derived_popover_title")}
       onKeyDown={onKey}
       data-derived-chats
-      className="fixed z-50 flex flex-col rounded-card bg-surface shadow-overlay"
+      className="fixed z-50 flex flex-col overflow-hidden rounded-card bg-surface shadow-overlay"
       style={{ left: place.left, top: place.top, width: WIDTH, maxHeight: place.maxHeight }}
     >
       <div className="flex items-center gap-2 px-3 pt-2.5 pb-1">
@@ -335,7 +335,7 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
         </label>
       </div>
       {(derivedTotal > 0 || derivedTodos.length > 0) && (
-        <div role="tablist" data-derived-filter-tabs aria-label={t("assistant-history.derived_popover_title")} className="flex items-center gap-3 border-b border-line/70 px-3">
+        <div role="tablist" data-derived-filter-tabs aria-label={t("assistant-history.derived_popover_title")} className="flex min-w-0 items-center gap-3 overflow-x-auto border-b border-line/70 px-3">
           <button
             type="button"
             role="tab"
@@ -343,7 +343,7 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
             data-derived-tab="active"
             onClick={() => { setFilter("active"); setAt(0); }}
             className={cx(
-              "relative -mb-px flex h-7 shrink-0 items-center gap-1 border-b-2 px-0.5 text-[12px] transition-colors",
+              "relative -mb-px flex h-7 shrink-0 items-center gap-1 whitespace-nowrap border-b-2 px-0.5 text-[12px] transition-colors",
               filter === "active" ? "border-ink font-medium text-ink" : "border-transparent text-ink-3 hover:text-ink-2",
             )}
           >
@@ -361,7 +361,7 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
               data-derived-tab="todos"
               onClick={() => { setFilter("todos"); setAt(0); }}
               className={cx(
-                "relative -mb-px flex h-7 shrink-0 items-center gap-1 border-b-2 px-0.5 text-[12px] transition-colors",
+                "relative -mb-px flex h-7 shrink-0 items-center gap-1 whitespace-nowrap border-b-2 px-0.5 text-[12px] transition-colors",
                 filter === "todos" ? "border-ink font-medium text-ink" : "border-transparent text-ink-3 hover:text-ink-2",
               )}
             >
@@ -378,7 +378,7 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
             data-derived-tab="all"
             onClick={() => { setFilter("all"); setAt(0); }}
             className={cx(
-              "relative -mb-px flex h-7 shrink-0 items-center gap-1 border-b-2 px-0.5 text-[12px] transition-colors",
+              "relative -mb-px flex h-7 shrink-0 items-center gap-1 whitespace-nowrap border-b-2 px-0.5 text-[12px] transition-colors",
               filter === "all" ? "border-ink font-medium text-ink" : "border-transparent text-ink-3 hover:text-ink-2",
             )}
           >
