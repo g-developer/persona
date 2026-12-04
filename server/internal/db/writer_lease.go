@@ -253,6 +253,17 @@ func (d *DB) acquireManagerWriterLease(ctx context.Context, holder string, ttl t
 // RenewManagerWriterLease extends l's expiry while it is still the active, un-released epoch.
 // Returns ErrWriterLeaseLost once another holder took over, or the lease expired or was released.
 func (d *DB) RenewManagerWriterLease(ctx context.Context, l *ManagerWriterLease, ttl time.Duration) error {
+	return d.extendManagerWriterLease(ctx, l, ttl, false)
+}
+
+// ReclaimManagerWriterLease extends l even after expiry if it still matches the unreleased lease row.
+// The UPDATE serializes with acquisition on the lease row. Every acquisition changes the token and epoch,
+// so a match proves no other writer acquired the lease during the gap.
+func (d *DB) ReclaimManagerWriterLease(ctx context.Context, l *ManagerWriterLease, ttl time.Duration) error {
+	return d.extendManagerWriterLease(ctx, l, ttl, true)
+}
+
+func (d *DB) extendManagerWriterLease(ctx context.Context, l *ManagerWriterLease, ttl time.Duration, allowExpired bool) error {
 	if d.sets == HubSet {
 		return errors.New("writer lease requires a manager database")
 	}
@@ -260,19 +271,27 @@ func (d *DB) RenewManagerWriterLease(ctx context.Context, l *ManagerWriterLease,
 		return ErrWriterLeaseLost
 	}
 	ttl = clampWriterLeaseTTL(ttl)
+	op := "renew"
+	if allowExpired {
+		op = "reclaim"
+	}
 	var expiresAt time.Time
-	err := d.withWriterLeaseConn(ctx, "renew", func(ctlCtx context.Context, conn *pgxpool.Conn) error {
+	// A write can report expiry after the renewal loop has already extended the lease.
+	err := d.withWriterLeaseConn(ctx, op, func(ctlCtx context.Context, conn *pgxpool.Conn) error {
 		qerr := conn.QueryRow(ctlCtx, `UPDATE `+d.settingsTable()+`
-		SET value = jsonb_set(value, '{expires_at}', to_jsonb(clock_timestamp() + make_interval(secs => $5))),
+		SET value = jsonb_set(value, '{expires_at}', to_jsonb(GREATEST(
+			clock_timestamp() + make_interval(secs => $5),
+			CASE WHEN $6::boolean THEN (value->>'expires_at')::timestamptz END
+		))),
 		    updated_at = now()
 		WHERE key = $1
 		  AND value->>'holder' = $2
 		  AND value->>'token' = $3
 		  AND (value->>'epoch')::bigint = $4
 		  AND COALESCE((value->>'released')::boolean, false) = false
-		  AND (value->>'expires_at')::timestamptz > clock_timestamp()
+		  AND ($6::boolean OR (value->>'expires_at')::timestamptz > clock_timestamp())
 		RETURNING (value->>'expires_at')::timestamptz`,
-			ManagerWriterLeaseKey, l.Holder, l.Token, l.Epoch, ttl.Seconds()).Scan(&expiresAt)
+			ManagerWriterLeaseKey, l.Holder, l.Token, l.Epoch, ttl.Seconds(), allowExpired).Scan(&expiresAt)
 		if errors.Is(qerr, pgx.ErrNoRows) {
 			return ErrWriterLeaseLost
 		}
@@ -284,7 +303,8 @@ func (d *DB) RenewManagerWriterLease(ctx context.Context, l *ManagerWriterLease,
 	l.ExpiresAt = expiresAt
 	if cur := d.writerLease.Load(); cur != nil && cur.Epoch == l.Epoch && cur.Token == l.Token && cur.Holder == l.Holder {
 		cp := *l
-		d.writerLease.Store(&cp)
+		// A concurrent reclaim must not overwrite a binding changed or cleared by SetWriterLease.
+		d.writerLease.CompareAndSwap(cur, &cp)
 	}
 	return nil
 }
