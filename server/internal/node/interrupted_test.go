@@ -67,30 +67,46 @@ func TestMarkInterruptedLeavesRunningRows(t *testing.T) {
 	}
 }
 
-// An Agent last seen running shortly before this node started and gone now was stopped by the restart: its cause is
-// recorded as restart, which the assistant may resume (#11441). One last seen long before, one whose cause is known,
-// and one with no sighting keep theirs.
 func TestMarkInterruptedRecordsARestartStop(t *testing.T) {
 	n, _ := testNode(t)
 	n.bootAt = time.Date(2026, 11, 19, 18, 12, 0, 0, time.UTC)
 	started := n.bootAt.Add(-48 * time.Hour)
-	n.state.Sessions["ran-until-restart"] = sessionState{Pane: "p1", StartedAt: started, RanAt: n.bootAt.Add(-3 * time.Minute).Unix()}
-	n.state.Sessions["ran-long-before"] = sessionState{Pane: "p2", StartedAt: started, RanAt: n.bootAt.Add(-4 * time.Hour).Unix()}
-	n.state.Sessions["user-stopped"] = sessionState{Pane: "p3", StartedAt: started, RanAt: n.bootAt.Add(-time.Minute).Unix(), StopCause: proto.StopUser}
-	n.state.Sessions["never-seen"] = sessionState{Pane: "p4", StartedAt: started}
-	rows := []proto.Session{
-		{SessionID: "ran-until-restart", Status: proto.StatusOffline},
-		{SessionID: "ran-long-before", Status: proto.StatusOffline},
-		{SessionID: "user-stopped", Status: proto.StatusOffline},
-		{SessionID: "never-seen", Status: proto.StatusOffline},
-	}
-	n.markInterrupted(rows, nil)
-	want := map[string]proto.StopCause{"ran-until-restart": proto.StopRestart, "ran-long-before": proto.StopUnknown,
-		"user-stopped": proto.StopUser, "never-seen": proto.StopUnknown}
-	for id, cause := range want {
-		if got := n.stopCause(id); got != cause {
-			t.Errorf("%s: stop cause %q, want %q", id, got, cause)
-		}
+	recent := n.bootAt.Add(-3 * time.Minute).Unix()
+	old := n.bootAt.Add(-24 * time.Hour).Unix()
+	for _, tt := range []struct {
+		name       string
+		ranAt      int64
+		cause      proto.StopCause
+		wantStatus string
+		wantCause  proto.StopCause
+	}{
+		{"ran-until-restart", recent, proto.StopUnknown, proto.StatusInterrupted, proto.StopRestart},
+		{"ran-long-before", old, proto.StopUnknown, proto.StatusInterrupted, proto.StopUnknown},
+		{"never-seen", 0, proto.StopUnknown, proto.StatusInterrupted, proto.StopUnknown},
+		{"prior-restart", old, proto.StopRestart, proto.StatusInterrupted, proto.StopRestart},
+		{"user-stopped", old, proto.StopUser, proto.StatusOffline, proto.StopUser},
+		{"user-stopped-near-boot", recent, proto.StopUser, proto.StatusOffline, proto.StopUser},
+		{"idle-stopped", old, proto.StopIdle, proto.StatusOffline, proto.StopIdle},
+		{"exited", old, proto.StopExit, proto.StatusOffline, proto.StopExit},
+		{"task-completed", old, proto.StopTaskCompleted, proto.StatusOffline, proto.StopTaskCompleted},
+		{"resume-failed", old, proto.StopResumeFailed, proto.StatusOffline, proto.StopResumeFailed},
+		{"compact-failed", old, proto.StopCompactFailed, proto.StatusOffline, proto.StopCompactFailed},
+		{"usage-limit", old, proto.StopUsageLimit, proto.StatusOffline, proto.StopUsageLimit},
+		{"transient-error", old, proto.StopTransientError, proto.StatusOffline, proto.StopTransientError},
+		{"timeout", old, proto.StopTimeout, proto.StatusOffline, proto.StopTimeout},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			n.state.Sessions[tt.name] = sessionState{Pane: "p1", StartedAt: started, RanAt: tt.ranAt, StopCause: tt.cause}
+			rows := []proto.Session{{SessionID: tt.name, Status: proto.StatusOffline}}
+			n.markInterrupted(rows, nil)
+
+			if got := rows[0].Status; got != tt.wantStatus {
+				t.Errorf("status %q, want %q", got, tt.wantStatus)
+			}
+			if got := n.stopCause(tt.name); got != tt.wantCause {
+				t.Errorf("stop cause %q, want %q", got, tt.wantCause)
+			}
+		})
 	}
 	if ranUntilRestart(n.bootAt.Add(time.Minute).Unix(), n.bootAt) || ranUntilRestart(0, n.bootAt) || !ranUntilRestart(n.bootAt.Add(-restartWindow).Unix(), n.bootAt) {
 		t.Fatal("ranUntilRestart")
