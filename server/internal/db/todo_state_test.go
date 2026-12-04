@@ -400,6 +400,12 @@ func TestTodoExecutionRejectsStaleRunAndAsk(t *testing.T) {
 	if _, err := d.LinkTodoAgentWithSource(ctx, id, "box", "current-run", "", "", "", "", "manual", "", at, &current); err != nil {
 		t.Fatal(err)
 	}
+	if changed, err := d.SettleTodoWork(ctx, id, &first); changed || !errors.Is(err, ErrTodoRunChanged) {
+		t.Fatalf("old stop settled the new run: changed=%t, err=%v", changed, err)
+	}
+	if got := readTodoState(t, d, id); got.State.ExecutionState != "running" {
+		t.Fatalf("execution after an old stop = %q, want running", got.State.ExecutionState)
+	}
 
 	wait := TodoSupervisionRow{TodoID: id, Supervisor: "assistant", State: "needs_user"}
 	observeAsk := func(when time.Time) string {
@@ -417,6 +423,9 @@ func TestTodoExecutionRejectsStaleRunAndAsk(t *testing.T) {
 	}
 	oldAsk := observeAsk(at.Add(2 * time.Second))
 	newAsk := observeAsk(at.Add(3 * time.Second))
+	if changed, err := d.SettleTodoWork(ctx, id, &current); changed || err != nil {
+		t.Fatalf("stop changed a pending owner decision: changed=%t, err=%v", changed, err)
+	}
 	answer := wait
 	answer.State = "rework"
 	answer.StateGuard = TodoSupervisionGuard{Run: &current, AnswerAskID: oldAsk}

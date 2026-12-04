@@ -212,6 +212,14 @@ func (s *Service) superviseJudged(ctx context.Context, t Todo, work time.Time, c
 	if st == reviewNeedsUser || st == reviewParked {
 		return // the supervisor knows it waits: for the user, or parked until its time (parked.go)
 	}
+	if err == nil && c.Verdict != verdictNeedsUser && c.Verdict != verdictUnsure {
+		if err := s.settleSupervisedExecution(ctx, t.ID, c.run); err != nil {
+			if errors.Is(err, db.ErrTodoRunChanged) || errors.Is(err, db.ErrTodoNotFound) {
+				return // this stop belongs to work that is no longer current
+			}
+			s.logf("task %s: settle execution after judgment: %v", t.ID, err)
+		}
+	}
 	if v := t.Supervision; t.DoneAt == nil && (v.State == reviewAccepted || v.State == reviewCancelled) && c.Verdict != verdictNeedsUser {
 		// Closed by its review, open again only because its agent was sent more (taskWorking, #5892): what it did then
 		// is no task stopped short. Done, it waits for review again (above); an explicit owner action still waits for
@@ -260,6 +268,21 @@ func (s *Service) superviseJudged(ctx context.Context, t Todo, work time.Time, c
 		detail += "）"
 	}
 	s.signal(superviseSignal{Todo: t.ID, Kind: sigIdle, Key: key, Detail: detail})
+}
+
+// The judgment paths confirm the agents stopped and hold completionMu against a new turn while settling.
+func (s *Service) settleSupervisedExecution(ctx context.Context, id string, run *db.TodoRun) error {
+	st, ok := s.store().(interface {
+		SettleTodoWork(context.Context, string, *db.TodoRun) (bool, error)
+	})
+	if !ok {
+		return nil
+	}
+	changed, err := st.SettleTodoWork(ctx, id, run)
+	if err == nil && changed {
+		s.todosChanged(ctx)
+	}
+	return err
 }
 
 // closedSince: task id is closed now (accepted, cancelled, closed by hand), or a review accepted or cancelled it after

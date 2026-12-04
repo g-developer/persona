@@ -4,11 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
+	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -23,6 +28,92 @@ func fastJudgeRetry(t *testing.T) {
 func text(role, s string) proto.Item { return proto.Item{Kind: proto.KindText, Role: role, Text: s} }
 
 const fullReport = "Super Relay 新空间加模型做完了：PR https://github.com/o/r/pull/77 已合并，已部署，接口实测返回新模型列表。"
+
+func TestSupervisedNotDoneSettlesCanonicalExecution(t *testing.T) {
+	st := repositorystore.New(todoTestDB(t))
+	s, f := newQuietServiceOn(t, st)
+	e := &todoEnv{t: t, s: s, f: f}
+	ctx := t.Context()
+	setTodosV2Enabled(t, s, true)
+	parent := e.create("Prepare the release")
+	child := createRequestAndPiece(t, s, "conv1", "Check the release", "Verify the build and publish the report", parent.ID, nil)
+	if err := s.superviseTodo(ctx, child.ID, "conv1", nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	for _, sid := range []string{"builder", "verifier"} {
+		if err := s.linkTodoAgent(ctx, child.ID, "box", sid, sid, "/code/app", "claude"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.mu.Lock()
+	f.judge = `{"verdict":"not_done","reason":"The report still needs a check"}`
+	f.mu.Unlock()
+	f.setItems(text("user", child.Notes), text("assistant", "The build passed. The report is still incomplete."))
+	worker := proto.Session{MachineID: "box", SessionID: "builder", Status: proto.StatusDone, State: proto.StateIdle}
+	sibling := proto.Session{MachineID: "box", SessionID: "verifier", Status: proto.StatusWorking, State: proto.StateWorking}
+	f.setSessions("box", worker, sibling)
+	readState := func() db.TodoStateRecord {
+		t.Helper()
+		got, err := st.ReadTodoState(ctx, child.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.State
+	}
+	readParent := func() *assistantwire.TodoChildSummary {
+		t.Helper()
+		list := readTodoBoardForTest(t, e)
+		i := slices.IndexFunc(list.Todos, func(row listedTodo) bool { return row.ID == parent.ID })
+		if i < 0 || list.Todos[i].ChildSummary == nil {
+			t.Fatal("parent has no child summary")
+		}
+		return list.Todos[i].ChildSummary
+	}
+	judge := func(wantApplied bool) {
+		t.Helper()
+		res := e.must(http.MethodPost, "/api/v1/todos/"+child.ID+"/done-check", `{"apply":true}`)
+		var got struct {
+			Verdict string
+			Applied bool
+		}
+		if err := json.Unmarshal(res.Body.Bytes(), &got); err != nil || got.Applied != wantApplied || got.Verdict != verdictNotDone {
+			t.Fatalf("judgment = %s, want not_done with applied=%t: %v", res.Body, wantApplied, err)
+		}
+	}
+	before := readState()
+	if before.ExecutionState != "running" {
+		t.Fatalf("execution before judgment = %q, want running", before.ExecutionState)
+	}
+	judge(false)
+	if got := readParent(); got.Working != 1 {
+		t.Fatalf("working child count with one live agent = %d", got.Working)
+	}
+
+	sibling.Status, sibling.State = proto.StatusIdle, proto.StateIdle
+	f.setSessions("box", worker, sibling)
+	judge(true)
+	if got := readState(); got.ExecutionState != "idle" || got.Lifecycle != "open" || got.RunEpoch != before.RunEpoch {
+		t.Errorf("execution after unfinished stop = %+v, want open/idle in the same attempt", got)
+	}
+	row, found, err := s.viewedTodo(ctx, child.ID)
+	if err != nil || !found || row.View == nil || row.View.Section != assistantwire.TodoListSectionTodo ||
+		row.View.Reason != assistantwire.TodoReasonRest || row.DoneAt != nil {
+		t.Errorf("unfinished child should return to To do: found=%t, view=%+v, done_at=%v, err=%v", found, row.View, row.DoneAt, err)
+	}
+	if got := readParent(); got.Working != 0 || got.Open != 1 || got.NeedsYou != 0 || got.Done != 0 {
+		t.Errorf("parent summary after the stop = %+v, want one open child and no working children", got)
+	}
+	if t.Failed() {
+		return
+	}
+
+	sibling.Status, sibling.State = proto.StatusWorking, proto.StateWorking
+	f.setSessions("box", worker, sibling)
+	s.taskWorking(ctx, "box", sibling.SessionID, startRow{})
+	if got := readState(); got.ExecutionState != "running" || got.RunEpoch != before.RunEpoch+1 {
+		t.Fatalf("resumed child = %+v, want running in a new attempt", got)
+	}
+}
 
 // A replay of #3111's first case: the task's agent reported the work done; the user then asked it in its terminal
 // "好了吗？" and it answered "好了，全部完成。" and stopped. The judge is given the earlier report with the short

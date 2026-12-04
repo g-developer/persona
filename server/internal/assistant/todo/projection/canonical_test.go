@@ -58,6 +58,37 @@ func TestCanonicalPlacementIgnoresConflictingRuntimeFacts(t *testing.T) {
 	}
 }
 
+func TestCanonicalWorkingLineNamesTheActiveSibling(t *testing.T) {
+	var completion state.LegacyCompletion
+	var activity state.LegacyActivity
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	started := now.Add(-time.Minute)
+	snapshot, err := stateadapt.Restore(stateadapt.Record{Lifecycle: "open", ExecutionState: "running"}, completion, activity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonical := stateadapt.DisplayOf(snapshot)
+	f := Facts{
+		ID: "todo_shared", CreatedAt: started, UpdatedAt: now, TodosV2: true, Canonical: &canonical,
+		Agents: []Agent{
+			{MachineID: "box", SessionID: "offline"},
+			{MachineID: "box", SessionID: "finished"},
+			{MachineID: "box", SessionID: "running"},
+		},
+		Sessions: []proto.Session{
+			{MachineID: "box", SessionID: "offline", Title: "Offline worker", Status: proto.StatusOffline, State: proto.StateWorking},
+			{MachineID: "box", SessionID: "finished", Title: "Finished worker", Status: proto.StatusDone, State: proto.StateIdle},
+			{MachineID: "box", SessionID: "running", Title: "Running worker", Status: proto.StatusWorking, State: proto.StateIdle,
+				StateSince: started, Activity: "Checking the build"},
+		},
+	}
+	v := View(f, now)
+	if v.Phase != assistantwire.TodoPhaseWorking || v.Reason != assistantwire.TodoReasonAgentRunning ||
+		v.Line == nil || v.Line.Args["run"] != "Running worker" || v.Line.Args["text"] != "Checking the build" || !v.Since.Equal(started) {
+		t.Fatalf("working view = %+v, line = %+v", v, v.Line)
+	}
+}
+
 func TestCanonicalUnseenCompletionAndOwnerDecision(t *testing.T) {
 	var noCompletion state.LegacyCompletion
 	var noActivity state.LegacyActivity
