@@ -387,6 +387,7 @@ func (h *Manager) inboxConfigView(ctx context.Context) assistantwire.InboxConfig
 		out.Visibility = h.cfg.Inbox.Visibility
 	}
 	out.LarkAccount = h.inboxLarkAccount(ctx)
+	out.AgentPrefixes, out.AgentPrefixesUnreadable = h.inboxAgentPrefixes()
 	if h.mail != nil {
 		out.Translate = h.mailTargets(ctx)
 	}

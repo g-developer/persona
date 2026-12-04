@@ -94,6 +94,8 @@ var builtinTools = map[string]toolrisk.Class{
 	"persona_settings":         identityOnly,
 	"repositories_list":        readOnly,
 	"repository_get":           readOnly,
+	"review_comments_get":      readOnly,
+	"review_shares_list":       readOnly,
 	"secret_run":               identityOnly,
 	"supervision_finish":       localWrite,
 	"urgent_call":              localWrite, // rings the owner, no one else

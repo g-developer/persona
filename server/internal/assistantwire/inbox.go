@@ -571,6 +571,12 @@ type InboxConfig struct {
 	Extensions []string `json:"extensions,omitempty"`
 	// SourceOptions are registered connectors that can feed the Inbox.
 	SourceOptions []InboxSourceChoice `json:"source_options,omitempty"`
+	// AgentPrefixes are the active trigger prefixes that start an agent when posted as the user in a connected chat
+	// (the Lark extension's agent_prefix, agent_prefix_aliases and agent_prefix_routes when its Agent trigger is on).
+	// Empty falls back to DefaultAgentPrefix ("/agent"); AgentPrefixesUnreadable means extension settings could not
+	// be read and restricted inbox callers must fail closed.
+	AgentPrefixes           []string `json:"agent_prefixes,omitempty"`
+	AgentPrefixesUnreadable bool     `json:"agent_prefixes_unreadable,omitempty"`
 }
 
 // InboxVisibilityConfig quarantines matching stored items from AI handling. Explicit chat ids work for groups and
@@ -729,11 +735,4 @@ func CompareInboxSourceOptions(a, b InboxSourceChoice) int {
 		return order
 	}
 	return strings.Compare(a.SourceLabel, b.SourceLabel)
-}
-
-// AsksAgent: text posted as the user would come back as their request to start an agent (a plugin's /agent:
-// "/agent", then nothing, a space or a colon; any case).
-func AsksAgent(text string) bool {
-	rest, ok := strings.CutPrefix(strings.ToLower(strings.TrimSpace(text)), "/agent")
-	return ok && (rest == "" || strings.HasPrefix(rest, " ") || strings.HasPrefix(rest, ":") || strings.HasPrefix(rest, "：") || strings.HasPrefix(rest, "\n"))
 }

@@ -3,13 +3,16 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/buswire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -54,6 +57,20 @@ func (h *Hub) assistantAppCall(ctx context.Context, from string, p assistantwire
 			return nil, true, fmt.Errorf("Agents display settings returned HTTP %d", res.Status)
 		}
 		return res.Body, true, nil
+	case assistantwire.AppReviews + " " + assistantwire.ReviewsList:
+		var req assistantwire.ReviewsListParams
+		if len(p.Params) > 0 {
+			if err := json.Unmarshal(p.Params, &req); err != nil {
+				return nil, true, err
+			}
+		}
+		out, err = h.assistantReviewsList(ctx, from, req)
+	case assistantwire.AppReviews + " " + assistantwire.ReviewsGet:
+		var req assistantwire.ReviewsGetParams
+		if err := json.Unmarshal(p.Params, &req); err != nil || strings.TrimSpace(req.ID) == "" {
+			return nil, true, errors.New("reviews.get requires id")
+		}
+		out, err = h.assistantReviewsGet(ctx, from, req)
 	default:
 		return nil, false, nil
 	}
@@ -62,6 +79,96 @@ func (h *Hub) assistantAppCall(ctx context.Context, from string, p assistantwire
 	}
 	raw, err := json.Marshal(out)
 	return raw, true, err
+}
+
+func (h *Hub) assistantReviewsList(ctx context.Context, from string, req assistantwire.ReviewsListParams) (assistantwire.ReviewsListResult, error) {
+	store := h.reviewStore()
+	if store == nil {
+		return assistantwire.ReviewsListResult{}, errors.New("review store unavailable")
+	}
+	sourceMachine := strings.TrimSpace(req.SourceMachine)
+	sourceSession := strings.TrimSpace(req.SourceSession)
+	if sourceMachine != "" && from != "" && h.machineOwner(sourceMachine) != from {
+		return assistantwire.ReviewsListResult{}, noDevice(sourceMachine)
+	}
+	snaps, err := store.ListReviewSnapshots(ctx, sourceMachine, sourceSession)
+	if err != nil {
+		return assistantwire.ReviewsListResult{}, err
+	}
+	now := time.Now().UTC()
+	out := assistantwire.ReviewsListResult{
+		Reviews: make([]assistantwire.ReviewShareSummary, 0, len(snaps)),
+	}
+	for _, s := range snaps {
+		if !req.IncludeRevoked && s.RevokedAt != nil {
+			continue
+		}
+		if s.SourceMachine != "" && from != "" && h.machineOwner(s.SourceMachine) != from {
+			continue
+		}
+		out.Reviews = append(out.Reviews, reviewShareSummaryWire(s, now))
+	}
+	return out, nil
+}
+
+func (h *Hub) assistantReviewsGet(ctx context.Context, from string, req assistantwire.ReviewsGetParams) (assistantwire.ReviewsGetResult, error) {
+	store := h.reviewStore()
+	if store == nil {
+		return assistantwire.ReviewsGetResult{}, errors.New("review store unavailable")
+	}
+	snap, _, comments, err := store.ReviewSnapshotByID(ctx, strings.TrimSpace(req.ID))
+	if err != nil {
+		return assistantwire.ReviewsGetResult{}, err
+	}
+	if snap.SourceMachine != "" && from != "" && h.machineOwner(snap.SourceMachine) != from {
+		return assistantwire.ReviewsGetResult{}, db.ErrReviewNotFound
+	}
+	now := time.Now().UTC()
+	sectionKey := strings.TrimSpace(req.SectionKey)
+	wireComments := make([]assistantwire.ReviewShareComment, 0)
+	if req.IncludeComments || sectionKey != "" {
+		for _, c := range comments {
+			if sectionKey != "" && c.SectionKey != sectionKey {
+				continue
+			}
+			wireComments = append(wireComments, assistantwire.ReviewShareComment{
+				ID:          c.ID,
+				ParentID:    c.ParentID,
+				SectionKey:  c.SectionKey,
+				AuthorName:  c.AuthorName,
+				InviteLabel: c.InviteLabel,
+				QuoteText:   c.QuoteText,
+				QuoteStart:  c.QuoteStart,
+				QuoteEnd:    c.QuoteEnd,
+				Body:        c.Body,
+				CreatedAt:   c.CreatedAt,
+			})
+		}
+	}
+	return assistantwire.ReviewsGetResult{
+		Review:   reviewShareSummaryWire(*snap, now),
+		Comments: wireComments,
+	}, nil
+}
+
+func reviewShareSummaryWire(s db.ReviewSnapshot, now time.Time) assistantwire.ReviewShareSummary {
+	return assistantwire.ReviewShareSummary{
+		ID:            s.ID,
+		TokenPreview:  s.TokenPreview,
+		Title:         s.Title,
+		Status:        reviewSnapshotStatus(s, now),
+		Locked:        s.Locked,
+		HasPasscode:   s.HasPasscode,
+		SourceMachine: s.SourceMachine,
+		SourceSession: s.SourceSession,
+		SourceItemID:  s.SourceItemID,
+		CommentCount:  s.CommentCount,
+		AssetCount:    s.AssetCount,
+		ExpiresAt:     s.ExpiresAt,
+		RevokedAt:     s.RevokedAt,
+		CreatedAt:     s.CreatedAt,
+		UpdatedAt:     s.UpdatedAt,
+	}
 }
 
 // devicesDescribeMost is how many devices one devices.describe names.

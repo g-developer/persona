@@ -179,6 +179,7 @@ import { decisionKey, taskDecisionCards, type DecisionCard } from "../../lib/dec
 import { isConversationReplyCard } from "../../lib/decision-details";
 import { t } from "../../i18n";
 import { lazyDialog, lazyOverlay } from "../LazyOverlay";
+import type { ReviewDraftInput } from "../../sharing/ReviewShareDialog";
 import { AssistantUpdateSlot } from "./AssistantUpdateSlot";
 import { ConversationTopicsSlot } from "./ConversationTopicsSlot";
 import { askChoice } from "../../lib/node-ask";
@@ -195,6 +196,7 @@ const DecisionSourceDialog = lazyDialog(() => import("./DecisionSourceDialog").t
 const LinkTodoDialog = lazyDialog(() => import("../LinkTodoDialog").then((m) => m.LinkTodoDialog));
 const MoveToDirectionDialog = lazyDialog(() => import("../MoveToDirectionDialog").then((m) => m.MoveToDirectionDialog));
 const SharingDialog = lazyOverlay(() => import("../../sharing/SharingDialog").then((m) => m.default));
+const ReviewShareDialog = lazyOverlay(() => import("../../sharing/ReviewShareDialog").then((m) => m.default));
 const TerminalPanel = lazy(() => loadTerminal().then((m) => ({ default: m.TerminalPanel })));
 const GoalBar = lazy(() => import("./GoalBar").then((m) => ({ default: m.GoalBar })));
 const SessionOverview = lazy(() => import("./SessionOverview").then((m) => ({ default: m.SessionOverview })));
@@ -957,6 +959,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   // to); they are dropped on Cancel or once they went (every host keys a ChatView by its chat: a new chat starts afresh)
   const [picker, setPicker] = useState<MessagePick>();
   const endPick = useCallback(() => setPicker(undefined), []);
+  const [reviewShare, setReviewShare] = useState<{ open: boolean; draft?: ReviewDraftInput }>({ open: false });
   // a Persona conversation's side chat: its replies can go back to the conversation it was asked from (ReplyBar)
   const asideOf = assistant && session && isAside(session) ? session.origin_ref || session.folded_under : undefined;
   const asideMid = session?.folded_under_machine_id || mid;
@@ -989,8 +992,10 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       branchSwitchers: reCtl?.branchSwitchers,
       retrySendLabel: reCtl?.retrySendLabel,
       parent: parentChat,
+      publishReview: ({ markdown, itemId }: { markdown: string; itemId?: string }) =>
+        setReviewShare({ open: true, draft: { markdown, itemId, mid, sid, cwd: session?.cwd, defaultTitle: title } }),
     }),
-    [parentChat, draftKey, title, session?.manager, mainCache?.manager, canCompose, canFork, canRewind, detached, viewingHistory, rewindCode, editInPlaceCap, rewindLive, inPlaceEditActions, reCtl?.branchSwitchers, reCtl?.retrySendLabel, dispatchReIntent, mid, sid, assistant, isAssistantChat, persona.name, forwardFrom, picker],
+    [parentChat, draftKey, title, session?.manager, session?.cwd, mainCache?.manager, canCompose, canFork, canRewind, detached, viewingHistory, rewindCode, editInPlaceCap, rewindLive, inPlaceEditActions, reCtl?.branchSwitchers, reCtl?.retrySendLabel, dispatchReIntent, mid, sid, assistant, isAssistantChat, persona.name, forwardFrom, picker],
   );
   // the assistant works on any computer, so its @ menu offers workspaces too
   const skillLauncher = usePickedLauncher(conversationKey(mid, sid));
@@ -3524,6 +3529,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         onInterrupt={interrupt}
         last={faceLast}
         onSearch={openSearch}
+        onManageReviews={() => setReviewShare({ open: true })}
         onImportantTurns={timelineHighlightsOn && !embedded ? openImportant : undefined}
         onActivity={isMain ? openActivity : undefined}
         topCenter={topCenter}
@@ -4102,6 +4108,13 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         <p className="text-[13px] leading-relaxed text-ink-2">{t("chat-chatview.draft_detail")}{draftRefusal?.clearable === undefined && t("chat-chatview.draft_multiline")}</p>
         {draftRefusal?.draft && <pre className="mt-2.5 max-h-40 overflow-auto rounded-[8px] bg-inset px-2.5 py-2 font-mono text-[12px] whitespace-pre-wrap text-ink shadow-hairline">{draftRefusal.draft}</pre>}
       </Dialog>
+      {reviewShare.open && (
+        <ReviewShareDialog
+          key={`${mid}/${sid}/${reviewShare.draft?.itemId ?? "list"}`}
+          draft={reviewShare.draft}
+          onClose={() => setReviewShare({ open: false })}
+        />
+      )}
     </div>
   );
   // a link tapped in the chat opens what it opens as the chat's manager
@@ -4213,6 +4226,7 @@ export const Header = memo(function Header({
   onInterrupt,
   last,
   onSearch,
+  onManageReviews,
   onImportantTurns,
   onActivity,
   topCenter,
@@ -4253,6 +4267,8 @@ export const Header = memo(function Header({
   last?: Pick<Item, "role" | "kind">;
   /** "Search in chat" (ChatSearch.tsx). */
   onSearch?: () => void;
+  /** Opens external snapshot review management list. */
+  onManageReviews?: () => void;
   /** Opens the Important turns drawer when timeline_highlights Labs toggle is enabled (#18867). */
   onImportantTurns?: () => void;
   /** Completed silent rounds, with their full transcript and feed records. */
@@ -4436,6 +4452,7 @@ export const Header = memo(function Header({
         ...(directionClear ? [{ key: "clear", label: t("assistant-assistantchat.clear"), icon: "retry" as const,
           disabled: directionClear.busy, onSelect: () => void directionClear.clear() }] : []),
         ...(!assistant && !main ? [{ key: "share", label: t("chat-chatview.share"), icon: "link" as const, onSelect: () => setSharingOpen(true) }] : []),
+        ...(onManageReviews ? [{ key: "review-shares", label: t("review-sharing.manage_action"), icon: "external" as const, onSelect: onManageReviews }] : []),
         ...(linkedTodo
           ? [
               {

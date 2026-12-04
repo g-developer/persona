@@ -29,7 +29,7 @@ For recurring supervised to-do work, pass `todo_id` (omit keeps, "" clears; one-
     },
     "prompt": {
       "type": "string",
-      "description": "self-contained prompt"
+      "description": "prompt"
     },
     "title": {
       "type": "string",
@@ -54,7 +54,7 @@ For recurring supervised to-do work, pass `todo_id` (omit keeps, "" clears; one-
     "push": {
       "type": "string",
       "enum": ["every", "asked"],
-      "description": "asked (default recurring): notify_user only; every (default one-off): push each run; omit keeps"
+      "description": "asked (default for new recurring tasks): notify_user only; every (default for new one-shots): push each run; omit keeps"
     },
     "inbox": {
       "type": "string",
@@ -74,7 +74,7 @@ For recurring supervised to-do work, pass `todo_id` (omit keeps, "" clears; one-
       "type": ["string", "null"],
       "description": "end (RFC3339 or 30m/2h/1d); null clears; one-off ignores"
     },
-    "tier": { "type": "string", "description": "chat profile tier; replaces launcher/model/effort" },
+    "tier": { "type": "string", "description": "tier; replaces launcher/model/effort" },
     "launcher": {
       "type": "string",
       "description": "own launcher; \"\"=Main, omit=keep"
@@ -86,7 +86,7 @@ For recurring supervised to-do work, pass `todo_id` (omit keeps, "" clears; one-
     "effort": {
       "type": "string",
       "enum": ["low", "medium", "high", "xhigh", "max"],
-      "description": "thinking effort; \"\"=clear, omit=keep"
+      "description": "effort; \"\"=clear, omit=keep"
     }
   }
 }

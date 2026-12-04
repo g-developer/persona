@@ -6,7 +6,8 @@ import { t } from "../i18n";
 import { api } from "./api";
 import { isEnabled, isSignedIn, listConnectors, otherConnectors, signsInHere, storesData, type HubConnector } from "./connectors";
 import { loadMailAccounts, useMailboxEnabled } from "./mail";
-import { itemHeaders, ownedSub } from "./manager-choice";
+import { integrationHref } from "./settings-href";
+import { itemHeaders, otherManager } from "./manager-choice";
 import { larkOn, onHubEvent, useStore } from "./store";
 import { INBOX_SOURCE_LABELS_FEATURE } from "./routines";
 import type { InboxSourceChoice } from "./inbox-sources-wire";
@@ -53,8 +54,6 @@ export interface SourcesInput {
 
 const MAX_CONNECTOR_OFFERS = 3;
 
-const connectorsHref = (id?: string, manager?: string) => `/settings?tab=connectors${id ? `&connector=${encodeURIComponent(ownedSub(id, manager))}` : ""}`;
-
 /** A connector that brings items in and is switched on and signed in feeds the inbox (its `inbox` switch, when it has one). */
 function feeds(c: HubConnector): boolean {
   return isEnabled(c) && isSignedIn(c) && storesData(c) && c.inbox !== false;
@@ -65,10 +64,10 @@ function feeds(c: HubConnector): boolean {
 export function inboxSources(input: SourcesInput): { connected: boolean; offers: SourceOffer[] } {
   const others = otherConnectors(input.connectors, input.lark !== undefined);
   const connected = (input.mail ?? 0) > 0 || input.lark === true || others.some(feeds);
-  const offers: SourceOffer[] = input.mail === undefined ? [] : [{ id: "mail", name: t("lib-inbox-sources.mail"), href: connectorsHref() }];
-  if (input.lark === false) offers.push({ id: "lark", name: t("lib-inbox-sources.lark"), href: connectorsHref() });
+  const offers: SourceOffer[] = input.mail === undefined ? [] : [{ id: "mail", name: t("lib-inbox-sources.mail"), href: integrationHref({ kind: "builtin", id: "mail" }) }];
+  if (input.lark === false) offers.push({ id: "lark", name: t("lib-inbox-sources.lark"), href: integrationHref({ kind: "builtin", id: "lark" }) });
   const signIns = others.filter((c) => signsInHere(c) && storesData(c) && !isSignedIn(c)).slice(0, MAX_CONNECTOR_OFFERS);
-  for (const c of signIns) offers.push({ id: c.id, name: c.name, href: connectorsHref(c.id, c.manager) });
+  for (const c of signIns) offers.push({ id: c.id, name: c.name, href: integrationHref({ kind: "connector", id: c.id }, otherManager(c.manager)) });
   return { connected, offers };
 }
 

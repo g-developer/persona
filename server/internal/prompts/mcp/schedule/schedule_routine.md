@@ -29,7 +29,7 @@ Inherits Main launcher/model/effort (or `tier`); keeps permission mode. `fresh_e
     },
     "prompt": {
       "type": "string",
-      "description": "self-contained prompt"
+      "description": "prompt"
     },
     "time": {
       "type": "string",
@@ -58,7 +58,7 @@ Inherits Main launcher/model/effort (or `tier`); keeps permission mode. `fresh_e
     "push": {
       "type": "string",
       "enum": ["every", "asked"],
-      "description": "asked (default): notify_user only; every: push each run; omit keeps"
+      "description": "asked (default): notify_user only; every: push each run (pass explicitly); omit keeps"
     },
     "inbox": {
       "type": "string",
@@ -100,7 +100,7 @@ Inherits Main launcher/model/effort (or `tier`); keeps permission mode. `fresh_e
     "effort": {
       "type": "string",
       "enum": ["low", "medium", "high", "xhigh", "max"],
-      "description": "thinking effort"
+      "description": "effort"
     },
     "tier": {
       "type": "string",
