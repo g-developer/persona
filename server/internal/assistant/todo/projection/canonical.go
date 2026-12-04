@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // The section table already ran in state. This table translates the canonical sections to the existing list
@@ -247,7 +248,20 @@ func (r *reading) canonicalWork(p *placement) {
 	case "idle", "running":
 		if externalRunActive(f) {
 			r.externalRunWorkLine(p)
-		} else if i := slices.IndexFunc(r.runs, func(rn run) bool { return rn.found }); i >= 0 {
+			return
+		}
+		i := slices.IndexFunc(r.runs, func(rn run) bool {
+			s := rn.s
+			if !rn.found || s.Status == proto.StatusOffline || s.State == proto.StateOffline {
+				return false
+			}
+			return s.Status == proto.StatusWorking || s.Starting || runningBackground(*s) ||
+				s.State == proto.StateWorking && s.Status != proto.StatusDone && s.Status != proto.StatusIdle
+		})
+		if i < 0 {
+			i = slices.IndexFunc(r.runs, func(rn run) bool { return rn.found })
+		}
+		if i >= 0 {
 			rn := r.runs[i]
 			p.Line = line(assistantwire.TodoLineKeyWorking, "run", rn.title(), "text", cmp.Or(rn.s.Activity, firstLine(rn.s.LastText)))
 			p.Since = utc(rn.since())

@@ -162,6 +162,63 @@ func TestReportTypedWorkModeUsesReportKind(t *testing.T) {
 	}
 }
 
+func TestTaskRuntimeDoneReportWaitsForLinkedSiblings(t *testing.T) {
+	for _, tc := range []struct {
+		name, source, phase string
+	}{
+		{name: "inferred phase", source: "manual"},
+		{name: "explicit phase", source: "manual", phase: `,"phase":"done"`},
+		{name: "spawned subagent", source: sourceSpawned, phase: `,"phase":"done"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, task := newSupervisedService(t)
+			ctx := t.Context()
+			primary := task.Agents[0]
+			const reporter = "worker-reporter"
+			if err := s.linkTodoAgentWithSource(ctx, task.ID, primary.MachineID, reporter, "Build", "/code/app", "claude", "", tc.source, ""); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.linkTodoAgent(ctx, task.ID, primary.MachineID, "worker-finished", "Prepare", "/code/app", "claude"); err != nil {
+				t.Fatal(err)
+			}
+			working := proto.Session{MachineID: primary.MachineID, SessionID: primary.SessionID, Status: proto.StatusWorking, State: proto.StateWorking}
+			finished := proto.Session{MachineID: primary.MachineID, SessionID: "worker-finished", Status: proto.StatusIdle, State: proto.StateIdle}
+			reporting := proto.Session{MachineID: primary.MachineID, SessionID: reporter, Status: proto.StatusWorking, State: proto.StateWorking}
+			f.setSessions(primary.MachineID, working, finished, reporting)
+			report := func(session, message, phase string) {
+				t.Helper()
+				raw := json.RawMessage(`{"kind":"done","text":"` + message + `"` + phase + `}`)
+				if got := s.agentTool(ctx, primary.MachineID, session, "report_to_supervisor", raw); got.IsError {
+					t.Fatalf("done report: %+v", got)
+				}
+			}
+			report(reporter, "My part is complete", tc.phase)
+			got := todoNow(s, task.ID)
+			if got.Phase != assistantwire.TaskPhaseWorking || got.DoneAt != nil {
+				t.Errorf("partial report changed task completion: phase=%q, done_at=%v", got.Phase, got.DoneAt)
+			}
+			if p := got.Supervision.Progress; p == nil || p.Kind != upReportProgress || p.Text != "My part is complete" {
+				t.Errorf("partial report progress = %+v", p)
+			}
+			if b := s.mustBrief(t, task.ID); b.CompletionReported != nil {
+				t.Errorf("partial report recorded brief completion at %v", b.CompletionReported)
+			}
+
+			reporting.Status, reporting.State = proto.StatusOffline, proto.StateOffline
+			f.setSessions(primary.MachineID, working, finished, reporting)
+			report(primary.SessionID, "All task work is complete", `,"phase":"done"`)
+			got = todoNow(s, task.ID)
+			if got.Phase != assistantwire.TaskPhaseDone || got.DoneAt != nil ||
+				got.Supervision.Progress == nil || got.Supervision.Progress.Kind != upReportDone {
+				t.Fatalf("last worker's report should reach supervision with the task still open: phase=%q, done_at=%v, progress=%+v", got.Phase, got.DoneAt, got.Supervision.Progress)
+			}
+			if b := s.mustBrief(t, task.ID); b.CompletionReported == nil {
+				t.Fatal("last worker's report did not record brief completion")
+			}
+		})
+	}
+}
+
 func TestDoneStructuredDeliveryIgnoresProseAndModelHints(t *testing.T) {
 	reply := doneReply("Merged, deployed and verified. Build #1234. You need to approve the rollout.")
 	reply.structured = true
