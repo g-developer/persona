@@ -297,3 +297,14 @@ POST /api/v1/auth/browser-login/poll
 POST /api/v1/auth/browser-login/confirm
 POST /api/v1/auth/browser-login/approve
 GET /api/v1/auth/extension-loopback/{token} # same-machine loopback OAuth callback boundary, relays to manager
+
+# External static snapshot document review (hub-owned frozen snapshot & public viewer routes, review_shares.go).
+/public-review/
+/r
+/r/
+/review-assets/
+DELETE /api/v1/review-shares/{id}
+GET /api/v1/review-shares
+GET /api/v1/review-shares/{id}
+PATCH /api/v1/review-shares/{id}
+POST /api/v1/review-shares

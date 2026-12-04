@@ -390,6 +390,8 @@
   "pageboundary",
   "paged-agents",
   "personaassistant",
+  "review-sharing.action",
+  "review-sharing.manage_action",
   "rewind.edit_last",
   "runtime-session",
   "session-history.open_terminals",

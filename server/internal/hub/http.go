@@ -74,6 +74,7 @@ func (h *Hub) routes() http.Handler {
 	h.machineRenameRoutes(api)
 	h.deviceRoutesRelayed(api) // the manager's own: reconnect, engine, herdr, deploy, claude-dirs (devices_routes.go)
 	h.sharingRoutes(api)
+	h.reviewOwnerRoutes(api)
 	h.fileRoutes(api)
 	h.machineFileRoutes(api)
 	h.gitRoutes(api)
@@ -148,6 +149,7 @@ func (h *Hub) routes() http.Handler {
 	h.busRoutes(mux)
 	h.managerJoinRoutes(mux)
 	h.managerInstallRoutes(mux) // GET /i/<code>: the install script (managers_install.go)
+	h.reviewPageRoutes(mux)
 	mux.Handle("/api/", appAPI)
 	mux.Handle("/", h.adminRoutes(mux, appAPI, h.webHandler(filepath.Join(h.cfg.dir, "web"))))
 	return h.previewDispatcher(h.outerLayers(h.privateNetworkOnly(h.sharingDispatcher(h.plaintextLoopbackOnly(jsonRouteErrors(mux))))))
@@ -514,6 +516,9 @@ func loggedPath(p string) string {
 		if strings.HasPrefix(p, prefix) {
 			return prefix + "<capability>"
 		}
+	}
+	if strings.HasPrefix(p, reviewPagePrefix) || strings.HasPrefix(p, publicReviewPrefix) {
+		return redactReviewPath(p)
 	}
 	if rest, ok := strings.CutPrefix(p, installScriptPath); ok {
 		code, tail, _ := strings.Cut(rest, "/")
