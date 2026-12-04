@@ -11,12 +11,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentprompt"
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -143,6 +145,18 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 		}
 		if err := p.Tasks[i].ModelAliases.Validate(); err != nil {
 			return nil, planInvalid{err}
+		}
+		if p.Tasks[i].AgyMode != nil {
+			v := strings.TrimSpace(*p.Tasks[i].AgyMode)
+			if !agentprompt.ValidAgyMode(v) {
+				return nil, planInvalid{fmt.Errorf("agy_mode %q must be empty, %q, %q or %q", *p.Tasks[i].AgyMode, agentprompt.AgyModeBoost, agentprompt.AgyModeGoal, agentprompt.AgyModeTeamwork)}
+			}
+			if v != "" {
+				if origin, guest := s.taskOriginAndGuestFor(ctx, &p.Tasks[i], p.Conversation); guest || origin == OriginInbox {
+					return nil, planInvalid{fmt.Errorf("agy_mode is not allowed in %s conversations", agyRestrictionLabel(origin, guest))}
+				}
+			}
+			p.Tasks[i].AgyMode = &v
 		}
 		params := map[string]any{"speed": p.Tasks[i].Speed}
 		if _, err := validateStartSpeed(params); err != nil {
@@ -1307,7 +1321,7 @@ func (s *Service) releaseTakenTodo(id string) {
 
 // taskStartTimeout bounds one start of a task's agent: a busy machine's shell can take minutes to run claude
 // (node's claudeStartWait, #1396).
-var taskStartTimeout = 5 * time.Minute
+var taskStartTimeout = nodeproto.SessionStartSeconds * time.Second
 
 func (t *PlanTask) planStartTimeout() time.Duration {
 	repositories := 0
@@ -1471,6 +1485,7 @@ func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTas
 		}
 	} else if s.planRequestGate(t) != "" {
 		s.logf("task %s: prerequisites changed before dispatch; make a new plan", t.TodoID)
+		s.rejectPlannedHandoff(ctx, &t, i18n.Err("assistant-tasks.request_new_plan"))
 		return
 	}
 	if err := s.queuePlanTodo(ctx, &t); err != nil {
@@ -1703,6 +1718,9 @@ func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTas
 	}
 	if t.startWithoutReplay() {
 		if launched || taskStartUnconfirmed(err) {
+			if t.launchAttempted != nil {
+				t.launchAttempted.Store(true)
+			}
 			if t.HandoffID != "" {
 				hctx, hcancel := context.WithTimeout(context.WithoutCancel(ctx), taskFailTimeout)
 				_, _ = s.recordTodoHandoffDelivery(hctx, t.HandoffID, t.Machine, "", "", handoffDeliveryUnknown, err.Error())
@@ -1887,15 +1905,34 @@ func (s *Service) planHistoryOnce() func(context.Context) ([]*TaskPlan, error) {
 	}
 }
 
+func (s *Service) planAssignmentCandidates(ctx context.Context, todoID string) ([]*TaskPlan, error) {
+	store, ok := s.store().(interface {
+		StartedTaskPlansForTodo(context.Context, string) ([]db.TaskPlanRow, error)
+	})
+	if !ok {
+		return s.planExecutionHistory(ctx)
+	}
+	rows, err := store.StartedTaskPlansForTodo(ctx, todoID)
+	if err != nil {
+		return nil, err
+	}
+	plans := make([]*TaskPlan, 0, len(rows))
+	for _, row := range rows {
+		plans = append(plans, planFromRow(row))
+	}
+	return plans, nil
+}
+
 // currentPlanAssignment resolves the execution binding, which is not the to-do's historical PlanID after a same-to-do
 // continuation. An exact binding in the same owning conversation keeps the ordinary direct lookup cheap. A handoff or
 // retired binding requires a global started-plan check: exactly one exact TodoID is current; guessing or merging
 // candidates could restore the wrong permission, so absence and ambiguity both fail closed with errTaskNotInPlan.
 func (s *Service) currentPlanAssignment(ctx context.Context, todo Todo) (*TaskPlan, int, error) {
-	return s.currentPlanAssignmentIn(ctx, todo, s.planExecutionHistory)
+	return s.currentPlanAssignmentIn(ctx, todo, nil)
 }
 
-// currentPlanAssignmentIn is currentPlanAssignment with the global check reading the plans' history through history.
+// currentPlanAssignmentIn can use a sweep's shared history for the global check. With no shared history it queries
+// the to-do's exact binding.
 func (s *Service) currentPlanAssignmentIn(ctx context.Context, todo Todo, history func(context.Context) ([]*TaskPlan, error)) (*TaskPlan, int, error) {
 	if todo.PlanID != "" {
 		p, loadErr := s.loadPlan(ctx, todo.PlanID)
@@ -1908,6 +1945,11 @@ func (s *Service) currentPlanAssignmentIn(ctx context.Context, todo Todo, histor
 			if i >= 0 && sameOwner {
 				return p, i, nil
 			}
+		}
+	}
+	if history == nil {
+		history = func(ctx context.Context) ([]*TaskPlan, error) {
+			return s.planAssignmentCandidates(ctx, todo.ID)
 		}
 	}
 	plans, err := history(ctx)
@@ -2164,6 +2206,14 @@ func (s *Service) retryTaskStart(ctx context.Context, todoID string, with retryW
 // workspace, adopting it back onto the original to-do instead of spawning a
 // duplicate concurrent Agent in the same worktree (#21106).
 func (s *Service) reconcileBeforeManualRetry(ctx context.Context, planID string, index int, cur Todo, t PlanTask, m Device, with retryWith) (json.RawMessage, bool, error) {
+	opID := cmp.Or(t.StartOpID, t.HandoffID)
+	unresolved := opID != "" && t.Placement != nil && t.Placement.isPending()
+	unresolvedRefusal := func() (json.RawMessage, bool, error) {
+		if !unresolved {
+			return nil, false, nil
+		}
+		return nil, false, retryRefused{fmt.Errorf("could not confirm whether the previous start on %s is still pending or created a session; retry after its status becomes available instead of starting a duplicate", m.Name)}
+	}
 	attachExisting := func(sid, agent string) (json.RawMessage, bool, error) {
 		reopened, run, ok, err := s.reopenFailedTodo(ctx, cur.ID, *cur.DoneAt)
 		if err != nil {
@@ -2190,12 +2240,29 @@ func (s *Service) reconcileBeforeManualRetry(ctx context.Context, planID string,
 			}
 			return nil, false, err
 		}
+		// Adoption confirms the same logical start; do not leave its original placement pending/failed.
+		var confirmed *placement
+		if err := s.patchPlanTask(ctx, planID, index, func(pt *PlanTask) {
+			if pt.TodoID != cur.ID || pt.Placement == nil || pt.Placement.Status == placementStatusChosen {
+				return
+			}
+			cp := *pt.Placement
+			cp.Candidates = pt.Placement.cloneCandidates()
+			cp.markChosen(m.ID, sid)
+			pt.Placement = &cp
+			confirmed = pt.Placement
+		}); err != nil {
+			s.logf("plan %s: confirm manual retry adoption placement: %v", planID, err)
+		}
+		if confirmed != nil {
+			s.savePlacement(ctx, confirmed)
+		}
 		s.logf("task %s: manual retry adopted existing live session %s/%s instead of launching a duplicate", cur.ID, m.ID, sid)
 		view, err := s.todoView(ctx, cur.ID)
 		return view, true, err
 	}
 
-	if opID := cmp.Or(t.StartOpID, t.HandoffID); opID != "" {
+	if opID != "" {
 		if st, ok := s.queryStartOpStatus(ctx, m.ID, opID); ok {
 			switch st.State {
 			case proto.StartStatusPending:
@@ -2216,11 +2283,11 @@ func (s *Service) reconcileBeforeManualRetry(ctx context.Context, planID string,
 
 	list, err := s.sessions(ctx, m.ID)
 	if err != nil {
-		return nil, false, nil
+		return unresolvedRefusal()
 	}
 	linked, ok := s.openTodoSessionIDs(ctx, m.ID)
 	if !ok {
-		return nil, false, nil
+		return unresolvedRefusal()
 	}
 	// Exact creation_id reconciliation applies to both dedicated and shared workspaces
 	// so a late session created for this to-do in a shared checkout is never duplicated.
@@ -2232,6 +2299,9 @@ func (s *Service) reconcileBeforeManualRetry(ctx context.Context, planID string,
 			return nil, false, retryRefused{fmt.Errorf("a previous start already created session %s on %s; inspect or stop it before starting on %s", c.SessionID, m.Name, with.launcher)}
 		}
 		return attachExisting(c.SessionID, c.Agent)
+	}
+	if unresolved {
+		return unresolvedRefusal()
 	}
 	if !t.hasDedicatedTaskWorkspace() || strings.TrimSpace(t.Cwd) == "" {
 		return nil, false, nil

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -352,6 +353,70 @@ func TestReportSignalIDs(t *testing.T) {
 	}
 	if (superviseSignal{Todo: "todo_1", Kind: sigIdle}).id() != "todo_1|idle" {
 		t.Fatal("other signals' ids changed")
+	}
+}
+
+func TestReportProgressReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		name, status, state string
+		pendingDigest       bool
+	}{
+		{name: "idle", status: proto.StatusDone, state: proto.StateIdle},
+		{name: "working", status: proto.StatusWorking, state: proto.StateWorking},
+		{name: "scheduled digest", status: proto.StatusDone, state: proto.StateIdle, pendingDigest: true},
+		{name: "status omitted"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f := newQuietServiceTimed(t, nil, heldSuperviseTimings())
+			f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true,
+				Status: tc.status, State: tc.state})
+			todo := reportingTask(t, s)
+			var wantPending []string
+			if tc.pendingDigest {
+				reportAs(t, s, `{"kind":"question","text":"Which target should I use?"}`)
+				wantPending = []string{sigReport + ":" + upReportQuestion}
+			}
+
+			receipt := reportAs(t, s, `{"kind":"progress","text":"The first reviewer has voted."}`)
+			for _, want := range []string{"Noted for your supervisor", "task card only", "wake an idle supervisor",
+				`kind="done"`, `kind="blocked"`, `kind="question"`, "urgent=true"} {
+				if !strings.Contains(receipt, want) {
+					t.Errorf("receipt lacks %q: %s", want, receipt)
+				}
+			}
+			if p := progressOf(t, s, todo.ID); p.Kind != upReportProgress || p.Text != "The first reviewer has voted." {
+				t.Errorf("task card progress: %+v", p)
+			}
+			if got := pendingKinds(s, todo.ID); !slices.Equal(got, wantPending) {
+				t.Errorf("pending signals = %v, want %v", got, wantPending)
+			}
+			if got := f.notices(); len(got) != 0 {
+				t.Errorf("progress sent a notice: %q", got)
+			}
+			if got := s.queuedFor("conv1"); got != 0 {
+				t.Errorf("progress queued %d messages", got)
+			}
+		})
+	}
+}
+
+func TestReportProgressReceiptWithoutStoredSupervision(t *testing.T) {
+	s, f := reportingWithTask(t)
+	agentTasksOn(t, s)
+	res := s.agentTool(t.Context(), "box", "s1", "report_to_supervisor",
+		json.RawMessage(`{"kind":"progress","text":"Ran the checks.","urgent":false}`))
+	if res.IsError || !strings.Contains(res.Content[0].Text, "No progress was recorded on the task card") ||
+		!strings.Contains(res.Content[0].Text, "does not send a message") || strings.Contains(res.Content[0].Text, "sent as usual") {
+		t.Errorf("receipt for a reporting-only task: %+v", res)
+	}
+	if todo := onlyTodo(s); todo.Supervision != nil {
+		t.Errorf("reporting-only task gained a supervision ledger: %+v", todo.Supervision)
+	}
+	if got := f.noticesTo("lark1"); len(got) != 0 {
+		t.Errorf("progress sent a reporting notice: %q", got)
+	}
+	if got := s.queuedFor("lark1"); got != 0 {
+		t.Errorf("progress queued %d reporting notices", got)
 	}
 }
 

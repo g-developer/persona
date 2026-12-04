@@ -27,6 +27,7 @@ func TestClaudeStatusOverTheHost(t *testing.T) {
 		reply     = `{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"found it"}]},"uuid":"a2","parentUuid":"a1","timestamp":"{{T}}"}`
 		duration  = `{"type":"system","subtype":"turn_duration","uuid":"d1","parentUuid":"a2","durationMs":2000,"timestamp":"{{T}}"}`
 		interrupt = `{"type":"user","message":{"role":"user","content":"[Request interrupted by user]"},"uuid":"u2","timestamp":"{{T}}"}`
+		request   = `{"type":"api-request","timestamp":"{{T}}"}`
 		// Claude Code's metadata, rewritten in place while it is idle: no time of its own
 		title = `{"type":"ai-title","aiTitle":"fix the bug","sessionId":"x"}`
 	)
@@ -45,6 +46,8 @@ func TestClaudeStatusOverTheHost(t *testing.T) {
 		{"idle", "claude", proto.StatusIdle, "✳ fix", []string{prompt, toolUse}, 2 * time.Second, proto.StatusWorking},
 		{"unknown", "claude", proto.StatusUnknown, "", []string{prompt}, time.Second, proto.StatusWorking},
 		{"the turn finished", "claude", proto.StatusDone, "✳ fix", []string{prompt, toolUse, reply, duration}, 2 * time.Second, proto.StatusDone},
+		{"request after a finished turn", "claude", proto.StatusDone, "✳ fix", []string{prompt, toolUse, reply, duration, request}, time.Second, proto.StatusDone},
+		{"request with no known turn", "claude", proto.StatusIdle, "✳ fix", []string{request}, time.Second, proto.StatusIdle},
 		{"interrupted", "claude", proto.StatusDone, "✳ fix", []string{prompt, toolUse, interrupt}, 2 * time.Second, proto.StatusDone},
 		{"an open turn not written to for minutes", "claude", proto.StatusDone, "✳ fix", []string{prompt, toolUse}, 5 * time.Minute, proto.StatusDone},
 		{"a long tool call: the spinner in the title", "claude", proto.StatusDone, "◐ fix", []string{prompt, toolUse}, 5 * time.Minute, proto.StatusWorking},

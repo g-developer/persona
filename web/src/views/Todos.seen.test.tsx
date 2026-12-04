@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-// #5707: Got it on a Just finished row files the to-do under Done at once (before the hub answers), the hub keeps the mark
+// #5707: Got it on a Just finished row files the to-do under Check and close at once (before the hub answers), still open
+// and never under Done, since nobody closed it (#19378); the hub keeps the mark
 // (PUT …/seen) and the toast's Undo takes it off (DELETE). Opening a Just finished to-do and leaving it counts as seeing
 // it, without a word. A hub without `todo_seen` gets neither. Unfinished to-dos start open, above Just finished. Got it
 // sits at the end of the row's status line, not on a line of its own, and its press never opens the to-do (#6578). The
@@ -8,7 +9,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../i18n";
-import type { Todo } from "../lib/todos";
+import { todoID } from "../lib/ids-wire";
+import type { Todo, TodoBoardProjection } from "../lib/todos";
 
 vi.hoisted(() => {
   window.matchMedia = ((query: string) => ({
@@ -29,7 +31,7 @@ vi.mock("../lib/api", async (orig) => ({
   api: (path: string, init?: unknown) => api(path, init),
 }));
 
-const { getState } = await import("../lib/store");
+const { getState, reset } = await import("../lib/store");
 const { TodosView } = await import("./Todos");
 const { Toasts } = await import("../ui/atoms");
 
@@ -46,6 +48,11 @@ const notes: Todo = { id: "notes", title: "Write the release notes", origin: "co
   agents: [{ machine_id: "m", session_id: "notes" }] } as Todo;
 const noteSession = { machine_id: "m", session_id: "notes", state: "unread", status: "idle", updated_at: iso(3_600_000) };
 const nas: Todo = { id: "nas", title: "Back up the NAS", created_at: iso(7_200_000), updated_at: iso(3_600_000), done_at: null, agents: [] } as Todo;
+const delivered = {
+  ...notes,
+  done_at: notes.updated_at,
+  view: { phase: "needs_you", section: "needs_you", reason: "finished_unseen", since: notes.updated_at, rank: 0 },
+} satisfies Todo;
 
 const seed = (patch: Record<string, unknown>) => Object.assign(getState() as unknown as Record<string, unknown>, patch);
 const before = { ...getState() };
@@ -56,14 +63,29 @@ async function render(features: string[], selectedId?: string, items: Todo[] = [
   await flush();
 }
 
+async function renderProjected(todo: Todo, selectedId?: string, key: "needs_you" | "pending_review" = "needs_you") {
+  const board: TodoBoardProjection = {
+    status_groups: [{ key, total_count: 1, visible_count: 1, entries: [{ todo_id: todoID(todo.id) }] }],
+    direction_groups: [],
+    sidebar_tree: [],
+    counts: { needs_you: 0, pending_review: 0, waiting: 0, can_wait: 0, in_progress: 0,
+      todo: 0, someday: 0, done: 0, cancelled: 0, open_total: 1, [key]: 1 },
+  };
+  seed({ assistant: { machine_id: "m", main: "main", conversations: [], todos_v2: true }, todoBoard: board });
+  await render(["todo_view", "todo_seen"], selectedId, [todo]);
+}
+
 beforeEach(() => {
   api.mockReset();
   api.mockImplementation(async (path: string, init?: unknown) => {
     const method = (init as { method?: string } | undefined)?.method;
     if (path === "/todos/notes/seen") {
       const current = getState().todos.find((x) => x.id === "notes") ?? notes;
-      return { todo: { ...current, seen_at: method === "PUT" ? new Date().toISOString() : undefined } };
+      const seen = method === "PUT";
+      return { todo: { ...current, seen_at: seen ? new Date().toISOString() : undefined,
+        ...(current.view && { view: { ...current.view, seen } }) } };
     }
+    if (path === "/todos") return { todos: getState().todos, board: getState().todoBoard };
     return {};
   });
   host = document.createElement("div");
@@ -74,6 +96,7 @@ afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
   document.body.innerHTML = "";
+  reset();
   seed(before);
 });
 
@@ -88,7 +111,7 @@ describe("seen to-dos (#5707)", () => {
     expect(section("other")?.querySelector("button[aria-expanded]")?.getAttribute("aria-expanded")).toBe("true");
   });
 
-  it("Got it files the row under Done at once, the hub keeps it, and Undo puts it back", async () => {
+  it("Got it files the row under Check and close at once, open, the hub keeps it, and Undo puts it back", async () => {
     await render(["todo_seen"]);
     const gotIt = section("just_done")!.querySelector<HTMLButtonElement>("[data-testid=todo-seen]")!;
     expect(gotIt.textContent).toBe(t("todos.seen"));
@@ -103,9 +126,13 @@ describe("seen to-dos (#5707)", () => {
     const beforeClick = said();
     await act(async () => gotIt.click());
     expect(said()).toBe(beforeClick);
-    // moved before the hub's answer is in
+    // moved before the hub's answer is in: open, in Check and close, and not in Done
     expect(section("just_done")).toBeNull();
-    expect(section("done")?.getAttribute("data-todos")).toBe("1");
+    expect(section("check")?.getAttribute("data-todos")).toBe("1");
+    expect(section("check")?.querySelector("[data-testid=todo-triage-row][data-id=notes]")).not.toBeNull();
+    expect(section("done")).toBeNull();
+    // the header still counts it open, with the other open to-do, and nothing done
+    expect(host.querySelector("[data-testid=todos-summary]")?.textContent).toBe(t("todos.summary_triage", { open: 2, parked: 0, shelved: 0, done: 0, cancelled: 0 }));
     await act(async () => release());
     await flush();
     expect(seenCalls("PUT")).toHaveLength(1);
@@ -141,7 +168,7 @@ describe("seen to-dos (#5707)", () => {
     expect(location.search).toBe("");
     await act(async () => gotIt.click());
     expect(location.search).toBe("");
-    expect(section("done")?.getAttribute("data-todos")).toBe("1");
+    expect(section("check")?.getAttribute("data-todos")).toBe("1");
     // the row under it does open a to-do on a click
     await act(async () => section("other")!.querySelector<HTMLElement>("[data-id=nas] [data-testid=todo-row-open]")!.click());
     expect(location.search).toBe("?id=nas");
@@ -201,7 +228,7 @@ describe("seen to-dos (#5707)", () => {
     const supervised = { ...notes, supervision: { supervisor: "main", state: "pending_review" } } as Todo;
     await render(["todo_seen"], "notes", [supervised, nas]);
     expect(section("just_done")?.querySelector("[data-id=notes]")).not.toBeNull();
-    // Got it would promise "Moved to Done", but Seen is not acceptance (#5732).
+    // Got it would promise "Moved to Check and close", but Seen is not acceptance (#5732).
     expect(section("just_done")?.querySelector("[data-testid=todo-seen]")).toBeNull();
     await act(async () => root.render(<><TodosView /><Toasts /></>));
     await flush();
@@ -216,5 +243,95 @@ describe("seen to-dos (#5707)", () => {
     await act(async () => root.render(<><TodosView /><Toasts /></>));
     await flush();
     expect(api.mock.calls.filter(([path]) => path.endsWith("/seen"))).toHaveLength(0);
+  });
+});
+
+describe("seen to-dos with a server board", () => {
+  const row = () => host.querySelector<HTMLElement>("[data-todo=notes]")!;
+  const gotIt = () => row().querySelector<HTMLButtonElement>("[data-testid=todo-seen]");
+  const markSeenMenuItem = async () => {
+    await act(async () => row().querySelector<HTMLButtonElement>("[data-testid=todo-row-menu-btn]")!.click());
+    await flush();
+    expect(document.querySelector("[role=menu]")).not.toBeNull();
+    return [...document.querySelectorAll<HTMLButtonElement>("[role=menuitem]")]
+      .find((item) => item.textContent?.trim() === t("todos.v2_menu_mark_seen"));
+  };
+  const leave = async () => {
+    await act(async () => root.render(<><TodosView /><Toasts /></>));
+    await flush();
+  };
+
+  it("offers Got it on an unread delivery in Needs you and saves the mark", async () => {
+    await renderProjected(delivered);
+    expect(section("waiting")?.contains(row())).toBe(true);
+    expect(row().textContent).toContain(t("todos.completed_unread"));
+    expect(gotIt()?.textContent).toBe(t("todos.seen"));
+    await act(async () => gotIt()!.click());
+    expect(seenCalls("PUT")).toHaveLength(1);
+    expect(gotIt()).toBeNull();
+  });
+
+  it("marks an unread delivery in Needs you from its row menu", async () => {
+    await renderProjected(delivered);
+    const markSeen = await markSeenMenuItem();
+    expect(markSeen).toBeDefined();
+    await act(async () => markSeen!.click());
+    expect(seenCalls("PUT")).toHaveLength(1);
+  });
+
+  it("marks an unread delivery in Needs you quietly only after leaving it", async () => {
+    await renderProjected({
+      ...delivered, done_by: "review", supervision: { supervisor: "main", state: "accepted" },
+    }, "notes");
+    const confirmations = () => (document.body.textContent ?? "").split(t("todos.seen_acknowledged")).length;
+    const beforeLeaving = confirmations();
+    expect(seenCalls("PUT")).toHaveLength(0);
+    await leave();
+    expect(seenCalls("PUT")).toHaveLength(1);
+    expect(confirmations()).toBe(beforeLeaving);
+  });
+
+  it.each([
+    ["already seen", { ...delivered, view: { ...delivered.view, seen: true } }],
+    ["seen with a stale view", { ...delivered, seen_at: delivered.view.since }],
+    ["waiting on a decision", { ...notes, view: { ...delivered.view, reason: "owner_decides" } }],
+  ] satisfies [string, Todo][])("offers no Seen action and writes no receipt for a row %s", async (_label, todo) => {
+    await renderProjected(todo, "notes");
+    expect(gotIt()).toBeNull();
+    expect(await markSeenMenuItem()).toBeUndefined();
+    await leave();
+    expect(seenCalls("PUT")).toHaveLength(0);
+  });
+
+  it("keeps filing actions off a supervised delivery awaiting acceptance", async () => {
+    await renderProjected({
+      ...delivered, done_at: null, supervision: { supervisor: "main", state: "pending_review" },
+    });
+    expect(gotIt()).toBeNull();
+    expect(await markSeenMenuItem()).toBeUndefined();
+  });
+
+  it("does not mark seen from a pending-review group while the view reports ongoing work", async () => {
+    await renderProjected({
+      ...notes, view: { phase: "working", section: "working", reason: "persona_working", rank: 0 },
+    }, "notes", "pending_review");
+    expect(section("just_done")?.contains(row())).toBe(true);
+    expect(gotIt()).toBeNull();
+    expect(await markSeenMenuItem()).toBeUndefined();
+    await leave();
+    expect(seenCalls("PUT")).toHaveLength(0);
+  });
+
+  it("does not send another receipt when the delivery is marked seen elsewhere while open", async () => {
+    await renderProjected(delivered, "notes");
+    await renderProjected({ ...delivered, view: { ...delivered.view, seen: true } }, "notes");
+    await leave();
+    expect(seenCalls("PUT")).toHaveLength(0);
+  });
+
+  it("checks the latest receipt when a delivery is marked seen as its detail closes", async () => {
+    await renderProjected(delivered, "notes");
+    await renderProjected({ ...delivered, view: { ...delivered.view, seen: true } });
+    expect(seenCalls("PUT")).toHaveLength(0);
   });
 });

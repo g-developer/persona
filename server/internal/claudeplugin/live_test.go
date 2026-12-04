@@ -71,6 +71,16 @@ func TestLiveClaudeCLI(t *testing.T) {
 	if st := step(OpInstall, proto.ClaudePluginInstalled); st.Version != "0.3.0" {
 		t.Fatalf("install %+v", st)
 	}
+	m.Bundle = bundle(t, "0.1.0")
+	if st := step(OpCheck, proto.ClaudePluginInstalled); st.Version != "0.3.0" || st.Changed {
+		t.Fatalf("older node check %+v", st)
+	}
+	if err := (cli{run: run, exe: exe, dir: dir}).do(ctx, "plugin", "disable", id); err != nil {
+		t.Fatalf("disable: %v", err)
+	}
+	if st := step(OpInstall, proto.ClaudePluginInstalled); st.Version != "0.3.0" || !st.Changed {
+		t.Fatalf("older node enable %+v", st)
+	}
 	step(OpUninstall, proto.ClaudePluginNotInstalled)
 	var settings map[string]any
 	b, err := os.ReadFile(filepath.Join(dir, "settings.json"))

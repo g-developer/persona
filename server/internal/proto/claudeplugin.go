@@ -42,8 +42,8 @@ type ClaudePluginDir struct {
 
 // ClaudePlugin states.
 const (
-	ClaudePluginInstalled     = "installed"      // installed, enabled, the bundled version
-	ClaudePluginOutdated      = "outdated"       // installed and enabled, another version than the bundled one
+	ClaudePluginInstalled     = "installed"      // installed, enabled and up to date for this node
+	ClaudePluginOutdated      = "outdated"       // installed and enabled, needs an update
 	ClaudePluginDisabled      = "disabled"       // installed, turned off in Claude Code
 	ClaudePluginNotInstalled  = "not_installed"  // not installed
 	ClaudePluginError         = "error"          // the last check failed (Error says why)

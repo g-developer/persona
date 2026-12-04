@@ -2,7 +2,7 @@ import { memo, useContext, useId, useLayoutEffect, useState, type MouseEvent, ty
 import { formatDate, t } from "../../../i18n";
 import { useStore } from "../../../lib/store";
 import { reviewBadge } from "../../../lib/supervision";
-import { cancellationReason, seenCanFile } from "../../../lib/todo-details";
+import { cancellationReason, isFinishedUnseen, seenCanFile } from "../../../lib/todo-details";
 import {
   isDeliveredUnseen,
   isPersonalSlimRow,
@@ -61,7 +61,7 @@ interface TodoGoalRowControl {
 }
 
 const SLIM_CUE_TONE: Record<SlimCueTone, string> = {
-  attention: "text-attention font-medium",
+  attention: "text-status-needs-ink font-medium",
   red: "text-red",
   green: "text-green",
   orange: "text-orange",
@@ -133,6 +133,7 @@ export const TodoListItem = memo(function TodoListItem({
 }) {
   const { status, dotState, activeCount } = view;
   const effectiveSection = section ?? view.section;
+  const showSeenAction = Boolean(onSeen) && isFinishedUnseen(todo, effectiveSection) && seenCanFile(todo);
   const parkedRow = effectiveSection === "parked";
   // the PR it waits on: its current one, or an earlier one still open (#7935)
   const wait = (slim ? todo.primary_wait : undefined) ?? todo.wait;
@@ -179,8 +180,14 @@ export const TodoListItem = memo(function TodoListItem({
       className="absolute inset-0 cursor-pointer rounded-[inherit] focus-visible:outline-2 focus-visible:outline-accent"
     />
   );
-  // Its menu (#4429): a right click opens it at the pointer, the menu key and Shift+F10 on the row
-  const menu = onMenu && !bulk ? contextMenuProps((at) => onMenu(todo, at, open)) : undefined;
+  // Its menu (#4429): a right click opens it at the pointer, the menu key and Shift+F10 on the row; while selecting
+  // (the owner, 2026-12-03), a right click picks the row and opens what the selection bar does, for all picked
+  const menu = bulk
+    ? contextMenuProps((at) => {
+      if (!bulk.selected) bulkStore?.toggle(todo.id);
+      bulkStore?.openMenu?.(at);
+    })
+    : onMenu ? contextMenuProps((at) => onMenu(todo, at, open)) : undefined;
   const reorganizeRegistry = useContext(ReorganizeVisibilityContext);
   useLayoutEffect(() => {
     if (!onToggleReorganize || !reorganizeRegistry) return;
@@ -317,7 +324,7 @@ export const TodoListItem = memo(function TodoListItem({
                 <Icon name="bell" size={11} stroke={2} />
               </span>
             )}
-            {effectiveSection === "just_done" && seenCanFile(todo) && !todo.view?.seen && onSeen && (
+            {showSeenAction && onSeen && (
               <span className="relative z-10">
                 <SeenButton onClick={() => onSeen(todo.id)} />
               </span>
@@ -378,7 +385,6 @@ export const TodoListItem = memo(function TodoListItem({
       orange: "text-orange font-medium",
       muted: "text-ink-3",
     };
-    const showSeenAction = effectiveSection === "just_done" && seenCanFile(todo) && !todo.view?.seen && Boolean(onSeen);
     const showRestoreAction = section === "shelved" && Boolean(onRestore);
     const line2Budget = selectSlimLine2Badges(
       {
@@ -406,13 +412,13 @@ export const TodoListItem = memo(function TodoListItem({
           ) : null;
         case "goal_blocked":
           return goalSummary && goalSummary.blockedCount > 0 ? (
-            <span key="goal_blocked" data-testid="todo-goal-blocked" className={cx("shrink-0 truncate whitespace-nowrap font-medium text-attention", badgeMaxClass)}>
+            <span key="goal_blocked" data-testid="todo-goal-blocked" className={cx("shrink-0 truncate whitespace-nowrap font-medium text-status-needs-ink", badgeMaxClass)}>
               {t("todos.goal_blocked", { count: goalSummary.blockedCount })}
             </span>
           ) : null;
         case "child_needs_you":
           return !goalSummary && childSummary && childSummary.needs_you > 0 ? (
-            <span key="child_needs_you" data-testid="todo-child-summary-needs-you" className={cx("shrink-0 truncate whitespace-nowrap font-medium text-attention", badgeMaxClass)}>
+            <span key="child_needs_you" data-testid="todo-child-summary-needs-you" className={cx("shrink-0 truncate whitespace-nowrap font-medium text-status-needs-ink", badgeMaxClass)}>
               {t("todos.goal_blocked", { count: childSummary.needs_you })}
             </span>
           ) : null;
@@ -680,7 +686,6 @@ export const TodoListItem = memo(function TodoListItem({
   // bold where the row asks for the user: the sidebar's To-dos badge counts it, it needs them, its work is unread
   const emphasis = open && (Boolean(view.owner) || dotState === "needs_you" || dotState === "unread");
   const urgent = view.urgentLine && !parkedRow && todo.wait == null;
-  const seenAction = effectiveSection === "just_done" && seenCanFile(todo) && !todo.view?.seen && Boolean(onSeen);
   const review = !todo.done_at && Boolean(reviewBadge(todo));
   const dueWords = due && t(overdue ? "todos.was_due" : "todos.due", { when: due });
   const statusLine = !parkedRow && (
@@ -731,7 +736,7 @@ export const TodoListItem = memo(function TodoListItem({
       </span>
     ),
   ].filter(Boolean);
-  const line2 = parts.length > 0 || seenAction || review;
+  const line2 = parts.length > 0 || showSeenAction || review;
 
   return (
     <div
@@ -827,7 +832,7 @@ export const TodoListItem = memo(function TodoListItem({
         <div className={line2 ? "mt-0.5 flex min-w-0 items-center gap-1.5 text-label text-ink-3" : "sr-only"} data-testid="todo-row-line2">
           {!stateShown && statusLine}
           {parts.flatMap((part, i) => (i === 0 ? [part] : [<span key={`dot${i}`} aria-hidden className="shrink-0">·</span>, part]))}
-          {seenAction && onSeen ? (
+          {showSeenAction && onSeen ? (
             <span className="relative z-10 ml-auto flex shrink-0 items-center gap-1.5">
               {!todo.done_at && <ReviewBadge todo={todo} />}
               <SeenButton onClick={() => onSeen(todo.id)} />

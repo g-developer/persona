@@ -90,6 +90,9 @@ export function buildDispatchedTasksModel({
     if (s.todo?.id) return todoById.get(s.todo.id);
     const rev = todoByAgentKey.get(sessionKey(s));
     if (rev) return rev;
+    // Ordinary local sessions (`started_by_persona === false`) without structured Todo linkage stay in "Local"
+    // even if their prompt/title mentions a `todo_<hex>` ID.
+    if (s.started_by_persona === false) return undefined;
     const explicitId = /\b(todo_[a-f0-9]+)\b/i.exec(s.title ?? "")?.[1];
     if (explicitId && todoById.has(explicitId)) return todoById.get(explicitId);
     if (!isAtsTaskSession(s) || !s.title) return undefined;

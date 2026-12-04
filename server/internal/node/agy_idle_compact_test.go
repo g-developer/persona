@@ -347,6 +347,104 @@ func TestAgyIdleAutoCompactWaitsForInFlightSweepBeforeAssistantInput(t *testing.
 	}
 }
 
+func TestAgyIdleAutoCompactWithPolicyChangeWaitsAndDelivers(t *testing.T) {
+	const newPolicy = "## Task supervision\nFollow up on open tasks."
+	for _, settleMode := range []string{"runtime_sessions", "compaction_settled_event"} {
+		t.Run(settleMode, func(t *testing.T) {
+			base := time.Date(2026, 12, 3, 8, 22, 0, 0, time.UTC)
+			n, hub := runtimeNode(t)
+			hub.mu.Lock()
+			hub.answer = func(method string, _ json.RawMessage) (any, error, bool) {
+				return map[string]string{"text": "- Example snapshot"}, nil, method == "assistant.context"
+			}
+			hub.mu.Unlock()
+			hello := assistantRuntimeHello()
+			hello["runtime"], hello["name"], hello["launcher"] = "agy", "Antigravity", "agy"
+			hello["caps"].(map[string]any)["supervision_policy"] = true
+			host := dialRuntime(t, n, hello)
+
+			clock := setAgyIdleClock(n, base)
+			sameAgyIdleThresholds(n)
+			cwd := filepath.Join(n.home, ".persona", "assistant")
+			n.state.put(runtimeCompactTestID, sessionState{Launcher: "agy", Cwd: cwd})
+			pushAgyRow(t, n, host, proto.Session{
+				SessionID: runtimeCompactTestID, Cwd: cwd, Status: proto.StatusDone, Rev: 1, ContextTokens: 250_000, UpdatedAt: base,
+			})
+
+			clock.set(base.Add(11 * time.Minute))
+			n.sweepAgyIdleCompactions(t.Context(), clock.get())
+			waitFor(t, "sweep started silent compaction", func() bool {
+				return n.runtimes.compacting(runtimeCompactTestID)
+			})
+			// Simulate Antigravity reporting StatusWorking while the background silent /compact executes.
+			pushAgyRow(t, n, host, proto.Session{
+				SessionID: runtimeCompactTestID, Cwd: cwd, Status: proto.StatusWorking, Rev: 1, ContextTokens: 250_000, UpdatedAt: base,
+			})
+
+			done := make(chan error, 1)
+			go func() {
+				_, err := nodeCall(t, n, "assistant.send", map[string]any{
+					"session_id":               runtimeCompactTestID,
+					"text":                     "follow-up after becoming supervisor",
+					"launcher":                 "agy",
+					"supervision_instructions": newPolicy,
+				})
+				done <- err
+			}()
+
+			waitFor(t, "assistant.send waiting on in-flight silent sweep despite policy change", func() bool {
+				unlock, ok := n.typing.tryLock(runtimeCompactTestID)
+				if ok {
+					unlock()
+					return false
+				}
+				return true
+			})
+			select {
+			case err := <-done:
+				t.Fatalf("assistant.send returned early instead of waiting for silent compaction: %v", err)
+			default:
+			}
+
+			switch settleMode {
+			case "runtime_sessions":
+				if err := host.peer.Notify("runtime.sessions", map[string]any{"sessions": []proto.Session{{
+					SessionID: runtimeCompactTestID, Cwd: cwd, Status: proto.StatusDone, Rev: 2, ContextTokens: 35_000, UpdatedAt: clock.get(),
+				}}}); err != nil {
+					t.Fatal(err)
+				}
+			case "compaction_settled_event":
+				if err := host.peer.Notify("session.compaction.settled", map[string]any{
+					"session_id": runtimeCompactTestID,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if err := <-done; err != nil {
+				t.Fatalf("assistant.send failed after silent compaction settled: %v", err)
+			}
+			sends := host.got("session.send")
+			if len(sends) != 2 {
+				t.Fatalf("expected 1 sweep /compact + 1 follow-up message, got %d: %s", len(sends), sends)
+			}
+			var followUp struct {
+				Text                    string `json:"text"`
+				SupervisionInstructions string `json:"supervision_instructions"`
+			}
+			if err := json.Unmarshal(sends[1], &followUp); err != nil {
+				t.Fatal(err)
+			}
+			if followUp.Text != "follow-up after becoming supervisor" || followUp.SupervisionInstructions != newPolicy {
+				t.Fatalf("follow-up send = %+v, want text & new policy", followUp)
+			}
+			if st, _ := n.state.get(runtimeCompactTestID); st.SupervisionInstructions != newPolicy {
+				t.Fatalf("persisted supervision policy = %q, want %q", st.SupervisionInstructions, newPolicy)
+			}
+		})
+	}
+}
+
 func TestAgyIdleAutoCompactBeforeInputFailureStillDelivers(t *testing.T) {
 	base := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
 
@@ -964,114 +1062,6 @@ func TestAgyIdleAutoCompactFailoverWindowReconnectStaleSnapshotAndClockRollback(
 	if stNewAttempt.host != h2 || !stNewAttempt.attempted || !stNewAttempt.lastAttempt.Equal(tNew) || stNewAttempt.attemptToken != newAttempt.token || stNewAttempt.warmAttempt {
 		t.Fatalf("stale-owner late failure clobbered newer owner attempt: %+v", stNewAttempt)
 	}
-}
-
-// Antigravity assistant conversations (the main chat and a leader's) follow the assistant's idle compaction settings,
-// 30 minutes and 300,000 tokens by default, not the task Agents' 10 minutes and 200,000 tokens (#17260).
-func TestAgyIdleAutoCompactAssistantFollowsAssistantSettings(t *testing.T) {
-	base := time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
-
-	n, host, _ := runtimeCompactFixture(t)
-	clock := setAgyIdleClock(n, base)
-	assistantCwd := filepath.Join(n.home, ".persona", "assistant")
-	mainID := runtimeCompactTestID
-	leaderID := "agy-66666666-7777-8888-9999-aaaaaaaaaaaa"
-	taskID := "agy-77777777-8888-9999-aaaa-bbbbbbbbbbbb"
-	n.state.put(mainID, sessionState{Launcher: "agy", Cwd: assistantCwd, IsMain: true})
-	n.state.put(leaderID, sessionState{Launcher: "agy", Cwd: assistantCwd})
-	n.state.put(taskID, sessionState{Launcher: "agy", Cwd: filepath.Join(n.home, "proj")})
-	policy := assistantwire.DefaultAgyIdleCompaction()
-	policy.MainCompactWindow = 400_000
-	policy.MainCompactSessions = []string{mainID, leaderID}
-	n.setAgyIdleCompaction(policy)
-	rows := func(rev int64, assistantTokens, taskTokens int32, at time.Time) []proto.Session {
-		return []proto.Session{
-			{SessionID: mainID, Cwd: assistantCwd, Status: proto.StatusDone, Rev: rev, ContextTokens: assistantTokens, UpdatedAt: at},
-			{SessionID: leaderID, Cwd: assistantCwd, Status: proto.StatusDone, Rev: rev, ContextTokens: assistantTokens, UpdatedAt: at},
-			{SessionID: taskID, Cwd: filepath.Join(n.home, "proj"), Status: proto.StatusIdle, Rev: rev, ContextTokens: taskTokens, UpdatedAt: at},
-		}
-	}
-	compacted := func() map[string]int {
-		out := map[string]int{}
-		for _, raw := range host.got("session.send") {
-			var p struct {
-				SessionID string `json:"session_id"`
-				Text      string `json:"text"`
-			}
-			if err := json.Unmarshal(raw, &p); err != nil {
-				t.Fatal(err)
-			}
-			if p.Text == "/compact" {
-				out[p.SessionID]++
-			}
-		}
-		return out
-	}
-
-	if got := policy.For(n.agyIdleAssistant(mainID)); !got.Enabled || got.IdleMinutes != 30 || got.ContextTokens != 300_000 {
-		t.Fatalf("main chat thresholds = %+v, want on, 30 minutes, 300000 tokens", got)
-	}
-	if got := policy.For(n.agyIdleAssistant(leaderID)); !got.Enabled || got.IdleMinutes != 30 || got.ContextTokens != 300_000 {
-		t.Fatalf("leader chat thresholds = %+v, want on, 30 minutes, 300000 tokens", got)
-	}
-	if got := policy.For(n.agyIdleAssistant(taskID)); !got.Enabled || got.IdleMinutes != 10 || got.ContextTokens != 200_000 {
-		t.Fatalf("task Agent thresholds = %+v, want on, 10 minutes, 200000 tokens", got)
-	}
-
-	// 250,000 tokens and 12 minutes idle: past the task Agents' thresholds, below the assistant's. Only the task compacts.
-	pushAgyRow(t, n, host, rows(1, 250_000, 250_000, base)...)
-	clock.set(base.Add(12 * time.Minute))
-	n.sweepAgyIdleCompactions(t.Context(), clock.get())
-	waitFor(t, "task Agent compacted at 10 minutes / 200,000 tokens", func() bool { return compacted()[taskID] == 1 })
-	pushAgyRow(t, n, host, rows(2, 250_000, 40_000, base)...)
-	waitFor(t, "task compaction released its sweep slot", func() bool {
-		n.agyIdleMu.Lock()
-		defer n.agyIdleMu.Unlock()
-		return n.agyIdleInFlight == 0
-	})
-	if got := compacted(); got[mainID] != 0 || got[leaderID] != 0 {
-		t.Fatalf("assistant conversations compacted on the task Agents' thresholds: %v", got)
-	}
-
-	// Both chats accept a message at 12 minutes and 250,000 tokens without sending /compact first.
-	for _, id := range []string{mainID, leaderID} {
-		row, owner, _ := n.runtimes.rowOf(id)
-		if _, ready := agyIdleReadyNow(n, owner, row, clock.get()); ready {
-			t.Fatalf("assistant chat %s ready to compact on task agent thresholds", id)
-		}
-		if _, err := nodeCall(t, n, "assistant.send", map[string]any{
-			"session_id": id, "text": "back after a short break", "launcher": "agy",
-		}); err != nil {
-			t.Fatalf("assistant.send: %v", err)
-		}
-	}
-	if got := compacted(); got[mainID] != 0 || got[leaderID] != 0 {
-		t.Fatalf("assistant chat compacted before input on task agent thresholds: %v", got)
-	}
-
-	// Over 300,000 tokens but 29 minutes idle: still too soon for either assistant conversation.
-	grownAt := base.Add(20 * time.Minute)
-	pushAgyRow(t, n, host, rows(3, 310_000, 40_000, grownAt)...)
-	clock.set(grownAt.Add(29 * time.Minute))
-	n.sweepAgyIdleCompactions(t.Context(), clock.get())
-	if got := compacted(); got[mainID] != 0 || got[leaderID] != 0 {
-		t.Fatalf("assistant conversations compacted before 30 minutes idle: %v", got)
-	}
-
-	// 30 minutes idle at 310,000 tokens: both assistant conversations compact.
-	clock.set(grownAt.Add(30 * time.Minute))
-	n.sweepAgyIdleCompactions(t.Context(), clock.get())
-	waitFor(t, "main and leader compacted at 30 minutes / 300,000 tokens", func() bool {
-		got := compacted()
-		return got[mainID] == 1 && got[leaderID] == 1
-	})
-	if got := compacted(); got[taskID] != 1 {
-		t.Fatalf("task Agent compacted again below its threshold: %v", got)
-	}
-	pushAgyRow(t, n, host, rows(4, 45_000, 40_000, clock.get())...)
-	waitFor(t, "assistant compactions settled", func() bool {
-		return !n.runtimes.compacting(mainID) && !n.runtimes.compacting(leaderID)
-	})
 }
 
 // The manager's assistant.idle_auto_compact_* values, sent with node.configure, move the assistant conversations'

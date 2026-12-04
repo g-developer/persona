@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // The section table already ran in state. This table translates the canonical sections to the existing list
@@ -109,6 +110,11 @@ func (r *reading) canonicalPlace() placement {
 		default:
 			p.Line = line(assistantwire.TodoLineKeyCompleted, "by", f.DoneBy)
 		}
+		// An unseen delivery reads as closed and unseen (row 6) for its first 24 hours. Then, or once seen, it is Done.
+		if state.Lifecycle == "delivered" && !p.Seen && r.now.Before(p.Since.Add(justFinishedFor)) {
+			p.Section, p.Reason = assistantwire.TodoListSectionJustFinished, assistantwire.TodoReasonClosedUnseen
+			p.NextChangeAt = p.Since.Add(justFinishedFor)
+		}
 	case "someday":
 		p.Line = line(assistantwire.TodoLineKeySomeday)
 		if until := f.SomedayUntil; until != nil && until.Before(somedayNoDate) {
@@ -200,9 +206,6 @@ func (r *reading) completionTime() time.Time {
 func (r *reading) canonicalAttention(p *placement) {
 	f, state := r.f, r.f.Canonical
 	switch {
-	case state.Lifecycle == "delivered":
-		p.Reason = assistantwire.TodoReasonFinishedUnseen
-		p.Line, p.Since = line(assistantwire.TodoLineKeyFinished), utc(r.completionTime())
 	case state.ExecutionState == "start_failed":
 		at := r.completionTime()
 		p.Reason = assistantwire.TodoReasonFailedStart
@@ -245,7 +248,20 @@ func (r *reading) canonicalWork(p *placement) {
 	case "idle", "running":
 		if externalRunActive(f) {
 			r.externalRunWorkLine(p)
-		} else if i := slices.IndexFunc(r.runs, func(rn run) bool { return rn.found }); i >= 0 {
+			return
+		}
+		i := slices.IndexFunc(r.runs, func(rn run) bool {
+			s := rn.s
+			if !rn.found || s.Status == proto.StatusOffline || s.State == proto.StateOffline {
+				return false
+			}
+			return s.Status == proto.StatusWorking || s.Starting || runningBackground(*s) ||
+				s.State == proto.StateWorking && s.Status != proto.StatusDone && s.Status != proto.StatusIdle
+		})
+		if i < 0 {
+			i = slices.IndexFunc(r.runs, func(rn run) bool { return rn.found })
+		}
+		if i >= 0 {
 			rn := r.runs[i]
 			p.Line = line(assistantwire.TodoLineKeyWorking, "run", rn.title(), "text", cmp.Or(rn.s.Activity, firstLine(rn.s.LastText)))
 			p.Since = utc(rn.since())

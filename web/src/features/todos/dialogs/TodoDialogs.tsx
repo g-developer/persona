@@ -2,7 +2,7 @@ import { TodoDirectionPicker } from "../../../components/TodoDirectionPicker";
 import { TodoParentPicker } from "../../../components/TodoParentPicker";
 import { t } from "../../../i18n";
 import { refreshTodos } from "../../../lib/store";
-import { seenCanFile } from "../../../lib/todo-details";
+import { isFinishedUnseen, seenCanFile } from "../../../lib/todo-details";
 import { eligibleParentTargets } from "../../../lib/todo-reorganize";
 import type { Todo } from "../../../lib/todos";
 import type { Machine } from "../../../lib/types";
@@ -18,7 +18,7 @@ import type { useTodoDialogs } from "./useTodoDialogs";
 import { applyDetailReorganize } from "./useTodoReorganize";
 
 export function TodoDialogs({
-  dialogs, owner, repositoryManager, todosV2, todos, machines, projection, seen, openFromList, toggleDone, onCreated,
+  dialogs, owner, repositoryManager, todosV2, todos, machines, projection, seen, openFromList, toggleDone, onCreated, selectRow,
 }: {
   dialogs: ReturnType<typeof useTodoDialogs>;
   owner: string;
@@ -31,6 +31,8 @@ export function TodoDialogs({
   openFromList: (id: string) => void;
   toggleDone: (todo: Todo, open?: boolean) => void;
   onCreated: (id: string) => void;
+  /** A row menu's "Select": selecting starts with that to-do picked (the list's selection; none: no such item). */
+  selectRow?: (id: string) => void;
 }) {
   const {
     newOpen, setNewOpen, newSlot, setNewSlot, openHandover, handoverTodo, handoverOpen, setHandoverOpen,
@@ -69,7 +71,7 @@ export function TodoDialogs({
             save: (patch) => void savePlan(menuTodo.id, patch),
             pickDue: () => setDueFor(menuTodo.id),
             handOver: () => openHandover(menuTodo.id),
-            ...(todosV2 && seenOn && sectionOf.get(menuTodo.id) === "just_done" && seenCanFile(menuTodo) && !menuTodo.view?.seen
+            ...(todosV2 && seenOn && isFinishedUnseen(menuTodo, sectionOf.get(menuTodo.id)) && seenCanFile(menuTodo)
               ? { markSeen: () => void onSeen(menuTodo.id) }
               : {}),
             ...(todosV2 && (reorganizeDirections.length > 0 || Boolean(menuTodo.direction_id))
@@ -79,6 +81,7 @@ export function TodoDialogs({
               ? { changeParent: () => setRowParentFor(menuTodo.id) }
               : {}),
             remove: () => askDelete(menuTodo.id),
+            ...(selectRow ? { select: () => selectRow(menuTodo.id) } : {}),
           })}
         />
       )}

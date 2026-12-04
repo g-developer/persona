@@ -100,6 +100,9 @@ func (s *Service) taskNoticeOfStart(ctx context.Context, t Todo, machine, state,
 	g := superviseSignal{Todo: t.ID, Machine: machine, Detail: text, At: time.Now()}
 	switch state {
 	case "failed":
+		if t.failedStart() && !s.noteFailedStartWake(ctx, t, g.At) {
+			return // the watch already told this failure
+		}
 		g.Kind, g.Key = sigFailed, text
 		g.Generation = g.At.UTC()
 		g.Launcher = s.failedStartLauncher(ctx, t)
@@ -134,6 +137,12 @@ func (s *Service) taskNoticeOfStart(ctx context.Context, t Todo, machine, state,
 // superviseJudged: supervised task t's agents all stopped after work since work, and the judge said c (err: it could
 // not). Finished: the task waits for review. Not finished: the supervisor hears it stopped short.
 func (s *Service) superviseJudged(ctx context.Context, t Todo, work time.Time, c taskDoneCheck, err error) {
+	if current, ok := s.todoNow(t.ID); ok {
+		if p := current.Supervision.parking(); p != nil && p.Evidence != nil && p.Evidence.Kind == "watch" {
+			return // A reply is not an observation of the watched condition.
+		}
+		t = current
+	}
 	if s.closedSince(t.ID, work) {
 		s.logf("task %s: closed since the work judged began: judged %s, dropped", t.ID, cmp.Or(c.Verdict, "with an error"))
 		return
@@ -144,23 +153,46 @@ func (s *Service) superviseJudged(ctx context.Context, t Todo, work time.Time, c
 	}
 	key := work.UTC().Format(time.RFC3339Nano)
 	if err == nil && c.Verdict == verdictDone {
-		if s.autoReviewBegin(ctx, t, work, c.Reason) {
-			return // the independent review first; it ends in rework or the wait for review (supervise_autoreview.go)
-		}
 		detail := c.Reason
+		guard := db.TodoSupervisionGuard{Run: c.run}
+		if s.reviewConfig(ctx).On() && t.Supervision != nil {
+			skip := whyReviewParked
+			if st != reviewParked {
+				var started bool
+				started, skip = s.autoReviewBegin(ctx, t, work, c.Reason, guard)
+				if started {
+					return // the independent review owns this judgment until it ends
+				}
+			}
+			if skip != "" {
+				detail = strings.TrimSpace(detail + "\n" + whyReviewSkip + skip)
+			}
+		}
 		closed := false
+		reviewHeld := false
 		v, _, uerr := s.updateSupervisionGuarded(ctx, t.ID, nil, func(v *Supervision) bool {
+			if p := v.parking(); p != nil && p.Evidence != nil && p.Evidence.Kind == "watch" {
+				reviewHeld = true
+				return false
+			}
 			if closed = s.closedSince(t.ID, work) || reviewClosedSince(v, work); closed {
 				return false // accepted or cancelled meanwhile: with the ledger's lock, so no review is undone
+			}
+			if v.State == reviewUserCheck {
+				reviewHeld = true
+				return false // An owner check may have started while evaluating review eligibility.
 			}
 			if v.state(t) == reviewPending && v.Waits == nil {
 				return false
 			}
 			v.State, v.Waits = reviewPending, nil
 			return true
-		}, db.TodoSupervisionGuard{Run: c.run})
+		}, guard)
 		if uerr != nil {
 			s.logf("task %s: pending review: %v", t.ID, uerr)
+			return
+		}
+		if reviewHeld {
 			return
 		}
 		if closed {
@@ -179,6 +211,14 @@ func (s *Service) superviseJudged(ctx context.Context, t Todo, work time.Time, c
 	}
 	if st == reviewNeedsUser || st == reviewParked {
 		return // the supervisor knows it waits: for the user, or parked until its time (parked.go)
+	}
+	if err == nil && c.Verdict != verdictNeedsUser && c.Verdict != verdictUnsure {
+		if err := s.settleSupervisedExecution(ctx, t.ID, c.run); err != nil {
+			if errors.Is(err, db.ErrTodoRunChanged) || errors.Is(err, db.ErrTodoNotFound) {
+				return // this stop belongs to work that is no longer current
+			}
+			s.logf("task %s: settle execution after judgment: %v", t.ID, err)
+		}
 	}
 	if v := t.Supervision; t.DoneAt == nil && (v.State == reviewAccepted || v.State == reviewCancelled) && c.Verdict != verdictNeedsUser {
 		// Closed by its review, open again only because its agent was sent more (taskWorking, #5892): what it did then
@@ -228,6 +268,21 @@ func (s *Service) superviseJudged(ctx context.Context, t Todo, work time.Time, c
 		detail += "）"
 	}
 	s.signal(superviseSignal{Todo: t.ID, Kind: sigIdle, Key: key, Detail: detail})
+}
+
+// The judgment paths confirm the agents stopped and hold completionMu against a new turn while settling.
+func (s *Service) settleSupervisedExecution(ctx context.Context, id string, run *db.TodoRun) error {
+	st, ok := s.store().(interface {
+		SettleTodoWork(context.Context, string, *db.TodoRun) (bool, error)
+	})
+	if !ok {
+		return nil
+	}
+	changed, err := st.SettleTodoWork(ctx, id, run)
+	if err == nil && changed {
+		s.todosChanged(ctx)
+	}
+	return err
 }
 
 // closedSince: task id is closed now (accepted, cancelled, closed by hand), or a review accepted or cancelled it after
@@ -348,6 +403,9 @@ func (s *Service) supervisedWorking(ctx context.Context, t Todo) {
 	var endedOwnerWaitKey string
 	var endedPendingReview bool
 	if _, _, err := s.updateSupervision(ctx, t.ID, func(v *Supervision) bool {
+		if p := v.parking(); p != nil && p.Evidence != nil && p.Evidence.Kind == "watch" {
+			return false // Agent activity cannot satisfy an external command watch.
+		}
 		if v.State != reviewPending && v.State != reviewParked && v.State != reviewTimedOut && v.State != reviewClosing && v.Waits == nil {
 			return false
 		}

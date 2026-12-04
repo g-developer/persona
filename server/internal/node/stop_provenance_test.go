@@ -212,20 +212,32 @@ func TestUnconfirmedAutomaticStopDoesNotGrantRecovery(t *testing.T) {
 }
 
 func TestRestartStatusDoesNotAuthorizeUnknownStopCause(t *testing.T) {
-	for _, cause := range []proto.StopCause{proto.StopUnknown, proto.StopUser, proto.StopIdle, proto.StopRestart, proto.StopCause("future")} {
-		t.Run(cause.String(), func(t *testing.T) {
+	for _, tt := range []struct {
+		cause  proto.StopCause
+		status string
+	}{
+		{proto.StopUnknown, proto.StatusInterrupted},
+		{proto.StopUser, proto.StatusOffline},
+		{proto.StopIdle, proto.StatusOffline},
+		{proto.StopRestart, proto.StatusInterrupted},
+		{proto.StopCause("future"), proto.StatusInterrupted},
+	} {
+		t.Run(tt.cause.String(), func(t *testing.T) {
 			n, _, home := herdrNode(t)
 			provenanceHerdr(n)
 			cwd := mkdir(t, filepath.Join(home, "project"))
 			n.state.put(sidA, sessionState{Launcher: "claude", Cwd: cwd, Pane: "w1:p1", AppMode: "plan",
-				StartedAt: n.bootAt.Add(-time.Hour), StopCause: cause})
+				StartedAt: n.bootAt.Add(-time.Hour), StopCause: tt.cause})
 			rows := []proto.Session{{SessionID: sidA, Agent: "claude", Host: proto.EngineHerdr, Status: proto.StatusOffline}}
 			n.markInterrupted(rows, map[string]bool{})
 			n.markStopped(&rows[0])
-			if rows[0].Status != proto.StatusInterrupted || rows[0].Capabilities == nil || rows[0].Capabilities.StopCause != cause {
+			if rows[0].Status != tt.status {
+				t.Errorf("status %q, want %q", rows[0].Status, tt.status)
+			}
+			if rows[0].Capabilities == nil || rows[0].Capabilities.StopCause != tt.cause {
 				t.Fatalf("restart display invented provenance: %+v", rows[0].Capabilities)
 			}
-			if st, _ := n.state.get(sidA); st.StopCause != cause || st.AppMode != "plan" {
+			if st, _ := n.state.get(sidA); st.StopCause != tt.cause || st.AppMode != "plan" {
 				t.Fatalf("restart classification changed authorization: %+v", st)
 			}
 		})

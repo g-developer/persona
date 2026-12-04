@@ -16,6 +16,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/closeout"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -1162,9 +1163,8 @@ func (s *Service) agentTool(ctx context.Context, machine, session, name string, 
 	return proto.TextResult("unknown tool "+name, true)
 }
 
-// reportToSupervisor turns agent machine/session's report into a signal for the supervisor of the task it works
-// for: in the next Supervision message (a question, a block or a finish soon: they are urgent). A question with urgent
-// false is no signal: it goes into the queue of questions that can wait (later.go) when a briefing will list it.
+// reportToSupervisor records the agent's progress on the task card and notifies its supervisor of a question, block or
+// finish. A question with urgent false goes into the queue of questions that can wait (later.go) when a briefing will list it.
 func (s *Service) reportToSupervisor(ctx context.Context, machine, session string, args json.RawMessage, now time.Time) (string, error) {
 	var a struct {
 		Kind     string                       `json:"kind"`
@@ -1179,6 +1179,7 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 		Phase    *assistantwire.TaskPhase     `json:"phase"`
 		Wait     *assistantwire.TaskWaitState `json:"wait_state"`
 		PR       string                       `json:"delivery_pr"`
+		Watch    *agentParkWatchRequest       `json:"watch"`
 	}
 	if err := json.Unmarshal(args, &a); err != nil {
 		return "", fmt.Errorf("arguments: %v", err)
@@ -1191,12 +1192,44 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 	if a.Kind == upReportBlocked {
 		fillReportedWaitTime(a.Wait)
 	}
+	// Only terminal wait reports infer a schedule; ordinary progress can quote dates.
+	if a.Wait == nil && (a.Phase == nil || *a.Phase == assistantwire.TaskPhaseWaiting) && (a.Kind == upReportBlocked || a.Kind == upReportDone) {
+		waiting := a.Text
+		if c, _, ok := closeout.ParseForWait(a.Text); ok {
+			waiting = c.Waiting
+			if strings.HasSuffix(waiting, "…") {
+				waiting = "" // A clipped declaration cannot authorize a wait.
+			}
+		}
+		if at, ok := reportedWaitDeadline(waiting, now, s.location(ctx)); ok && reportedTimedAction(waiting, now, s.location(ctx)) && !closeoutOwnPRWork.MatchString(waiting) && (a.Kind == upReportBlocked || reportedWaitIntent(waiting)) {
+			a.Wait = &assistantwire.TaskWaitState{WaitingOn: assistantwire.WaitDate,
+				Target: assistantwire.TaskWaitTarget{Kind: assistantwire.WaitTargetTime, Ref: at.Format(time.RFC3339)},
+				Reason: clipBytes(oneLine(waiting), 600), Until: at}
+		} else if deployment := reportedDeploymentWait(waiting); deployment != nil {
+			candidate := &assistantwire.TaskWaitState{WaitingOn: assistantwire.WaitExternal,
+				Target: assistantwire.TaskWaitTarget{Ref: deployment.Commit}, Reason: clipBytes(oneLine(waiting), 600)}
+			if runtimeDeploymentWait(candidate) == nil {
+				deploymentNote := " [wait until local_hub nwverse/persona contains commit " + deployment.Commit + "]"
+				candidate.Reason = clipBytes(oneLine(waiting), 600-len(deploymentNote)) + deploymentNote
+				if runtimeDeploymentWait(candidate) == nil {
+					// A byte cut can leave a partial repository token in the prose.
+					candidate.Reason = deploymentNote
+				}
+			}
+			a.Wait = candidate
+		} else if source := closeoutPRSource(waiting + "\n" + strings.Join(a.Evidence, "\n")); source != "" && upstreamCloseout(waiting) && !closeoutOwnPRWork.MatchString(waiting) &&
+			!containsAny(strings.ToLower(waiting), []string{"owner decision", "user decision", "owner approval", "user approval", "用户决定", "用户批准", "用户拍板"}) { // i18n-ignore: literal Agent owner-action inputs.
+			a.Wait = &assistantwire.TaskWaitState{WaitingOn: assistantwire.WaitExternal,
+				Target: assistantwire.TaskWaitTarget{Kind: assistantwire.WaitTargetPR, Ref: source}, Reason: clipBytes(oneLine(waiting), 600)}
+		}
+	}
 	phase, err := readTaskRuntimeReport(a.Phase, a.Wait)
 	if err != nil {
 		return "", err
 	}
 	a.PR = strings.TrimSpace(a.PR)
-	text := clip(strings.TrimSpace(a.Text), 2000)
+	fullReport := strings.TrimSpace(a.Text)
+	text := clip(fullReport, 2000)
 	if text == "" {
 		return "", fmt.Errorf("text is empty")
 	}
@@ -1242,6 +1275,12 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 			}
 		}
 	}
+	if a.Watch != nil {
+		if a.Kind != upReportBlocked {
+			return "", errors.New("watch is allowed only on a blocked report")
+		}
+		return s.parkAgentWatch(ctx, t, machine, session, *a.Watch, text, now)
+	}
 	reports, err := cleanCriterionReports(a.Criteria, t.Supervision.DoneWhen)
 	if err != nil {
 		return "", err
@@ -1259,15 +1298,20 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 			return "", err
 		}
 		if version > 0 {
-			text = fmt.Sprintf("Investigation findings version %d; review the list on the to-do before parking or closing.\n%s", version, clip(text, 1850))
+			fullReport = fmt.Sprintf("Investigation findings version %d; review the list on the to-do before parking or closing.\n%s", version, fullReport)
+			text = clip(fullReport, 2000)
 		}
 	}
 	if err := s.recordCriterionReports(ctx, t, machine, session, reports, now.UTC()); err != nil {
 		return "", err
 	}
+	if a.Wait != nil && !a.Wait.Until.IsZero() && waitsForSupervisor(t, a.Wait) {
+		a.Wait.WaitingOn = assistantwire.WaitDate
+	}
 	supervisorWait := waitsForSupervisor(t, a.Wait)
 	if supervisorWait {
 		if text != a.Wait.Reason {
+			fullReport = a.Wait.Reason + "\n" + fullReport
 			text = clip(a.Wait.Reason+"\n"+text, 2000)
 		}
 		a.Kind, phase, a.Wait = upReportBlocked, assistantwire.TaskPhaseWorking, nil
@@ -1284,17 +1328,34 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 			phase = assistantwire.TaskPhaseWorking
 		}
 	}
-	if err := s.recordTaskRuntimeReport(ctx, t, machine, session, a.Kind, phase, a.Wait, a.PR, block, now); err != nil {
+	if !blocked && phase == assistantwire.TaskPhaseWaiting && a.Wait != nil && a.Wait.WaitingOn == assistantwire.WaitExternal {
+		// Keep the reporter/deadline for progress waits too. The report remains
+		// progress; only its eventual due signal uses the blocked-wait path.
+		block, _ = newTaskRuntimeBlock(t, SessionRef{MachineID: machine, SessionID: session}, a.Wait, a.PR, text, now)
+	}
+	reportKind, phase, partialReceipt := s.scopeTaskDoneReport(ctx, t, machine, session, a.Kind, phase)
+	if err := s.recordTaskRuntimeReport(ctx, t, machine, session, reportKind, phase, a.Wait, a.PR, block, now); err != nil {
 		if a.PR != "" {
-			repair, _ := json.Marshal(map[string]any{"id": t.ID, "role": "delivery", "urls": []string{a.PR}})
-			detail := i18n.T(s.lang(ctx), "assistant-tasks.delivery_pr_unlinked") + "\n" + clip(a.PR, 2048) + "\n" + err.Error() + "\ntodo_repository_links_add " + string(repair)
-			_, signalErr := s.reportNow(ctx, t, machine, session, upReportBlocked, detail, []string{clip(a.PR, 2048)}, 0, 0, now, true)
+			detail, associationPR := err.Error(), ""
+			if errors.Is(err, errRuntimeDeliveryAssociation) {
+				repair, _ := json.Marshal(map[string]any{"id": t.ID, "role": "delivery", "urls": []string{a.PR}})
+				detail = i18n.T(s.lang(ctx), "assistant-tasks.delivery_pr_unlinked") + "\n" + clip(a.PR, 2048) + "\n" + err.Error() + "\ntodo_repository_links_add " + string(repair)
+				associationPR = a.PR
+			}
+			_, signalErr := s.reportNowSignal(ctx, t, machine, session, upReportBlocked, detail, detail, []string{clip(a.PR, 2048)}, 0, 0, now, true, associationPR)
 			if signalErr != nil {
 				return "", errors.Join(err, signalErr)
 			}
 		}
 		return "", err
 	}
+	// No observable wait or deadline: the supervisor is asked to own it. The ask goes to the supervisor only; the
+	// Progress row, the feed and the report line keep the Agent's own words.
+	signalText := fullReport
+	if a.Wait == nil && !supervisorWait && (reportKind == upReportBlocked || reportKind == upReportDone && reportedWaitIntent(text)) {
+		signalText = prompts.RenderAgentWaitUnscheduled(prompts.AgentWaitUnscheduled{Lang: string(s.botLang(ctx)), Text: fullReport})
+	}
+
 	receipt := ""
 	if a.PR != "" {
 		if store, ok := s.store().(todoRepositoryStore); ok {
@@ -1337,22 +1398,23 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 			return answer + receipt, nil
 		}
 		prefix := answer // it goes as an urgent one: the answer says so first
-		res, err := s.reportNow(ctx, t, machine, session, a.Kind, text, evidence, step, steps, now, false)
+		res, err := s.reportNowSignal(ctx, t, machine, session, a.Kind, text, signalText, evidence, step, steps, now, false)
 		if err == nil {
 			s.clearSpawnedDone(machine, session)
 		}
 		return prefix + res + receipt, err
 	}
-	res, err := s.reportNow(ctx, t, machine, session, a.Kind, text, evidence, step, steps, now, immediate)
+	res, err := s.reportNowSignal(ctx, t, machine, session, reportKind, text, signalText, evidence, step, steps, now, immediate)
 	if err == nil {
 		if a.Kind == upReportDone {
 			s.noteSpawnedDone(machine, session, now)
+			res = cmp.Or(partialReceipt, res)
 		} else {
 			s.clearSpawnedDone(machine, session)
 		}
 	}
 	if notUrgent {
-		res = "urgent only applies to a question (kind question); this was sent as usual. " + res
+		res = "urgent only applies to a question (kind question). " + res
 	}
 	return res + receipt, err
 }
@@ -1409,6 +1471,43 @@ func (s *Service) reportLater(ctx context.Context, t Todo, machine, session, tex
 		"Nobody is woken and nobody answers right away: go on with other work. " + retry, true
 }
 
+// scopeTaskDoneReport keeps a linked worker's partial completion at the same scope in the stage and supervision ledgers.
+func (s *Service) scopeTaskDoneReport(ctx context.Context, t Todo, machine, session, kind string, phase assistantwire.TaskPhase) (string, assistantwire.TaskPhase, string) {
+	if kind != upReportDone && phase != assistantwire.TaskPhaseDone {
+		return kind, phase, ""
+	}
+	var receipt string
+	switch {
+	case s.isSpawnedSubagentWithActivePrimary(t, machine, session):
+		receipt = "Noted as subagent progress for your supervisor (the primary agent is still active on this task)."
+	case s.taskHasUnsettledSibling(ctx, t, s.canonical(machine), session):
+		receipt = "Noted as progress for your supervisor. Other linked agents still have work on this task."
+	default:
+		return kind, phase, ""
+	}
+	if phase == assistantwire.TaskPhaseDone {
+		phase = "" // Keep the task's previous runtime declaration.
+	}
+	if kind == upReportDone {
+		return upReportProgress, phase, receipt
+	}
+	return kind, phase, ""
+}
+
+func (s *Service) taskHasUnsettledSibling(ctx context.Context, t Todo, machine, session string) bool {
+	var siblings []TodoAgent
+	for _, a := range t.Agents {
+		if a.active() && a.StartError == "" && (a.MachineID != machine || a.SessionID != session) {
+			siblings = append(siblings, a)
+		}
+	}
+	t.Agents = siblings
+	return slices.ContainsFunc(s.taskAgents(ctx, t), func(c proto.Session) bool {
+		return !c.Archived && !c.IsDeleted() && c.Status != proto.StatusOffline && c.State != proto.StateOffline &&
+			(c.Starting || !taskAgentSettled(c))
+	})
+}
+
 // isSpawnedSubagentWithActivePrimary reports whether (machine, session) is a spawned subagent on t while at least one
 // non-spawned primary agent of t is still active. Such a subagent's kind=done report finishes only its sub-part and
 // must not close or mark the parent task as completed.
@@ -1435,55 +1534,68 @@ func (s *Service) isSpawnedSubagentWithActivePrimary(t Todo, machine, session st
 	return spawned && hasActivePrimary
 }
 
-// reportNow sends a report to the supervisor of task t as a signal, and shows it in its conversation.
+// reportNow records a report on task t and sends a supervision signal for actionable reports.
 func (s *Service) reportNow(ctx context.Context, t Todo, machine, session, kind, text string, evidence []string, step, steps int, now time.Time, immediate bool) (string, error) {
+	kind, _, partialReceipt := s.scopeTaskDoneReport(ctx, t, machine, session, kind, "")
+	receipt, err := s.reportNowSignal(ctx, t, machine, session, kind, text, text, evidence, step, steps, now, immediate)
+	return cmp.Or(partialReceipt, receipt), err
+}
+
+// reportNowSignal is reportNow with the supervision signal's own text: signalText may add what only the supervisor
+// is asked to do (an unscheduled wait, agent_wait_unscheduled), while text is the Agent's report everywhere else.
+func (s *Service) reportNowSignal(ctx context.Context, t Todo, machine, session, kind, text, signalText string, evidence []string, step, steps int, now time.Time, immediate bool, associationPR ...string) (string, error) {
 	current, _ := s.todoNow(t.ID)
-	subagentDone := kind == upReportDone && s.isSpawnedSubagentWithActivePrimary(t, machine, session)
-	effectiveKind := kind
-	if subagentDone {
-		effectiveKind = upReportProgress
-	}
-	done := effectiveKind == upReportDone && (current.Phase != assistantwire.TaskPhaseWaiting || current.WaitState == nil)
+	done := kind == upReportDone && (current.Phase != assistantwire.TaskPhaseWaiting || current.WaitState == nil)
 	if done {
 		s.recordBriefCompletion(ctx, t, briefCompletionReport, now)
 	}
 	s.progressReported(machine, session, len(evidence), step, now) // evidence or a later step is progress (supervise_progress.go)
 	g := superviseSignal{Todo: t.ID, Kind: sigReport, Key: now.UTC().Format(time.RFC3339Nano), At: now, Machine: machine,
-		Session: session, Report: effectiveKind, Detail: text, Evidence: evidence, Step: step, Steps: steps, SourcePermission: devicewire.SourcePermissionFrom(ctx)}
-	if !immediate && effectiveKind != upReportProgress && s.reportsMidTurn(ctx, machine, session) {
+		Session: session, Report: kind, Detail: signalText, Evidence: evidence, Step: step, Steps: steps, SourcePermission: devicewire.SourcePermissionFrom(ctx)}
+	if len(associationPR) > 0 {
+		g.DeliveryAssociationPR = associationPR[0]
+	}
+	if !immediate && kind != upReportProgress && s.reportsMidTurn(ctx, machine, session) {
 		g.NotBefore = now.Add(reportStopHold) // it waits for its Agent's stop, to go out with it (releaseReportsLocked)
 	}
 	if !s.deliverReportingReport(ctx, t, g) {
 		s.signal(g)
 	}
-	progress := TaskProgress{Kind: effectiveKind, Step: step, Steps: steps, Text: clip(oneLine(text), 200), At: now.UTC(),
-		machine: machine, session: session}
+	progress := TaskProgress{Evidence: append([]string(nil), evidence...), Kind: kind, Step: step, Steps: steps, Text: clip(oneLine(text), 200), At: now.UTC(),
+		machine: s.canonical(machine), session: session}
 	if text != progress.Text {
 		progress.Detail = text
 	}
-	if s.noteProgress(ctx, t.ID, progress) {
-		s.goReportLine(t, progress.At, effectiveKind, text) // off the tool call: it answers right away
+	noted := s.noteProgress(ctx, t.ID, progress)
+	if noted {
+		s.goReportLine(t, progress.At, kind, text) // off the tool call: it answers right away
 	}
 	if !current.hasTaskRuntime() {
 		s.advanceTaskReply(ctx, t, machine, session, strings.Join(append([]string{text}, evidence...), "\n"))
 	}
 	// What it asks, what blocks it and its finish show in the supervisor's conversation too, so the user can follow
 	// the handoff; progress reports only update the card (the stream stays quiet).
-	if effectiveKind != upReportProgress {
-		body := reportBody{Kind: effectiveKind, Text: text, Evidence: evidence, Step: step, Steps: steps}
+	if kind != upReportProgress {
+		body := reportBody{Kind: kind, Text: text, Evidence: evidence, Step: step, Steps: steps}
 		if _, err := s.appendFeed(ctx, t.Supervision.Supervisor, feedReport, t.ID, body); err != nil {
 			s.logf("task %s: report feed: %v", t.ID, err)
 		}
 	}
-	s.logf("task %s: %s reports %s", t.ID, short(session), effectiveKind)
+	s.logf("task %s: %s reports %s", t.ID, short(session), kind)
 	if done {
 		s.goRecordWorkerReport(ctx, t, machine, session, text, evidence, now)
+		if noted {
+			s.acceleratePendingTaskSettle(ctx, machine, session)
+		}
 	}
-	if subagentDone {
-		return "Noted as subagent progress for your supervisor (the primary agent is still active on this task).", nil
-	}
-	if effectiveKind == upReportProgress {
-		return "Noted for your supervisor: it reads it with its next supervision message. Go on with the work.", nil
+	if kind == upReportProgress {
+		const guidance = "This progress report does not send a message or wake an idle supervisor. " +
+			"If you need supervisor action now, use kind=\"done\" for completed work, kind=\"blocked\" if you are stuck, " +
+			"or kind=\"question\" with urgent=true for a decision."
+		if noted {
+			return "Noted for your supervisor on the task card only. " + guidance, nil
+		}
+		return "No progress was recorded on the task card. " + guidance, nil
 	}
 	return "Sent to your supervisor: it reads it within minutes and answers you by message. Don't wait idle for it if there is " +
 		"other work in the task; stop when you cannot go on.", nil
@@ -1519,7 +1631,10 @@ func (s *Service) deliverReportingReport(ctx context.Context, t Todo, g supervis
 		return true
 	}
 	msg := relayMsg{From: t.ID, FromTitle: i18n.T(s.lang(ctx), "assistant-conversations.supervision_source"), Tool: noticeTool, At: g.At.UTC(),
-		Text: s.renderQueuedDigest(ctx, t.Origin, []prompts.SuperviseEntry{entry})}
+		Title: t.Title, ReportKind: g.Report, Text: s.renderQueuedDigest(ctx, t.Origin, []prompts.SuperviseEntry{entry})}
+	if g.DeliveryAssociationPR != "" {
+		msg.Signals = encodeDigestSignals([]superviseSignal{g})
+	}
 	queue := func() bool {
 		if _, err := s.queueRelayDurable(t.Origin, msg); err != nil {
 			s.logf("task %s: reporting report: %v", t.ID, err)

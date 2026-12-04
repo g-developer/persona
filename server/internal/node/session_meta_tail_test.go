@@ -205,6 +205,30 @@ func TestQuickMetaFirstPromptIsTheLastExchangeWhenItIsTheOnlyOne(t *testing.T) {
 	}
 }
 
+func TestClaudeTranscriptRequestActivityInQuickMeta(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.jsonl")
+	lines := append([]string(nil), twoTurns[:4]...)
+	before := readQuickMeta(path, writeLines(t, path, lines))
+	for i := range 2 {
+		want := secondPrompt.Add(20*time.Minute + time.Duration(i)*12*time.Second)
+		lines = append(lines, fmt.Sprintf(`{"type":"api-request","querySource":"repl_main_thread","timestamp":%q}`, want.Format(time.RFC3339)))
+		if i == 0 {
+			lines = append(lines, requestBlob()) // The latest request time is outside the tail until the next request.
+		}
+		st := writeLines(t, path, lines)
+		warm := readQuickMetaSince(path, st, before)
+		for name, m := range map[string]quickMeta{"cold": readQuickMeta(path, st), "warm": warm} {
+			if got := lastUsed(m, st); !got.Equal(want) {
+				t.Errorf("%s: last used %v, want the latest request %v", name, got, want)
+			}
+			if !m.claudeTurn || m.turnClosed || !m.lastPromptAt.Equal(secondPrompt) || m.lastText != "first answer" {
+				t.Errorf("%s: turn open %t, closed %t, prompt %v, last text %q", name, m.claudeTurn, m.turnClosed, m.lastPromptAt, m.lastText)
+			}
+		}
+		before = warm
+	}
+}
+
 // A Codex rollout says its directory, version and client on its first line only: they stay when a turn has written
 // more than the tail, and so does the turn (codex_more_test.go). Its last exchange is the turn's latest item, not the
 // first prompt, when only tool output (no item) fills the tail.
