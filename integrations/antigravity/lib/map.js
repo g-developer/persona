@@ -606,6 +606,9 @@ const NATIVE_WORKING_STATUSES=new Set(["CASCADE_RUN_STATUS_RUNNING","CASCADE_RUN
     last: last && {
       index: last.step_index,
       type: last.type,
+      running: last.status === "RUNNING",
+      toolCall: last.type === "PLANNER_RESPONSE" && Boolean(last.tool_calls?.length),
+      createdAtMs: Number.isFinite(Date.parse(last.created_at || "")) ? Date.parse(last.created_at) : 0,
       failed: last.type === "ERROR_MESSAGE" || !!last.prompt_notice?.error ||
         ["ERROR", "CANCELLED", "CANCELED"].includes(last.status),
       completed: completedReply(last),

@@ -692,3 +692,82 @@ test('close releases summary lag cache and timer, cache size is bounded by maxSu
   await delay(150)
   assert.equal(fx.runtime._debugStats().summaryLagTimerCount, 0)
 })
+
+test('external agy tool turns and RUNNING steps stay working during lagging or absent summary, clear on completion or expiry, and catch up on DB sync', { timeout: 15_000 }, async (t) => {
+  const nowIso = (offsetMs = 0) => new Date(Date.now() + offsetMs).toISOString()
+  const initialDone = [
+    { step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: nowIso(-60_000), content: 'Initial' },
+    {
+      step_index: 1, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', created_at: nowIso(-55_000),
+      content: 'Done', model: 'gemini-4-neon-high', input_tokens: 40000, cache_read_tokens: 60000, output_tokens: 150,
+    },
+  ]
+  const fx = await setupRuntime(t, {
+    sessions: [
+      { rawId: ID1, steps: initialDone, summary: { status: 'CASCADE_RUN_STATUS_IDLE', step_count: 2 } },
+      {
+        rawId: ID2,
+        steps: [
+          { step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: nowIso(-1_000), content: 'Brand new CLI task' },
+          { step_index: 1, type: 'GENERIC', source: 'MODEL', status: 'RUNNING', created_at: nowIso(), content: 'Running go test' },
+        ],
+        // No summary row yet (no_summary), simulating newly started agy CLI session/subagent.
+      },
+    ],
+    runtimeOptions: {
+      summaryBehindGraceMs: 200,
+      summaryBehindRetryMs: 40,
+      activeTranscriptRunningMs: 2500,
+      activeTranscriptToolMs: 2500,
+    },
+  })
+
+  assert.equal(fx.rowOf(ID1).status, 'done')
+  assert.equal(fx.rowOf(ID1).context_tokens, 100000)
+  // Refresh timestamps after node/runtime bootstrap so the fresh RUNNING step is well inside the active window.
+  fx.writeSteps(ID2, [
+    { step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: nowIso(-200), content: 'Brand new CLI task' },
+    { step_index: 1, type: 'GENERIC', source: 'MODEL', status: 'RUNNING', created_at: nowIso(), content: 'Running go test' },
+  ], true)
+  assert.equal((await fx.refresh(ID2, 'Fresh CLI running')).status, 'working', 'new session with fresh RUNNING step and no_summary must report working')
+
+  // ID1 starts a new external CLI turn with tool_calls while conversation_summaries.db remains IDLE at step_count = 2.
+  rmSync(fx.transcriptPath(ID1, true))
+  fx.writeSteps(ID1, [
+    ...initialDone,
+    { step_index: 2, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: nowIso(-500), content: 'Fix bug' },
+    {
+      step_index: 3, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', created_at: nowIso(),
+      thinking: 'Inspecting...', tool_calls: [{ name: 'run_command' }],
+    },
+  ], false)
+  const withTools = await fx.refresh(ID1, 'CLI tool turn')
+  assert.equal(withTools.status, 'working', 'active tool_calls step with lagging IDLE summary must report working')
+  assert.equal(withTools.context_tokens, 100000)
+
+  // Intermediate GENERIC tool result keeps working while summary still lags.
+  fx.writeSteps(ID1, [
+    ...initialDone,
+    { step_index: 2, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: nowIso(-500), content: 'Fix bug' },
+    { step_index: 3, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', created_at: nowIso(-200), tool_calls: [{ name: 'run_command' }] },
+    { step_index: 4, type: 'GENERIC', source: 'MODEL', status: 'DONE', created_at: nowIso(), content: 'Command exited with code 0' },
+  ], false)
+  assert.equal((await fx.refresh(ID1, 'CLI generic done')).status, 'working')
+
+  // Completed final reply while DB still lags must exit working immediately (never linger as working).
+  fx.writeSteps(ID1, [
+    ...initialDone,
+    { step_index: 2, type: 'USER_INPUT', source: 'USER_EXPLICIT', status: 'DONE', created_at: nowIso(-500), content: 'Fix bug' },
+    { step_index: 3, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', created_at: nowIso(-200), tool_calls: [{ name: 'run_command' }] },
+    { step_index: 4, type: 'GENERIC', source: 'MODEL', status: 'DONE', created_at: nowIso(-100), content: 'Command exited with code 0' },
+    { step_index: 5, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', created_at: nowIso(), content: 'All fixed.' },
+  ], false)
+  assert.notEqual((await fx.refresh(ID1, 'CLI completed')).status, 'working')
+
+  // When DB catches up on ID1, status settles cleanly to done.
+  fx.upsert(ID1, { status: 'CASCADE_RUN_STATUS_IDLE', step_count: 6, last_modified_time: nowIso() })
+  await until('ID1 settles to done after DB catches up', () => fx.rowOf(ID1)?.status === 'done')
+
+  // ID2 had no summary updates and activeTranscriptRunningMs=500ms; once window expires it settles out of working automatically.
+  await until('ID2 automatically exits working after activeTranscriptRunningMs expires', () => fx.rowOf(ID2)?.status !== 'working')
+})
