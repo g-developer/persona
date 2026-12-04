@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"golang.org/x/mod/semver"
 )
 
 // Op is what a check does.
@@ -241,11 +243,10 @@ func (m *Manager) dir(ctx context.Context, op Op, c cli, rec *dirRecord, auto bo
 		*rec = dirRecord{}
 		return view(nil, *rec, m.Bundle), changed, nil
 	case OpInstall:
-		if err := m.install(ctx, c, entry); err != nil {
+		if changed, err = m.install(ctx, c, entry); err != nil {
 			return view(entry, *rec, m.Bundle), false, err
 		}
 		*rec = dirRecord{Installed: true, At: now}
-		changed = entry == nil || !entry.Enabled || entry.Version != m.Bundle.Version
 	default: // OpCheck, OpOn: the automatic install, as far as the user lets it
 		switch {
 		case entry == nil && rec.Installed:
@@ -256,10 +257,10 @@ func (m *Manager) dir(ctx context.Context, op Op, c cli, rec *dirRecord, auto bo
 			if !auto || rec.OptedOut != "" {
 				break
 			}
-			if err := m.install(ctx, c, nil); err != nil {
+			if changed, err = m.install(ctx, c, nil); err != nil {
 				return view(nil, *rec, m.Bundle), false, err
 			}
-			*rec, changed = dirRecord{Installed: true, At: now}, true
+			*rec = dirRecord{Installed: true, At: now}
 		case !entry.Enabled:
 			// Turned off in Claude Code: left off, and not updated.
 			if rec.OptedOut != proto.ClaudePluginOptedOutDisabled {
@@ -271,10 +272,9 @@ func (m *Manager) dir(ctx context.Context, op Op, c cli, rec *dirRecord, auto bo
 			if !auto {
 				break
 			}
-			if err := m.install(ctx, c, entry); err != nil {
+			if changed, err = m.install(ctx, c, entry); err != nil {
 				return view(entry, *rec, m.Bundle), false, err
 			}
-			changed = entry.Version != m.Bundle.Version
 		}
 	}
 	if changed {
@@ -285,44 +285,64 @@ func (m *Manager) dir(ctx context.Context, op Op, c cli, rec *dirRecord, auto bo
 	return view(entry, *rec, m.Bundle), changed, nil
 }
 
-// install brings the plugin in c's directory to the bundled build: the marketplace written out and registered, then
-// installed (entry nil), turned on, or updated. A plugin already at the bundled version only gets its files written
-// (a build of the same version with other files, or a marketplace directory someone deleted).
-func (m *Manager) install(ctx context.Context, c cli, entry *listed) error {
-	wrote, err := syncDir(m.MarketRoot(), m.Bundle.marketFiles())
-	if err != nil {
-		return fmt.Errorf("writing %s: %w", m.MarketRoot(), err)
+// install installs, enables or updates the plugin and reports whether a CLI command changed the installation.
+func (m *Manager) install(ctx context.Context, c cli, entry *listed) (bool, error) {
+	current := entry != nil && IsCurrentVersion(entry.Version, m.Bundle.Version)
+	// The folder marketplace is the source of the installed plugin. Keep it intact for a newer installed build.
+	useBundle := !current || entry.Version == m.Bundle.Version
+	if useBundle {
+		wrote, err := syncDir(m.MarketRoot(), m.Bundle.marketFiles())
+		if err != nil {
+			return false, fmt.Errorf("writing %s: %w", m.MarketRoot(), err)
+		}
+		if wrote {
+			m.logf("claude plugin: wrote %s %s to %s", m.Bundle.Name, m.Bundle.Version, m.MarketRoot())
+		}
 	}
-	if wrote {
-		m.logf("claude plugin: wrote %s %s to %s", m.Bundle.Name, m.Bundle.Version, m.MarketRoot())
+	if current && entry.Enabled {
+		return false, nil
 	}
-	if entry != nil && entry.Enabled && entry.Version == m.Bundle.Version {
-		return nil
-	}
-	if err := c.do(ctx, "plugin", "marketplace", "add", m.MarketRoot()); err != nil {
-		return err
+	if useBundle {
+		if err := c.do(ctx, "plugin", "marketplace", "add", m.MarketRoot()); err != nil {
+			return false, err
+		}
 	}
 	id := m.Bundle.ID()
 	switch {
 	case entry == nil:
 		if err := c.do(ctx, "plugin", "install", id, "--scope", "user"); err != nil {
-			return err
+			return false, err
 		}
 		m.logf("claude plugin: installed %s %s in %s", id, m.Bundle.Version, c.dir)
-		return nil
+		return true, nil
 	case !entry.Enabled:
 		if err := c.do(ctx, "plugin", "enable", id, "--scope", "user"); err != nil {
-			return err
+			return false, err
 		}
 		m.logf("claude plugin: turned %s on in %s", id, c.dir)
 	}
-	if entry.Version != m.Bundle.Version {
+	if !current {
 		if err := c.do(ctx, "plugin", "update", id, "--scope", "user"); err != nil {
-			return err
+			return false, err
 		}
 		m.logf("claude plugin: updated %s from %s to %s in %s", id, entry.Version, m.Bundle.Version, c.dir)
 	}
-	return nil
+	return true, nil
+}
+
+// IsCurrentVersion reports whether the installed plugin has at least the bundled version's SemVer precedence.
+// Versions outside SemVer use exact matching.
+func IsCurrentVersion(installed, bundled string) bool {
+	if installed == bundled {
+		return true
+	}
+	installed = "v" + strings.TrimPrefix(installed, "v")
+	bundled = "v" + strings.TrimPrefix(bundled, "v")
+	// Require a full version. The Go semver package also accepts vMAJOR and vMAJOR.MINOR shorthands.
+	if strings.Count(installed, ".") < 2 || strings.Count(bundled, ".") < 2 {
+		return false
+	}
+	return semver.IsValid(installed) && semver.IsValid(bundled) && semver.Compare(installed, bundled) >= 0
 }
 
 // view is a config directory's state from its install entry (nil: none) and the node's record.
@@ -333,7 +353,7 @@ func view(entry *listed, rec dirRecord, b *Bundle) proto.ClaudePluginDir {
 		ds.State = proto.ClaudePluginNotInstalled
 	case !entry.Enabled:
 		ds.State, ds.Version = proto.ClaudePluginDisabled, entry.Version
-	case b != nil && entry.Version != b.Version:
+	case b != nil && !IsCurrentVersion(entry.Version, b.Version):
 		ds.State, ds.Version = proto.ClaudePluginOutdated, entry.Version
 	default:
 		ds.State, ds.Version = proto.ClaudePluginInstalled, entry.Version

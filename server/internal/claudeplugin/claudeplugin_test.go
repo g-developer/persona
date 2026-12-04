@@ -256,6 +256,95 @@ func TestCheckUpdatesAnOutdatedPlugin(t *testing.T) {
 	}
 }
 
+func TestChecksInSharedClaudeDirKeepNewerPlugin(t *testing.T) {
+	for _, name := range []string{"separate-data-dirs", "shared-data-dir"} {
+		t.Run(name, func(t *testing.T) {
+			fx := newFixture(t, "0.1.0")
+			fx.do(t, OpCheck)
+			newer := *fx.m
+			newer.Bundle = bundle(t, "0.3.3")
+			if name == "separate-data-dirs" {
+				newer.DataDir = t.TempDir()
+			}
+			if st, err := newer.Do(t.Context(), OpCheck); err != nil || st.Version != "0.3.3" {
+				t.Fatalf("newer node check: %+v, %v", st, err)
+			}
+			fx.f.takeCalls()
+
+			var logs []string
+			fx.m.Logf = func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }
+			wantDir := proto.ClaudePluginDir{Path: fx.dir, State: proto.ClaudePluginInstalled, Version: "0.3.3"}
+			for _, op := range []Op{OpCheck, OpCheck, OpInstall, OpStatus} {
+				st := fx.do(t, op)
+				if calls := fx.f.takeCalls(); !slices.Equal(calls, []string{"plugin list --json"}) {
+					t.Fatalf("older node %s ran %v, want only plugin list", op, calls)
+				}
+				if st.State != proto.ClaudePluginInstalled || st.Version != "0.3.3" || st.Bundled != "0.1.0" || st.Changed ||
+					!slices.Equal(st.ConfigDirs, []proto.ClaudePluginDir{wantDir}) {
+					t.Fatalf("older node %s: %+v", op, st)
+				}
+				if saved, err := ReadStatus(fx.data); err != nil || !sameStatus(*saved, st) {
+					t.Fatalf("saved status after %s: %+v, %v", op, saved, err)
+				}
+			}
+			if p := fx.f.plugin(fx.dir, id); p == nil || !p.enabled || p.version != "0.3.3" {
+				t.Fatalf("installed plugin: %+v", p)
+			}
+			if market := fx.f.dir(fx.dir).markets["persona"]; market != newer.MarketRoot() || folderVersion(market, "persona") != "0.3.3" {
+				t.Fatalf("marketplace changed: %s, version %q", market, folderVersion(market, "persona"))
+			}
+			if len(logs) != 0 {
+				t.Fatalf("older node logged changes: %v", logs)
+			}
+		})
+	}
+}
+
+func TestCheckReconcilesPluginVersions(t *testing.T) {
+	for _, tc := range []struct {
+		name, installed, bundled string
+		update                   bool
+	}{
+		{"older release", "0.1.0", "0.3.3", true},
+		{"newer minor", "0.10.0", "0.2.0", false},
+		{"newer patch", "0.3.10", "0.3.3", false},
+		{"release ahead of prerelease", "0.3.3", "0.3.3-rc.1", false},
+		{"prerelease to release", "0.3.3-rc.1", "0.3.3", true},
+		{"numeric prerelease", "0.3.3-rc.10", "0.3.3-rc.2", false},
+		{"alphanumeric prerelease", "0.3.3-alpha", "0.3.3-beta", true},
+		{"build metadata", "0.3.3+build.1", "0.3.3+build.2", false},
+		{"v-prefixed release", "v0.3.3", "0.1.0", false},
+		{"missing installed version", "", "0.3.3", true},
+		{"unparseable installed version", "unknown", "0.3.3", true},
+		{"unparseable bundle version", "0.3.3", "development", true},
+		{"short bundle version", "0.3.3", "0.1", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newFixture(t, tc.bundled)
+			fx.f.dir(fx.dir).plugins[id] = &fakePlugin{version: tc.installed, enabled: true}
+			st := fx.do(t, OpCheck)
+			calls := fx.f.takeCalls()
+			if updated := slices.Contains(calls, "plugin update "+id+" --scope user --json"); updated != tc.update {
+				t.Fatalf("commands %v, want update=%t", calls, tc.update)
+			}
+			wantVersion := tc.installed
+			if tc.update {
+				wantVersion = tc.bundled
+			}
+			if st.State != proto.ClaudePluginInstalled || st.Version != wantVersion || st.Changed != tc.update {
+				t.Fatalf("status %+v, want installed %s with changed=%t", st, wantVersion, tc.update)
+			}
+			if p := fx.f.plugin(fx.dir, id); p == nil || !p.enabled || p.version != wantVersion {
+				t.Fatalf("installed %+v, want enabled %s", p, wantVersion)
+			}
+			st = fx.do(t, OpCheck)
+			if calls = fx.f.takeCalls(); st.Changed || st.Version != wantVersion || !slices.Equal(calls, []string{"plugin list --json"}) {
+				t.Fatalf("repeated check: status %+v, commands %v", st, calls)
+			}
+		})
+	}
+}
+
 func TestCheckRespectsAPluginTurnedOffInClaude(t *testing.T) {
 	fx := newFixture(t, "0.1.0")
 	fx.do(t, OpCheck)
@@ -379,6 +468,29 @@ func TestInstallTurnsAPluginOffInClaudeBackOn(t *testing.T) {
 	st := fx.do(t, OpInstall)
 	if p := fx.f.plugin(fx.dir, id); !p.enabled || p.version != "0.2.0" || st.State != proto.ClaudePluginInstalled || st.ConfigDirs[0].OptedOut != "" {
 		t.Fatalf("install %+v %+v", p, st)
+	}
+}
+
+func TestInstallTurnsNewerPluginBackOn(t *testing.T) {
+	fx := newFixture(t, "0.3.3")
+	fx.do(t, OpCheck)
+	fx.f.dir(fx.dir).plugins[id].enabled = false
+	fx.m.Bundle = bundle(t, "0.1.0")
+	if st := fx.do(t, OpCheck); st.State != proto.ClaudePluginDisabled || st.Changed {
+		t.Fatalf("automatic check of disabled plugin: %+v", st)
+	}
+	fx.f.takeCalls()
+
+	st := fx.do(t, OpInstall)
+	wantCalls := []string{"plugin list --json", "plugin enable " + id + " --scope user --json", "plugin list --json"}
+	if calls := fx.f.takeCalls(); !slices.Equal(calls, wantCalls) {
+		t.Fatalf("commands %v, want %v", calls, wantCalls)
+	}
+	if st.State != proto.ClaudePluginInstalled || st.Version != "0.3.3" || !st.Changed || st.ConfigDirs[0].OptedOut != "" {
+		t.Fatalf("enabled plugin status: %+v", st)
+	}
+	if market := folderVersion(fx.m.MarketRoot(), "persona"); market != "0.3.3" {
+		t.Fatalf("marketplace version %q, want 0.3.3", market)
 	}
 }
 
