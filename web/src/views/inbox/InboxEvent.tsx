@@ -22,7 +22,7 @@ import { openLink } from "../../lib/links";
 import { type Route } from "../../lib/router";
 import { openFromInbox } from "../../lib/inbox-nav";
 import { useComposition } from "../../lib/ime";
-import { useStore } from "../../lib/store";
+import { getState, useStore } from "../../lib/store";
 import { t } from "../../i18n";
 import { Button, cx, Shimmer, Spinner, Switch, toast } from "../../ui/atoms";
 import { BrandMark } from "../../ui/BrandMark";
@@ -158,7 +158,7 @@ export function EventBody({ item, onSource, embedded = false }: { item: InboxIte
         )}
         {(done || !item.suggestion) && (item.summary || item.recap) && (
           <section className="flex flex-col gap-2">
-            {item.summary && (markdownBody(item) ? <AssistantBody key={itemKey(item)} text={markdownBody(item)!} /> : <EventSummary text={item.summary} />)}
+            {item.summary && (markdownBody(item) ? <AssistantBody key={itemKey(item)} text={markdownBody(item)!} mid={inboxItemMachineId(item)} /> : <EventSummary text={item.summary} />)}
             {item.recap && (
               <div>
                 <p className="text-submeta font-medium text-ink-3">{t("inbox-inboxevent.recap")}</p>
@@ -182,9 +182,26 @@ const BODY_LINES = 10;
 /** Folded: ten lines high, scrolling inside, its bottom fading while there is more (fold-scroll), as a long message in the chat. */
 const BODY_FOLDED = "max-h-[10lh] overflow-y-auto";
 
+/** Resolves the source machine ID for an assistant inbox item so local file paths inside Markdown become clickable links. */
+export function inboxItemMachineId(item: InboxItem): string | undefined {
+  if (item.handling?.machine_id) return item.handling.machine_id;
+  if (item.agent?.machine_id) return item.agent.machine_id;
+  const thread = item.connector?.thread?.trim();
+  if (thread) {
+    const slash = thread.indexOf("/");
+    if (slash > 0) return thread.slice(0, slash);
+  }
+  for (const e of item.chain ?? []) {
+    if (e.link?.type === "session" && "machine_id" in e.link && e.link.machine_id) {
+      return e.link.machine_id;
+    }
+  }
+  return mainConversationMachine(getState().assistant) || undefined;
+}
+
 /** The assistant's own row's text (#9041): the chat's Markdown, folded to BODY_LINES with Expand under it when it runs
  *  longer, never cut with "…". */
-function AssistantBody({ text }: { text: string }) {
+function AssistantBody({ text, mid }: { text: string; mid?: string }) {
   const ref = useRef<HTMLDivElement>(null);
   const [long, setLong] = useState(() => text.split("\n").length > BODY_LINES);
   const [open, setOpen] = useState(false);
@@ -201,7 +218,7 @@ function AssistantBody({ text }: { text: string }) {
     <div className="flex flex-col items-start gap-1" data-event-text>
       <div ref={ref} {...fold} className={cx("w-full text-meta leading-relaxed text-ink", folded && BODY_FOLDED)} data-folded={folded || undefined}>
         {/* a reply, read line by line as it was written, as the chat draws one */}
-        <Markdown text={text} small lineBreaks />
+        <Markdown text={text} mid={mid} small lineBreaks />
       </div>
       {long && (
         <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="rounded-[6px] px-1.5 py-0.5 text-label font-medium whitespace-nowrap text-ink-3 transition-colors hover:bg-hover-2 hover:text-ink-2">

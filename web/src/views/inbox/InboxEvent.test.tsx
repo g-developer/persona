@@ -69,7 +69,7 @@ import { toast } from "../../ui/atoms";
 import { closePanel, getPanel } from "../../lib/panel";
 import { SidePanel } from "../SidePanel";
 import { InboxDetail } from "./InboxDetail";
-import { chainIconMeaning, EventBody, EventMark, SuggestionCard } from "./InboxEvent";
+import { chainIconMeaning, EventBody, EventMark, inboxItemMachineId, SuggestionCard } from "./InboxEvent";
 import { InboxList } from "./InboxList";
 import { resetRoster, setRoster } from "../../lib/managers";
 import { settleRosterDefault } from "../../lib/manager-choice";
@@ -682,6 +682,19 @@ describe("收件箱事件：详情", () => {
     // another source's entry that goes somewhere keeps its messages, opened beside it
     act(() => root.render(<EventBody item={{ ...assistant, source: "github" }} onSource={() => {}} />));
     expect(host.querySelectorAll('[data-chain-id="c1"] button')).toHaveLength(2);
+  });
+  it("resolves source machine ID for assistant inbox items so local HTML links become clickable", () => {
+    const withConnector: InboxItem = {
+      ...plain(reply),
+      id: "assistant:c0edff342a386d41",
+      source: "assistant",
+      kind: "assistant_post",
+      handling: undefined,
+      connector: { thread: "m1/agy-f10e25e5-57dd-4bf5-bf6f-040ed851cdf6" },
+    };
+    expect(inboxItemMachineId(withConnector)).toBe("m1");
+    expect(inboxItemMachineId({ ...withConnector, handling: { owner: "manager", state: "looking", machine_id: "m4", session_id: "s1" } })).toBe("m4");
+    expect(inboxItemMachineId({ ...withConnector, connector: undefined, agent: { machine_id: "vps", session_id: "s2", state: "idle" } })).toBe("vps");
   });
   it("labels each kind's buttons", () => {
     act(() => root.render(<EventBody item={agentSuggestion} onSource={() => {}} />));

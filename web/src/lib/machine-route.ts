@@ -1,4 +1,4 @@
-const views = ["work", "monitoring", "files", "storage", "diagnostics", "procs", "services", "toolchain", "network", "management", "config"] as const;
+const views = ["work", "monitoring", "files", "html", "storage", "diagnostics", "procs", "services", "toolchain", "network", "management", "config"] as const;
 export type MachineSubview = typeof views[number];
 export interface MachineLocation {
   subview?: MachineSubview;
@@ -21,13 +21,13 @@ export function machineLocation(parts: string[], search: string): MachineLocatio
   const path = query.get("path") || query.get("dir");
   return {
     ...(subview && { subview }),
-    ...(subview === "files" && path && { path }),
+    ...((subview === "files" || subview === "html") && path && { path }),
     ...((!subview || subview === "monitoring") && range && { range }),
     ...(subview === "storage" && query.get("mode") === "reclaim" && { mode: "reclaim" }),
   };
 }
 
 export function machinePath(mid: string, { subview, range, mode, path }: MachineLocation): string {
-  const folder = subview === "files" && path ? "?path=" + encodeURIComponent(path) : "";
+  const folder = (subview === "files" || subview === "html") && path ? "?path=" + encodeURIComponent(path) : "";
   return `/machines/${encodeURIComponent(mid)}${subview ? "/" + subview : ""}${range ? "?range=" + encodeURIComponent(range) : mode ? "?mode=reclaim" : folder}`;
 }
