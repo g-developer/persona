@@ -66,6 +66,8 @@ FROM go-toolchain AS build
 # hub never replaces itself (channel docker): it says when a newer image is out (docs/operations/hub-update.md), looking up the
 # tags of IMAGE (the workflow passes ghcr.io/<owner>/<repo>) unless the compose file says which image it runs.
 ARG VERSION=dev
+ARG BUILD=
+ARG COMMIT=
 ARG IMAGE=
 # UPDATE_URL: a release's dl/ (the publisher's site; empty: none, node_packages in hub.json can still say). The
 # manager fetches the node builds for the computers' platforms from there, of this version or the newest it drives
@@ -105,11 +107,11 @@ RUN if [ -n "$UPDATE_URL" ]; then plats="linux/$TARGETARCH"; else plats="$NODE_P
     for t in $plats; do \
       os=${t%/*}; arch=${t#*/}; ext=""; [ "$os" = windows ] && ext=".exe"; \
       CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -tags "$(cat build-tags.txt)" -trimpath \
-        -ldflags "-s -w -X main.version=$VERSION -X main.channel=docker -X main.image=$IMAGE -X main.updateURL=$UPDATE_URL" \
+        -ldflags "-s -w -X main.version=$VERSION -X main.build=$BUILD -X main.commit=$COMMIT -X main.channel=docker -X main.image=$IMAGE -X main.updateURL=$UPDATE_URL" \
         -o "/out/nodes/personad-${os}-${arch}${ext}" ./cmd/personad || exit 1; \
       if [ -z "$UPDATE_URL" ]; then \
         CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -tags "$(cat build-tags.txt)" -trimpath \
-          -ldflags "-s -w -X main.version=$VERSION -X main.channel=docker" \
+          -ldflags "-s -w -X main.version=$VERSION -X main.build=$BUILD -X main.commit=$COMMIT -X main.channel=docker" \
           -o "/out/nodes/persona-node-${os}-${arch}${ext}" ./cmd/persona-node || exit 1; \
         printf '%s\n' "$VERSION" > "/out/nodes/persona-node-${os}-${arch}${ext}.version"; \
       fi; \
@@ -117,7 +119,7 @@ RUN if [ -n "$UPDATE_URL" ]; then plats="linux/$TARGETARCH"; else plats="$NODE_P
 # The hub's and the manager's own programs (docs/server/server.md "Programs"), the same build as personad.
 RUN for p in persona-hub persona-manager; do \
       CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -tags "$(cat build-tags.txt)" -trimpath \
-        -ldflags "-s -w -X main.version=$VERSION -X main.channel=docker -X main.image=$IMAGE -X main.updateURL=$UPDATE_URL" -o /out/$p ./cmd/$p || exit 1; \
+        -ldflags "-s -w -X main.version=$VERSION -X main.build=$BUILD -X main.commit=$COMMIT -X main.channel=docker -X main.image=$IMAGE -X main.updateURL=$UPDATE_URL" -o /out/$p ./cmd/$p || exit 1; \
     done
 
 FROM alpine:3.22 AS sandbox-runtime
