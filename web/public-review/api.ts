@@ -10,7 +10,9 @@ export interface ReviewCommentItem {
   id: string;
   parent_id: string | null;
   section_key: string;
+  section_label?: string;
   author_name: string;
+  author_role?: "reviewer" | "owner";
   body: string;
   is_mine: boolean;
   created_at: string;
@@ -20,6 +22,9 @@ export interface ReviewCommentItem {
   quote_start?: number | null;
   quote_end?: number | null;
   invite_label?: string;
+  resolution_status?: "open" | "in_progress" | "resolved" | "wontfix";
+  resolution_note?: string;
+  resolved_at?: string | null;
 }
 
 export interface ReviewViewerInfo {

@@ -50,5 +50,9 @@
   "close_panel": "关闭",
   "external_image_blocked": "已拦截外部图片：{alt}",
   "external_image_unnamed": "外部图片",
+  "owner_badge": "作者",
+  "resolution_in_progress": "修订中",
+  "resolution_resolved": "已修复",
+  "resolution_wontfix": "不采纳",
   "footer_note": "仅展示发布时冻结的静态快照内容，无法访问所有者的本地文件、历史会话或账号。"
 }

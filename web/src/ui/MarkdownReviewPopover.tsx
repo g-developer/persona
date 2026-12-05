@@ -58,6 +58,7 @@ export function MarkdownReviewPopover({
   mid,
   cwd,
   path,
+  sourceSession,
   onKeepOpen,
   onLeaveSoon,
   onClose,
@@ -67,6 +68,7 @@ export function MarkdownReviewPopover({
   mid: string;
   cwd?: string;
   path: string;
+  sourceSession?: string;
   onKeepOpen: () => void;
   onLeaveSoon: () => void;
   onClose: () => void;
@@ -157,6 +159,7 @@ export function MarkdownReviewPopover({
       setDraft({
         markdown,
         mid,
+        sid: sourceSession,
         cwd: dirName(path) || cwd,
         itemId: path,
         defaultTitle: fileName(path),

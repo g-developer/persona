@@ -231,7 +231,18 @@ function render(state: ReviewViewerState) {
       anchorBtn.type = "button";
       anchorBtn.textContent = count > 0 ? String(count) : t("public-review.comment_anchor");
       anchorBtn.setAttribute("aria-label", `${t("public-review.comments_heading")}: ${sec.label}`);
-      anchorBtn.addEventListener("click", () => controller.selectSection(sec.sectionKey));
+      anchorBtn.addEventListener("click", () => {
+        const opening = state.activeSection !== sec.sectionKey;
+        controller.selectSection(sec.sectionKey);
+        if (opening && typeof matchMedia === "function" && matchMedia("(max-width: 58rem)").matches) {
+          queueMicrotask(() => {
+            const panel = root.querySelector<HTMLElement>(".review-drawer");
+            if (panel && typeof panel.scrollIntoView === "function") {
+              panel.scrollIntoView({ block: "nearest", behavior: "smooth" });
+            }
+          });
+        }
+      });
 
       row.append(bodyWrap, anchorBtn);
       docCol.append(row);
@@ -358,8 +369,15 @@ function renderCommentCard(c: ReviewViewerState["comments"][number], isReply: bo
   const head = el("div", "review-comment-head");
   const authorWrap = el("span", "review-comment-author-wrap");
   authorWrap.append(el("span", "review-comment-author", c.author_name));
+  if (c.author_role === "owner") {
+    authorWrap.append(el("span", "review-badge review-badge-owner", t("public-review.owner_badge")));
+  }
   if (c.invite_label) {
     authorWrap.append(el("span", "review-badge review-badge-invite", c.invite_label));
+  }
+  if (!isReply && c.resolution_status && c.resolution_status !== "open") {
+    const resKey = `public-review.resolution_${c.resolution_status}` as Key;
+    authorWrap.append(el("span", `review-badge review-badge-res-${c.resolution_status}`, t(resKey)));
   }
   if (c.is_mine) {
     authorWrap.append(el("span", "review-comment-mine", `(${t("public-review.mine")})`));
@@ -374,6 +392,9 @@ function renderCommentCard(c: ReviewViewerState["comments"][number], isReply: bo
   }
 
   card.append(el("div", "review-comment-body", c.body));
+  if (!isReply && c.resolution_note) {
+    card.append(el("div", "review-resolution-note", c.resolution_note));
+  }
   if (!isReply && !state.review?.locked) {
     const actions = el("div", "review-comment-actions");
     const replyBtn = el("button", "review-btn review-btn-quiet", t("public-review.reply"));

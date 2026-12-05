@@ -50,5 +50,9 @@
   "close_panel": "Close",
   "external_image_blocked": "External image blocked: {alt}",
   "external_image_unnamed": "external image",
+  "owner_badge": "Author",
+  "resolution_in_progress": "In progress",
+  "resolution_resolved": "Resolved",
+  "resolution_wontfix": "Won't address",
   "footer_note": "Static snapshot only. No access to the owner's machine, session history, or account."
 }

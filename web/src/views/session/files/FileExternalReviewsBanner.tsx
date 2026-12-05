@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { t } from "../../../i18n";
+import { navigate } from "../../../lib/router";
 import {
   getReviewShare,
   markReviewShareSeen,
@@ -7,7 +8,7 @@ import {
   type ReviewSnapshotSummary,
 } from "../../../sharing/review-client";
 import { refreshReviewsUnread } from "../../../sharing/review-unread";
-import { Button, Loading } from "../../../ui/atoms";
+import { Button, Loading, Pill } from "../../../ui/atoms";
 import { Icon } from "../../../ui/icons";
 
 function formatCommentTime(iso: string): string {
@@ -54,11 +55,12 @@ export function FileExternalReviewsBanner({
   };
 
   const unread = Math.max(0, Number(review.unread_comment_count) || 0);
+  const openCount = Math.max(0, Number(review.open_comment_count) || 0);
 
   return (
     <section
       data-file-external-reviews
-      className="flex flex-col gap-3 rounded-[12px] border border-line-strong bg-inset px-4 py-3 text-[13px] text-ink"
+      className="mx-3 mt-3 mb-1 flex flex-col gap-3 rounded-[12px] border border-line-strong bg-inset px-4 py-3 text-[13px] text-ink"
     >
       <div className="flex flex-wrap items-center gap-2">
         <Icon name="chat" size={15} className="shrink-0 text-accent-ink" />
@@ -66,6 +68,9 @@ export function FileExternalReviewsBanner({
         <span className="text-[12px] text-ink-2">
           {t("review-sharing.file_banner_summary", { count: review.comment_count })}
         </span>
+        {openCount > 0 && (
+          <Pill size="sm" tone="orange">{t("review-sharing.center_open_count", { count: openCount })}</Pill>
+        )}
         {unread > 0 && (
           <span
             data-file-external-unread
@@ -77,6 +82,9 @@ export function FileExternalReviewsBanner({
         <div className="ml-auto flex flex-wrap items-center gap-1.5">
           <Button size="sm" tone={unread > 0 ? "primary" : "secondary"} onClick={toggleExpand}>
             {t(expanded ? "review-sharing.file_banner_collapse" : "review-sharing.file_banner_expand")}
+          </Button>
+          <Button size="sm" tone="secondary" onClick={() => navigate({ name: "reviews", id: review.id })}>
+            {t("review-sharing.center_open")}
           </Button>
           <Button size="sm" tone="quiet" onClick={onManage}>
             {t("review-sharing.file_banner_manage")}
@@ -97,7 +105,7 @@ export function FileExternalReviewsBanner({
                 <p className="text-[12px] text-ink-2">{t("review-sharing.comments_empty")}</p>
               ) : (
                 comments.map((c) => {
-                  const secTitle = sectionTitles[c.section_key];
+                  const secTitle = c.section_label?.trim() || sectionTitles[c.section_key];
                   return (
                     <div
                       key={c.id}
@@ -106,6 +114,14 @@ export function FileExternalReviewsBanner({
                     >
                       <div className="flex flex-wrap items-center gap-2 text-[12px]">
                         <strong className="text-ink">{c.author_name}</strong>
+                        {c.author_role === "owner" && (
+                          <Pill size="sm" tone="accent">{t("review-sharing.owner_badge")}</Pill>
+                        )}
+                        {c.resolution_status && c.resolution_status !== "open" && (
+                          <Pill size="sm" tone={c.resolution_status === "resolved" ? "green" : undefined}>
+                            {t(`review-sharing.status_${c.resolution_status}`)}
+                          </Pill>
+                        )}
                         {c.invite_label && (
                           <span className="rounded-full bg-field px-2 py-0.5 text-[11px] font-medium text-ink-2">
                             {t("review-sharing.comment_via_invite", { label: c.invite_label })}

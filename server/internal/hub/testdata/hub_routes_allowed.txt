@@ -310,7 +310,9 @@ GET /api/v1/review-shares
 GET /api/v1/review-shares/{id}
 GET /api/v1/review-shares/{id}/invites
 PATCH /api/v1/review-shares/{id}
+PATCH /api/v1/review-shares/{id}/comments/{comment_id}/resolution
 POST /api/v1/review-shares
+POST /api/v1/review-shares/{id}/comments
 POST /api/v1/review-shares/{id}/digest
 POST /api/v1/review-shares/{id}/invites
 POST /api/v1/review-shares/{id}/seen

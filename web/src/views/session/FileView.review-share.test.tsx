@@ -416,4 +416,62 @@ describe("FileView external review snapshot button", () => {
     await waitFor(() => Boolean(document.body.querySelector('[role="dialog"]')));
     expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain("排版需要优化");
   });
+
+  it("keeps the external review banner visible when opened at a line in source mode", async () => {
+    const mdPath = "/work/docs/source-mode.md";
+    const mdText = "# Source Doc\n\nLine 3 content\n";
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async (input) => {
+        const u = new URL(String(input), "https://hub.invalid");
+        if (u.pathname === "/api/v1/machines/m1/file") {
+          return jsonResp({
+            path: mdPath,
+            name: "source-mode.md",
+            size: mdText.length,
+            mime: "text/markdown",
+            text: mdText,
+            next: 0,
+            revision: "r1",
+            truncated: false,
+            is_dir: false,
+          } satisfies FileContent);
+        }
+        if (u.pathname === "/api/v1/review-shares") {
+          return jsonResp({
+            reviews: [
+              {
+                id: "rev_src",
+                token_preview: "abc…xyz",
+                title: "Source Doc",
+                source_machine: "m1",
+                source_item_id: mdPath,
+                has_passcode: false,
+                locked: false,
+                status: "active",
+                expires_at: null,
+                revoked_at: null,
+                created_at: "2026-12-05T02:23:02Z",
+                updated_at: "2026-12-05T02:23:02Z",
+                comment_count: 2,
+                unread_comment_count: 1,
+                asset_count: 0,
+              },
+            ],
+          });
+        }
+        return jsonResp({});
+      }),
+    );
+
+    await act(async () =>
+      root.render(
+        <FileView mid="m1" sid="s1" path={mdPath} cwd="/work" line={3} onClose={() => {}} onOpenPath={() => {}} />,
+      ),
+    );
+    await waitFor(() => Boolean(host.querySelector("[data-file-external-reviews]")));
+    expect(host.querySelector('[data-testid="file-code"]')).toBeTruthy();
+    expect(host.querySelector("[data-file-external-reviews]")?.textContent).toContain("2 external comment");
+  });
 });

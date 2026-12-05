@@ -12,6 +12,11 @@ body { margin: 0; font-size: var(--share-body); line-height: var(--share-leading
 .review-badge { padding: 0.15rem 0.55rem; border-radius: 999px; background: var(--inset); box-shadow: var(--shadow-hairline); font-size: var(--share-caption); color: var(--ink-2); }
 .review-badge-locked { color: var(--orange); font-weight: var(--share-emphasis); }
 .review-badge-invite { background: var(--accent-tint); color: var(--accent-ink); font-weight: var(--share-emphasis); }
+.review-badge-owner { background: var(--accent-ink); color: var(--page); font-weight: var(--share-emphasis); }
+.review-badge-res-in_progress { color: var(--orange); font-weight: var(--share-emphasis); }
+.review-badge-res-resolved { color: var(--green, #16a34a); font-weight: var(--share-emphasis); }
+.review-badge-res-wontfix { color: var(--ink-3); }
+.review-resolution-note { margin-top: var(--share-space-xs); padding: var(--share-space-xs) var(--share-space-s); border-radius: var(--share-control-radius); background: var(--inset); font-size: var(--share-caption); color: var(--ink-2); white-space: pre-wrap; overflow-wrap: anywhere; }
 .review-reviewer-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--share-space-s); font-size: var(--share-caption); color: var(--ink-2); }
 .review-locked-banner { padding: var(--share-space-m) var(--share-space-l); border-radius: var(--share-control-radius); background: var(--inset); box-shadow: var(--shadow-hairline); color: var(--orange); font-size: var(--share-caption); font-weight: var(--share-emphasis); margin-bottom: var(--share-space-l); }
 .review-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--share-space-l); align-items: start; max-width: 58rem; margin-inline: auto; }

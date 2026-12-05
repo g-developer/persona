@@ -47,7 +47,6 @@ import { formatNumber, t } from "../../../i18n";
 import { lazyOverlay } from "../../LazyOverlay";
 import { defaultReviewTitle } from "../../../sharing/review-assets";
 import { matchReviewSnapshotForFile, useReviewSnapshots } from "../../../sharing/review-unread";
-import type { ReviewSnapshotSummary } from "../../../sharing/review-client";
 import { FileExternalReviewsBanner } from "./FileExternalReviewsBanner";
 
 const ReviewShareDialog = lazyOverlay(() => import("../../../sharing/ReviewShareDialog").then((m) => m.default));
@@ -460,8 +459,6 @@ export function FileView({
         mid={mid}
         onOpenPath={onOpenPath}
         comment={comment}
-        externalReview={matchedReview}
-        onManageExternalReview={matchedReview ? () => setReviewDialog({ mode: "manage", reviewId: matchedReview.id }) : undefined}
       />
     );
   } else {
@@ -508,6 +505,14 @@ export function FileView({
         <PanelHeader icon={kind === "directory" ? "folder" : kind === "image" ? "image" : "read"} title={name} subtitle={where} leading={leading} actions={actions} onClose={onClose} />
       )}
       <div className="flex min-h-0 flex-1 flex-col" key={path}>
+        {kind === "markdown" && matchedReview && matchedReview.comment_count > 0 && (
+          <div className="shrink-0">
+            <FileExternalReviewsBanner
+              review={matchedReview}
+              onManage={() => setReviewDialog({ mode: "manage", reviewId: matchedReview.id })}
+            />
+          </div>
+        )}
         {doc.pageError && !doc.changed && (kind !== "sheet" || mode === "source") && <div role="alert" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-3 py-2 text-xs text-ink-2">
           <span className="min-w-0 flex-1">{t("session-files-fileview.more_failed", { error: doc.pageError })}</span>
           <Button icon="retry" busy={doc.loadingMore} onClick={() => { if (wantAll) void all(cap).catch(() => {}); else void doc.more(); }}>{t("session-files-fileview.retry")}</Button>
@@ -519,7 +524,15 @@ export function FileView({
           key={`${mid}/${sid ?? ""}/${full}/${reviewDialog.mode === "manage" ? reviewDialog.reviewId : "publish"}`}
           draft={
             reviewDialog.mode === "publish"
-              ? { markdown: doc.text, mid, sid, cwd: dirName(full) || cwd, itemId: full, defaultTitle: name }
+              ? {
+                  markdown: doc.text,
+                  mid,
+                  sid,
+                  cwd: dirName(full) || cwd,
+                  itemId: full,
+                  defaultTitle: name,
+                  ...(matchedReview && matchedReview.source_item_id === full ? { supersedesSnapshotId: matchedReview.id } : {}),
+                }
               : undefined
           }
           initialReviewId={reviewDialog.mode === "manage" ? reviewDialog.reviewId : undefined}
@@ -716,16 +729,12 @@ function MarkdownView({
   mid,
   onOpenPath,
   comment,
-  externalReview,
-  onManageExternalReview,
 }: {
   doc: FileDoc;
   file: FileContent;
   mid: string;
   onOpenPath: (p: string) => void;
   comment?: FileCommentTarget;
-  externalReview?: ReviewSnapshotSummary | null;
-  onManageExternalReview?: () => void;
 }) {
   const chunks = useMemo(() => markdownChunks(simplifyHTML(doc.text)), [doc.text]);
   const box = useRef<HTMLDivElement>(null);
@@ -760,9 +769,6 @@ function MarkdownView({
   return (
     <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto" onClick={click} data-testid="file-markdown">
       <div ref={box} className="mx-auto flex max-w-[760px] flex-col gap-4 px-5 py-5 sm:px-7">
-        {externalReview && externalReview.comment_count > 0 && onManageExternalReview && (
-          <FileExternalReviewsBanner review={externalReview} onManage={onManageExternalReview} />
-        )}
         <MarkdownFileLinks.Provider value={openFile}>
           {chunks.map((c, i) => (
             <div key={i} style={{ contentVisibility: "auto", containIntrinsicSize: "auto 480px" }}>

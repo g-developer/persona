@@ -6,6 +6,7 @@ import type { PluggableList } from "unified";
 import { clickLink, linkHref, linkRoute, prefetchLink } from "../lib/links";
 import { useLinkManager } from "../lib/manager-choice";
 import { useReadOnlyFile } from "../lib/panel";
+import { useReviewSourceContext } from "./review-source-context";
 import remarkMath from "remark-math";
 import { copyText, toast } from "./atoms";
 import { tableHtml, tableToTsv, writeTableClipboard } from "./tableCopy";
@@ -371,11 +372,13 @@ function Link({ href, children, mid, cwd, line, title: hover, readOnly }: { href
       </a>
     );
   }
+  const sourceCtx = useReviewSourceContext();
+  const activeAssistantSid = sourceCtx.assistant ? sourceCtx.sid : undefined;
   const title = textOf(children).trim();
   const path = mid && href && isMachineRef(href) ? resolveRef(cwd ?? "", href) : "";
   const targetLine = line ?? (path && href ? linkLine(href) : undefined);
   if (path && mid && !readOnly && MD_LINK_PATH.test(path)) {
-    return <MarkdownReviewLink mid={mid} cwd={cwd} path={path} targetLine={targetLine} hover={hover}>{children}</MarkdownReviewLink>;
+    return <MarkdownReviewLink mid={mid} cwd={cwd} path={path} targetLine={targetLine} hover={hover} sourceSession={activeAssistantSid}>{children}</MarkdownReviewLink>;
   }
   return (
     <a
@@ -385,7 +388,7 @@ function Link({ href, children, mid, cwd, line, title: hover, readOnly }: { href
       rel="noreferrer noopener"
       onClick={(e) => {
         if (path && mid) {
-          openPathRef(e, mid, cwd, path, targetLine, readOnly);
+          openPathRef(e, mid, cwd, path, targetLine, readOnly, activeAssistantSid);
           return;
         }
         clickLink(e, href, title && title !== href ? title : undefined, manager);
@@ -406,6 +409,7 @@ function MarkdownReviewLink({
   path,
   targetLine,
   hover,
+  sourceSession,
   children,
 }: {
   mid: string;
@@ -413,6 +417,7 @@ function MarkdownReviewLink({
   path: string;
   targetLine?: number;
   hover?: string;
+  sourceSession?: string;
   children?: React.ReactNode;
 }) {
   const [pop, setPop] = useState(false);
@@ -451,7 +456,7 @@ function MarkdownReviewLink({
         }}
         onClick={(e) => {
           closeNow();
-          openPathRef(e, mid, cwd, path, targetLine);
+          openPathRef(e, mid, cwd, path, targetLine, undefined, sourceSession);
         }}
         onPointerEnter={(e) => {
           if (e.pointerType !== "touch") open();
@@ -483,6 +488,7 @@ function MarkdownReviewLink({
           mid={mid}
           cwd={cwd}
           path={path}
+          sourceSession={sourceSession}
           onKeepOpen={open}
           onLeaveSoon={closeSoon}
           onClose={closeNow}
