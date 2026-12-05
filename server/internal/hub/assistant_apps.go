@@ -101,10 +101,15 @@ func (h *Hub) assistantReviewsList(ctx context.Context, from string, req assista
 	}
 	sourceMachine := strings.TrimSpace(req.SourceMachine)
 	sourceSession := strings.TrimSpace(req.SourceSession)
-	if sourceMachine != "" && from != "" && h.machineOwner(sourceMachine) != from {
+	if sourceMachine != "" && !h.reviewOwnedBy(ctx, from, sourceMachine) {
 		return assistantwire.ReviewsListResult{}, noDevice(sourceMachine)
 	}
-	snaps, err := store.ListReviewSnapshots(ctx, sourceMachine, sourceSession)
+	allowed, excluded, restrict := h.reviewMachineScope(ctx, from)
+	snaps, err := store.ListReviewSnapshotsScoped(ctx, sourceMachine, sourceSession, db.ReviewSnapshotListScope{
+		AllowedMachines:   allowed,
+		ExcludedMachines:  excluded,
+		RestrictToAllowed: restrict,
+	})
 	if err != nil {
 		return assistantwire.ReviewsListResult{}, err
 	}
@@ -116,7 +121,7 @@ func (h *Hub) assistantReviewsList(ctx context.Context, from string, req assista
 		if !req.IncludeRevoked && s.RevokedAt != nil {
 			continue
 		}
-		if s.SourceMachine != "" && from != "" && h.machineOwner(s.SourceMachine) != from {
+		if !h.reviewOwnedBy(ctx, from, s.SourceMachine) {
 			continue
 		}
 		out.Reviews = append(out.Reviews, reviewShareSummaryWire(s, now))
@@ -133,7 +138,7 @@ func (h *Hub) assistantReviewsGet(ctx context.Context, from string, req assistan
 	if err != nil {
 		return assistantwire.ReviewsGetResult{}, err
 	}
-	if snap.SourceMachine != "" && from != "" && h.machineOwner(snap.SourceMachine) != from {
+	if !h.reviewOwnedBy(ctx, from, snap.SourceMachine) {
 		return assistantwire.ReviewsGetResult{}, db.ErrReviewNotFound
 	}
 	now := time.Now().UTC()

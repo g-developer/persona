@@ -416,4 +416,112 @@ describe("ReviewsPage Review Center Workspace", () => {
       resetStore();
     }
   });
+
+  it("ignores stale detail responses on rapid snapshot switch and hides previous snapshot actions while loading", async () => {
+    let resolveA!: (res: Response) => void;
+    let resolveB!: (res: Response) => void;
+    const seenCalls: string[] = [];
+
+    const summaryA = {
+      id: "rev_a",
+      token_preview: "AAA…111",
+      title: "Snapshot A",
+      source_machine: "m1",
+      source_session: "s1",
+      source_item_id: "/a.md",
+      has_passcode: false,
+      locked: false,
+      status: "active",
+      expires_at: null,
+      revoked_at: null,
+      created_at: "2026-12-05T02:00:00Z",
+      updated_at: "2026-12-05T02:00:00Z",
+      comment_count: 0,
+      unread_comment_count: 1,
+      open_comment_count: 0,
+      resolved_comment_count: 0,
+      asset_count: 0,
+    };
+    const summaryB = {
+      ...summaryA,
+      id: "rev_b",
+      token_preview: "BBB…222",
+      title: "Snapshot B",
+      source_item_id: "/b.md",
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async (input, init) => {
+        const u = new URL(String(input), "https://hub.invalid");
+        if (u.pathname === "/api/v1/review-shares" && (!init?.method || init.method === "GET")) {
+          return jsonResp({ reviews: [summaryA, summaryB] });
+        }
+        if (u.pathname === "/api/v1/review-shares/rev_a" && (!init?.method || init.method === "GET")) {
+          return new Promise<Response>((r) => {
+            resolveA = r;
+          });
+        }
+        if (u.pathname === "/api/v1/review-shares/rev_b" && (!init?.method || init.method === "GET")) {
+          return new Promise<Response>((r) => {
+            resolveB = r;
+          });
+        }
+        if (u.pathname.endsWith("/seen") && init?.method === "POST") {
+          seenCalls.push(u.pathname);
+          return jsonResp({ review: { id: u.pathname.split("/")[4], unread_comment_count: 0 } });
+        }
+        return jsonResp({});
+      }),
+    );
+
+    await act(async () => root.render(<ReviewsPage selectedId="rev_a" onToggleSidebar={() => {}} />));
+    await waitFor(() => typeof resolveA === "function");
+    await flush();
+
+    // Switch immediately to B before A resolves
+    await act(async () => root.render(<ReviewsPage selectedId="rev_b" onToggleSidebar={() => {}} />));
+    await waitFor(() => typeof resolveB === "function");
+    await flush();
+
+    // While B is loading, stale A actions (revoke / lock) must not be mounted in the detail pane
+    expect(host.textContent).not.toContain(t("review-sharing.revoke_btn"));
+    expect(host.textContent).not.toContain("Doc A");
+
+    // Resolve B first, then A arrives late out-of-order
+    await act(async () => {
+      resolveB(
+        jsonResp({
+          review: { ...summaryB, markdown: "# Doc B" },
+          assets: [],
+          invites: [],
+          section_titles: {},
+          comments: [],
+          events: [],
+        }),
+      );
+      await Promise.resolve();
+    });
+    await waitFor(() => host.textContent?.includes("Doc B") ?? false);
+
+    await act(async () => {
+      resolveA(
+        jsonResp({
+          review: { ...summaryA, markdown: "# Doc A" },
+          assets: [],
+          invites: [],
+          section_titles: {},
+          comments: [],
+          events: [],
+        }),
+      );
+      await Promise.resolve();
+    });
+    await flush();
+
+    // Must still display Snapshot B (never overwritten by stale A) and never mark A seen
+    expect(host.textContent).toContain("Doc B");
+    expect(host.textContent).not.toContain("Doc A");
+    expect(seenCalls).toEqual(["/api/v1/review-shares/rev_b/seen"]);
+  });
 });

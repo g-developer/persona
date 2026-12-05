@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -24,6 +25,11 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
+type memUnlockRecord struct {
+	version  int
+	inviteID string
+}
+
 type memReviewStore struct {
 	mu        sync.Mutex
 	snapshots map[string]*db.ReviewSnapshot
@@ -31,7 +37,7 @@ type memReviewStore struct {
 	assets    map[string]map[string]db.ReviewSnapshotAsset
 	reviewers map[string]*db.ReviewReviewerIdentity
 	byCookie  map[string]string
-	unlocks   map[string]int
+	unlocks   map[string]memUnlockRecord
 	comments  map[string][]db.ReviewComment
 	events    map[string][]db.ReviewCommentEvent
 	invites   map[string][]db.ReviewSnapshotInvite
@@ -45,7 +51,7 @@ func newMemReviewStore() *memReviewStore {
 		assets:    map[string]map[string]db.ReviewSnapshotAsset{},
 		reviewers: map[string]*db.ReviewReviewerIdentity{},
 		byCookie:  map[string]string{},
-		unlocks:   map[string]int{},
+		unlocks:   map[string]memUnlockRecord{},
 		comments:  map[string][]db.ReviewComment{},
 		events:    map[string][]db.ReviewCommentEvent{},
 		invites:   map[string][]db.ReviewSnapshotInvite{},
@@ -73,7 +79,14 @@ func (m *memReviewStore) CreateReviewSnapshot(_ context.Context, snap db.ReviewS
 	return cp, nil
 }
 
-func (m *memReviewStore) ListReviewSnapshots(_ context.Context, sourceMachine, sourceSession string) ([]db.ReviewSnapshot, error) {
+func (m *memReviewStore) ListReviewSnapshots(ctx context.Context, sourceMachine, sourceSession string) ([]db.ReviewSnapshot, error) {
+	return m.ListReviewSnapshotsScoped(ctx, sourceMachine, sourceSession, db.ReviewSnapshotListScope{})
+}
+
+func (m *memReviewStore) ListReviewSnapshotsScoped(_ context.Context, sourceMachine, sourceSession string, scope db.ReviewSnapshotListScope) ([]db.ReviewSnapshot, error) {
+	if scope.RestrictToAllowed && len(scope.AllowedMachines) == 0 {
+		return []db.ReviewSnapshot{}, nil
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var out []db.ReviewSnapshot
@@ -82,6 +95,12 @@ func (m *memReviewStore) ListReviewSnapshots(_ context.Context, sourceMachine, s
 			continue
 		}
 		if sourceSession != "" && s.SourceSession != sourceSession {
+			continue
+		}
+		if scope.RestrictToAllowed && (s.SourceMachine == "" || !slices.Contains(scope.AllowedMachines, s.SourceMachine)) {
+			continue
+		}
+		if len(scope.ExcludedMachines) > 0 && slices.Contains(scope.ExcludedMachines, s.SourceMachine) {
 			continue
 		}
 		cp := *s
@@ -97,6 +116,9 @@ func (m *memReviewStore) ListReviewSnapshots(_ context.Context, sourceMachine, s
 		}
 		return strings.Compare(b.ID, a.ID)
 	})
+	if len(out) > 200 {
+		out = out[:200]
+	}
 	return out, nil
 }
 
@@ -285,14 +307,30 @@ func (m *memReviewStore) UpdateReviewReviewerName(_ context.Context, snapshotID,
 func (m *memReviewStore) IsReviewUnlocked(_ context.Context, snapshotID, reviewerID string, passcodeVersion int) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	v, ok := m.unlocks[snapshotID+":"+reviewerID]
-	return ok && v == passcodeVersion, nil
+	rec, ok := m.unlocks[snapshotID+":"+reviewerID]
+	if !ok || rec.version != passcodeVersion {
+		return false, nil
+	}
+	if rec.inviteID == "" {
+		return true, nil
+	}
+	now := time.Now().UTC()
+	for _, inv := range m.invites[snapshotID] {
+		if inv.ID == rec.inviteID {
+			return inv.BypassPasscode && inv.RevokedAt == nil && (inv.ExpiresAt == nil || now.Before(*inv.ExpiresAt)), nil
+		}
+	}
+	return false, nil
 }
 
-func (m *memReviewStore) RecordReviewUnlock(_ context.Context, snapshotID, reviewerID string, passcodeVersion int) error {
+func (m *memReviewStore) RecordReviewUnlock(_ context.Context, snapshotID, reviewerID string, passcodeVersion int, inviteID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.unlocks[snapshotID+":"+reviewerID] = passcodeVersion
+	key := snapshotID + ":" + reviewerID
+	if prev, ok := m.unlocks[key]; ok && inviteID != "" && prev.version == passcodeVersion && prev.inviteID == "" {
+		return nil
+	}
+	m.unlocks[key] = memUnlockRecord{version: passcodeVersion, inviteID: inviteID}
 	return nil
 }
 
@@ -481,6 +519,11 @@ func (m *memReviewStore) RevokeReviewInvite(_ context.Context, snapshotID, invit
 			if list[i].RevokedAt == nil {
 				now := time.Now().UTC()
 				list[i].RevokedAt = &now
+			}
+			for key, rec := range m.unlocks {
+				if strings.HasPrefix(key, snapshotID+":") && rec.inviteID == inviteID {
+					delete(m.unlocks, key)
+				}
 			}
 			cp := list[i]
 			return &cp, nil
@@ -1412,6 +1455,30 @@ func TestReviewSignedInvitesLifecycleAndVerification(t *testing.T) {
 			t.Fatalf("%s after invite revoke got %d %s, want 403 invite_revoked", tc.method, rw.Code, rw.Body.String())
 		}
 	}
+	// Bare requests (without ?inv=) using Alice's cookie must ALSO lose access once the bypass invite is revoked.
+	for _, bare := range []struct{ method, url, body string }{
+		{http.MethodGet, "https://hub.example.test/api/public/reviews/" + rawToken + "/assets/" + aliceGet.Review.Assets[0].ID, ""},
+		{http.MethodPost, "https://hub.example.test/api/public/reviews/" + rawToken + "/profile", `{"display_name":"Alice2"}`},
+		{http.MethodPost, "https://hub.example.test/api/public/reviews/" + rawToken + "/comments", `{"section_key":"spec","body":"after revoke"}`},
+	} {
+		r := httptest.NewRequest(bare.method, bare.url, strings.NewReader(bare.body))
+		if bare.body != "" {
+			r.Header.Set("Content-Type", "application/json")
+		}
+		r.AddCookie(aliceCookie)
+		rw := httptest.NewRecorder()
+		handler.ServeHTTP(rw, r)
+		if rw.Code != http.StatusForbidden || !strings.Contains(rw.Body.String(), "passcode_required") {
+			t.Fatalf("bare %s after invite revoke got %d %s, want 403 passcode_required", bare.method, rw.Code, rw.Body.String())
+		}
+	}
+	bareGet := httptest.NewRequest(http.MethodGet, "https://hub.example.test/api/public/reviews/"+rawToken, nil)
+	bareGet.AddCookie(aliceCookie)
+	bareGetW := httptest.NewRecorder()
+	handler.ServeHTTP(bareGetW, bareGet)
+	if !strings.Contains(bareGetW.Body.String(), `"unlocked":false`) || !strings.Contains(bareGetW.Body.String(), `"requires_passcode":true`) {
+		t.Fatalf("bare GET after invite revoke should require passcode, got %s", bareGetW.Body.String())
+	}
 
 	// 8. Non-full role cannot manage invites or flush digest
 	ownerMux := http.NewServeMux()
@@ -2014,5 +2081,193 @@ func TestOwnerReviewAssetEndpoint(t *testing.T) {
 	handler.ServeHTTP(missW, missReq)
 	if missW.Code != http.StatusNotFound {
 		t.Fatalf("missing asset = %d, want 404", missW.Code)
+	}
+}
+
+func TestReviewDigestFitsByteBudgetAndDoesNotBlockNextBatch(t *testing.T) {
+	h, mem, handler := newTestReviewHub(t)
+
+	// Long multibyte CJK comments + title that would exceed notifyPayloadMost if only clipped by runes.
+	s1, _ := createTestReviewSnapshot(t, h, handler, map[string]any{
+		"title":     strings.Repeat("架构评审文档", 30),
+		"markdown":  "# " + strings.Repeat("重要章节标题内容", 20),
+		"confirmed": true,
+	})
+	s2, _ := createTestReviewSnapshot(t, h, handler, map[string]any{
+		"title":     "Second Snapshot",
+		"markdown":  "# Intro",
+		"confirmed": true,
+	})
+	past := time.Now().UTC().Add(-2 * time.Minute)
+	for i := 0; i < 4; i++ {
+		if _, err := mem.CreateReviewComment(context.Background(), db.ReviewComment{
+			ID:           fmt.Sprintf("big-c-%d", i),
+			SnapshotID:   s1,
+			SectionKey:   "sec-1",
+			SectionLabel: strings.Repeat("核心架构章节", 8),
+			AuthorName:   "评审者",
+			AuthorRole:   "reviewer",
+			Visibility:   "public",
+			QuoteText:    strings.Repeat("关键条款<&>", 10),
+			Body:         strings.Repeat("中文多字节意见<>\"", 40),
+			IPHash:       strings.Repeat("a", 64),
+			CreatedAt:    past.Add(time.Duration(i) * time.Second),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := mem.CreateReviewComment(context.Background(), db.ReviewComment{
+		ID:         "ok-c-1",
+		SnapshotID: s2,
+		SectionKey: "sec-1",
+		AuthorName: "Bob",
+		AuthorRole: "reviewer",
+		Visibility: "public",
+		Body:       "Looks good",
+		IPHash:     strings.Repeat("b", 64),
+		CreatedAt:  past.Add(10 * time.Second),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	mem.mu.Lock()
+	for _, snapID := range []string{s1, s2} {
+		for i := range mem.comments[snapID] {
+			mem.comments[snapID][i].CreatedAt = past.Add(time.Duration(i) * time.Second)
+		}
+	}
+	mem.mu.Unlock()
+
+	digested, err := h.flushReviewDigests(context.Background(), time.Minute)
+	if err != nil {
+		t.Fatalf("flushReviewDigests failed: %v", err)
+	}
+	if digested != 5 {
+		t.Fatalf("expected all 5 comments digested without payload overflow, got %d", digested)
+	}
+
+	// Verify a failing batch (e.g. >notifyPayloadMost snapshot link) does not starve subsequent batches.
+	sBad, _ := createTestReviewSnapshot(t, h, handler, map[string]any{
+		"title":     "bad",
+		"markdown":  "# Intro",
+		"confirmed": true,
+	})
+	longBadID := strings.Repeat("x", 3600)
+	mem.mu.Lock()
+	snapBad := mem.snapshots[sBad]
+	delete(mem.snapshots, sBad)
+	snapBad.ID = longBadID
+	mem.snapshots[longBadID] = snapBad
+	mem.mu.Unlock()
+	sGood, _ := createTestReviewSnapshot(t, h, handler, map[string]any{
+		"title":     "Good Followup",
+		"markdown":  "# Intro",
+		"confirmed": true,
+	})
+	if _, err := mem.CreateReviewComment(context.Background(), db.ReviewComment{
+		ID:         "bad-c",
+		SnapshotID: longBadID,
+		SectionKey: "sec-1",
+		AuthorName: "Bad",
+		AuthorRole: "reviewer",
+		Visibility: "public",
+		Body:       "Blocked batch",
+		IPHash:     strings.Repeat("c", 64),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mem.CreateReviewComment(context.Background(), db.ReviewComment{
+		ID:         "good-c",
+		SnapshotID: sGood,
+		SectionKey: "sec-1",
+		AuthorName: "Good",
+		AuthorRole: "reviewer",
+		Visibility: "public",
+		Body:       "Should still deliver",
+		IPHash:     strings.Repeat("d", 64),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mem.mu.Lock()
+	mem.comments[longBadID][0].CreatedAt = past
+	mem.comments[sGood][0].CreatedAt = past.Add(time.Second)
+	mem.mu.Unlock()
+
+	digested2, err2 := h.flushReviewDigests(context.Background(), time.Minute)
+	if err2 == nil {
+		t.Fatal("expected error for oversized bad batch")
+	}
+	if digested2 != 1 {
+		t.Fatalf("expected sGood batch (1 comment) to digest despite bad batch failure, got %d", digested2)
+	}
+	mem.mu.Lock()
+	_, goodDigested := mem.digested["good-c"]
+	_, badDigested := mem.digested["bad-c"]
+	mem.mu.Unlock()
+	if !goodDigested || badDigested {
+		t.Fatalf("expected good-c digested=%v bad-c digested=%v", goodDigested, badDigested)
+	}
+}
+
+func TestAssistantAppReviewsSecondaryManagerIsolationAndPreLimitScope(t *testing.T) {
+	h, mem, handler := newTestReviewHub(t)
+	h.cfg.Machines = []MachineConfig{{ID: "m-a"}, {ID: "m-b"}}
+	h.devices.assign = map[string]string{"m-a": assistantwire.AssistantID, "m-b": "mgr-b"}
+
+	sUnattached, _ := createTestReviewSnapshot(t, h, handler, map[string]any{
+		"title":     "Unattached Primary Doc",
+		"markdown":  "# Secret Primary",
+		"confirmed": true,
+	})
+	sB, _ := createTestReviewSnapshot(t, h, handler, map[string]any{
+		"title":          "Secondary Manager Older Doc",
+		"markdown":       "# B",
+		"source_machine": "m-b",
+		"confirmed":      true,
+	})
+	// Backdate sB and create 205 newer m-a snapshots to verify SQL/store scoping happens BEFORE LIMIT 200.
+	base := time.Now().UTC().Add(-10 * time.Hour)
+	mem.mu.Lock()
+	mem.snapshots[sB].CreatedAt = base
+	mem.mu.Unlock()
+	for i := 0; i < 205; i++ {
+		id := fmt.Sprintf("bulk-a-%03d", i)
+		tokHash := fmt.Sprintf("%064x", i+1)
+		mem.mu.Lock()
+		mem.snapshots[id] = &db.ReviewSnapshot{
+			ID:            id,
+			TokenHash:     tokHash,
+			TokenPreview:  "blk…123",
+			Title:         id,
+			SourceMachine: "m-a",
+			CreatedAt:     base.Add(time.Duration(i+1) * time.Minute),
+			UpdatedAt:     base.Add(time.Duration(i+1) * time.Minute),
+		}
+		mem.mu.Unlock()
+	}
+
+	callReviews := func(from, method string, params any) (json.RawMessage, error) {
+		rawP, _ := json.Marshal(params)
+		out, _, err := h.assistantAppCall(context.Background(), from, assistantwire.AppCall{
+			AppID:  assistantwire.AppReviews,
+			Method: method,
+			Params: rawP,
+		})
+		return out, err
+	}
+
+	// Secondary manager must NOT see unattached snapshots
+	if _, err := callReviews("mgr-b", assistantwire.ReviewsGet, assistantwire.ReviewsGetParams{ID: sUnattached}); !errors.Is(err, db.ErrReviewNotFound) {
+		t.Fatalf("expected ErrReviewNotFound for unattached snapshot from mgr-b, got %v", err)
+	}
+	// Secondary manager MUST still receive its older sB despite >200 newer primary snapshots
+	rawListB, err := callReviews("mgr-b", assistantwire.ReviewsList, assistantwire.ReviewsListParams{})
+	if err != nil {
+		t.Fatalf("mgr-b reviews.list failed: %v", err)
+	}
+	var listB assistantwire.ReviewsListResult
+	_ = json.Unmarshal(rawListB, &listB)
+	if len(listB.Reviews) != 1 || listB.Reviews[0].ID != sB {
+		t.Fatalf("expected mgr-b to see sB (%s), got %+v", sB, listB.Reviews)
 	}
 }

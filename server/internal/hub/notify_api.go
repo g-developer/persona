@@ -328,6 +328,9 @@ func (m *Machine) scriptNotify(params json.RawMessage) (any, error) {
 // < > & (escaped six bytes each in JSON), would otherwise be refused and the notification lost.
 func fitBody(in notifyRequest, machine string) string {
 	fits := func(body string) bool {
+		if utf8.RuneCountInString(body) > notifyBodyMost {
+			return false
+		}
 		in.Body = body
 		raw, _ := json.Marshal(notifyPayload(in, machine, ""))
 		return len(raw) <= notifyPayloadMost

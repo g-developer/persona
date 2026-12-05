@@ -18,7 +18,7 @@ import {
   triggerReviewDigest,
   type ReviewInviteSummary,
 } from "./review-client";
-import { resetReviewsUnreadForTest, sumUnreadReviewComments } from "./review-unread";
+import { matchReviewSnapshotForFile, resetReviewsUnreadForTest, sumUnreadReviewComments } from "./review-unread";
 import ReviewShareDialog from "./ReviewShareDialog";
 
 function jsonResp(data: unknown, status = 200) {
@@ -699,5 +699,38 @@ describe("review snapshot assets & owner dialog", () => {
 
     await act(async () => root.unmount());
     container.remove();
+  });
+
+  it("never matches reviews across different machines or different file paths by title fallback", () => {
+    const base = {
+      token_preview: "abc…xyz",
+      source_session: "s1",
+      has_passcode: false,
+      locked: false,
+      status: "active" as const,
+      expires_at: null,
+      revoked_at: null,
+      created_at: "2026-12-05T00:00:00Z",
+      updated_at: "2026-12-05T00:00:00Z",
+      comment_count: 1,
+      unread_comment_count: 1,
+      asset_count: 0,
+    };
+    const reviews = [
+      { ...base, id: "rev-other-machine", title: "README", source_machine: "m2", source_item_id: "/repo/README.md" },
+      { ...base, id: "rev-other-path", title: "README", source_machine: "m1", source_item_id: "/other/README.md" },
+      { ...base, id: "rev-legacy-same-machine", title: "Legacy Doc", source_machine: "m1", source_item_id: "" },
+    ];
+
+    // Cross-machine and cross-path title collisions must NOT match.
+    expect(matchReviewSnapshotForFile(reviews, { mid: "m1", path: "/repo/README.md", markdownTitle: "README" })).toBeNull();
+    // Same-machine exact path match still works.
+    expect(matchReviewSnapshotForFile(reviews, { mid: "m1", path: "/other/README.md", markdownTitle: "README" })?.id).toBe(
+      "rev-other-path",
+    );
+    // Same-machine legacy snapshot without source_item_id still matches by title.
+    expect(matchReviewSnapshotForFile(reviews, { mid: "m1", path: "/docs/legacy.md", markdownTitle: "Legacy Doc" })?.id).toBe(
+      "rev-legacy-same-machine",
+    );
   });
 });

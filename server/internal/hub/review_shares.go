@@ -67,6 +67,7 @@ var (
 type reviewShareStore interface {
 	CreateReviewSnapshot(ctx context.Context, snap db.ReviewSnapshot, assets []db.ReviewSnapshotAsset) (db.ReviewSnapshot, error)
 	ListReviewSnapshots(ctx context.Context, sourceMachine, sourceSession string) ([]db.ReviewSnapshot, error)
+	ListReviewSnapshotsScoped(ctx context.Context, sourceMachine, sourceSession string, scope db.ReviewSnapshotListScope) ([]db.ReviewSnapshot, error)
 	ReviewSnapshotByID(ctx context.Context, id string) (*db.ReviewSnapshot, []db.ReviewSnapshotAsset, []db.ReviewComment, error)
 	ReviewSnapshotByTokenHash(ctx context.Context, tokenHash string) (*db.ReviewSnapshot, error)
 	UpdateReviewSnapshot(ctx context.Context, id string, upd db.ReviewSnapshotUpdate) (*db.ReviewSnapshot, error)
@@ -77,7 +78,7 @@ type reviewShareStore interface {
 	CreateReviewReviewer(ctx context.Context, id, cookieHash string) (*db.ReviewReviewerIdentity, error)
 	UpdateReviewReviewerName(ctx context.Context, snapshotID, reviewerID, displayName string) (*db.ReviewReviewerIdentity, error)
 	IsReviewUnlocked(ctx context.Context, snapshotID, reviewerID string, passcodeVersion int) (bool, error)
-	RecordReviewUnlock(ctx context.Context, snapshotID, reviewerID string, passcodeVersion int) error
+	RecordReviewUnlock(ctx context.Context, snapshotID, reviewerID string, passcodeVersion int, inviteID string) error
 	ReviewComments(ctx context.Context, snapshotID, viewerReviewerID string) ([]db.ReviewComment, error)
 	CreateReviewComment(ctx context.Context, c db.ReviewComment) (db.ReviewComment, error)
 	CreateReviewInvite(ctx context.Context, inv db.ReviewSnapshotInvite) (db.ReviewSnapshotInvite, error)
@@ -1407,7 +1408,7 @@ func (h *Hub) ensureReviewUnlockedForViewer(ctx context.Context, store reviewSha
 	}
 	if !unlocked && inv != nil && inv.BypassPasscode {
 		if recordBypass {
-			if err := store.RecordReviewUnlock(ctx, snap.ID, reviewerID, snap.PasscodeVersion); err != nil {
+			if err := store.RecordReviewUnlock(ctx, snap.ID, reviewerID, snap.PasscodeVersion, inv.ID); err != nil {
 				return false, err
 			}
 		}
@@ -1578,7 +1579,7 @@ func (h *Hub) publicReviewUnlock(w http.ResponseWriter, r *http.Request, store r
 		reviewJSONError(w, http.StatusForbidden, "invalid_passcode", "Incorrect passcode")
 		return
 	}
-	if err := store.RecordReviewUnlock(r.Context(), snap.ID, reviewer.ID, snap.PasscodeVersion); err != nil {
+	if err := store.RecordReviewUnlock(r.Context(), snap.ID, reviewer.ID, snap.PasscodeVersion, ""); err != nil {
 		reviewJSONError(w, http.StatusServiceUnavailable, "unavailable", "Failed to save unlock state")
 		return
 	}
@@ -1821,16 +1822,21 @@ func (h *Hub) flushReviewDigests(ctx context.Context, quietWindow time.Duration)
 		return 0, err
 	}
 	digested := 0
+	var firstErr error
 	for _, batch := range batches {
 		if len(batch.Comments) == 0 {
 			continue
 		}
 		if _, _, err := h.deliverAndMarkReviewDigest(ctx, store, batch, now); err != nil {
-			return digested, err
+			h.logf("review digest batch %s failed: %v", batch.Snapshot.ID, err)
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
 		}
 		digested += len(batch.Comments)
 	}
-	return digested, nil
+	return digested, firstErr
 }
 
 func (h *Hub) deliverAndMarkReviewDigest(ctx context.Context, store reviewShareStore, batch db.ReviewCommentDigestBatch, now time.Time) (string, bool, error) {
@@ -1850,14 +1856,16 @@ func (h *Hub) deliverAndMarkReviewDigest(ctx context.Context, store reviewShareS
 		notifyID = "review-digest-" + hex.EncodeToString(sum[:16])
 	}
 	reviewLink := "/review-center/" + batch.Snapshot.ID
-	res, err := h.deliverNotify(notifyRequest{
+	notifyReq := notifyRequest{
 		Title:     title,
 		Body:      body,
 		ID:        notifyID,
 		Level:     levelActive,
 		PushLevel: assistantwire.LevelP1,
 		link:      reviewLink,
-	}, "", "", "")
+	}
+	notifyReq.Body = fitBody(notifyReq, "")
+	res, err := h.deliverNotify(notifyReq, "", "", "")
 	if err != nil {
 		return "", false, err
 	}
@@ -1870,7 +1878,7 @@ func (h *Hub) deliverAndMarkReviewDigest(ctx context.Context, store reviewShareS
 		return "", false, err
 	}
 	notified, _ := res["sent"].(bool)
-	return body, notified, nil
+	return notifyReq.Body, notified, nil
 }
 
 func resolveDigestSectionForComment(c db.ReviewComment, byComment map[string]string) string {

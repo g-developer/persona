@@ -190,7 +190,29 @@ func (d *DB) CreateReviewSnapshot(ctx context.Context, snap ReviewSnapshot, asse
 	return created, err
 }
 
+// ReviewSnapshotListScope restricts review snapshot listing before LIMIT is applied.
+type ReviewSnapshotListScope struct {
+	AllowedMachines   []string
+	ExcludedMachines  []string
+	RestrictToAllowed bool
+}
+
 func (d *DB) ListReviewSnapshots(ctx context.Context, sourceMachine, sourceSession string) ([]ReviewSnapshot, error) {
+	return d.ListReviewSnapshotsScoped(ctx, sourceMachine, sourceSession, ReviewSnapshotListScope{})
+}
+
+func (d *DB) ListReviewSnapshotsScoped(ctx context.Context, sourceMachine, sourceSession string, scope ReviewSnapshotListScope) ([]ReviewSnapshot, error) {
+	if scope.RestrictToAllowed && len(scope.AllowedMachines) == 0 {
+		return []ReviewSnapshot{}, nil
+	}
+	allowed := scope.AllowedMachines
+	if allowed == nil {
+		allowed = []string{}
+	}
+	excluded := scope.ExcludedMachines
+	if excluded == nil {
+		excluded = []string{}
+	}
 	rows, err := d.pool.Query(ctx, `
 		SELECT s.id, s.token_preview, s.title,
 			s.source_machine, s.source_session, s.source_item_id, COALESCE(s.supersedes_snapshot_id, ''), s.owner_credential_id,
@@ -203,9 +225,11 @@ func (d *DB) ListReviewSnapshots(ctx context.Context, sourceMachine, sourceSessi
 		FROM review_snapshots s
 		WHERE ($1 = '' OR s.source_machine = $1)
 		  AND ($2 = '' OR s.source_session = $2)
+		  AND (NOT $3::boolean OR (s.source_machine <> '' AND s.source_machine = ANY($4::text[])))
+		  AND (cardinality($5::text[]) = 0 OR NOT (s.source_machine = ANY($5::text[])))
 		ORDER BY s.created_at DESC, s.id DESC
 		LIMIT 200`,
-		sourceMachine, sourceSession,
+		sourceMachine, sourceSession, scope.RestrictToAllowed, allowed, excluded,
 	)
 	if err != nil {
 		return nil, err
@@ -509,20 +533,40 @@ func (d *DB) IsReviewUnlocked(ctx context.Context, snapshotID, reviewerID string
 	var ok bool
 	err := d.pool.QueryRow(ctx, `
 		SELECT EXISTS (
-			SELECT 1 FROM review_snapshot_unlocks
-			WHERE snapshot_id = $1 AND reviewer_id = $2 AND passcode_version = $3
+			SELECT 1
+			FROM review_snapshot_unlocks u
+			LEFT JOIN review_snapshot_invites i
+			  ON i.id = u.invite_id AND i.snapshot_id = u.snapshot_id
+			WHERE u.snapshot_id = $1
+			  AND u.reviewer_id = $2
+			  AND u.passcode_version = $3
+			  AND (
+				u.invite_id IS NULL
+				OR (
+				  i.id IS NOT NULL
+				  AND i.bypass_passcode
+				  AND i.revoked_at IS NULL
+				  AND (i.expires_at IS NULL OR i.expires_at > now())
+				)
+			  )
 		)`, snapshotID, reviewerID, passcodeVersion,
 	).Scan(&ok)
 	return ok, err
 }
 
-func (d *DB) RecordReviewUnlock(ctx context.Context, snapshotID, reviewerID string, passcodeVersion int) error {
+func (d *DB) RecordReviewUnlock(ctx context.Context, snapshotID, reviewerID string, passcodeVersion int, inviteID string) error {
 	_, err := d.pool.Exec(ctx, `
-		INSERT INTO review_snapshot_unlocks (snapshot_id, reviewer_id, passcode_version)
-		VALUES ($1, $2, $3)
+		INSERT INTO review_snapshot_unlocks (snapshot_id, reviewer_id, passcode_version, invite_id)
+		VALUES ($1, $2, $3, NULLIF($4, ''))
 		ON CONFLICT (snapshot_id, reviewer_id)
-		DO UPDATE SET passcode_version = EXCLUDED.passcode_version, unlocked_at = now()`,
-		snapshotID, reviewerID, passcodeVersion,
+		DO UPDATE SET
+			passcode_version = EXCLUDED.passcode_version,
+			invite_id = EXCLUDED.invite_id,
+			unlocked_at = now()
+		WHERE EXCLUDED.invite_id IS NULL
+		   OR review_snapshot_unlocks.passcode_version <> EXCLUDED.passcode_version
+		   OR review_snapshot_unlocks.invite_id IS NOT NULL`,
+		snapshotID, reviewerID, passcodeVersion, inviteID,
 	)
 	return err
 }
@@ -849,19 +893,30 @@ func (d *DB) ReviewInviteByID(ctx context.Context, snapshotID, inviteID string) 
 	return &inv, nil
 }
 
-// RevokeReviewInvite idempotently marks an invite revoked, or returns ErrReviewNotFound.
+// RevokeReviewInvite idempotently marks an invite revoked and clears invite-derived unlocks, or returns ErrReviewNotFound.
 func (d *DB) RevokeReviewInvite(ctx context.Context, snapshotID, inviteID string) (*ReviewSnapshotInvite, error) {
 	var inv ReviewSnapshotInvite
-	err := d.pool.QueryRow(ctx, `
-		UPDATE review_snapshot_invites
-		SET revoked_at = COALESCE(revoked_at, now())
-		WHERE snapshot_id = $1 AND id = $2
-		RETURNING `+reviewInviteColumns,
-		snapshotID, inviteID,
-	).Scan(scanReviewInviteFields(&inv)...)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, ErrReviewNotFound
-	}
+	err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `
+			UPDATE review_snapshot_invites
+			SET revoked_at = COALESCE(revoked_at, now())
+			WHERE snapshot_id = $1 AND id = $2
+			RETURNING `+reviewInviteColumns,
+			snapshotID, inviteID,
+		).Scan(scanReviewInviteFields(&inv)...)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrReviewNotFound
+		}
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `
+			DELETE FROM review_snapshot_unlocks
+			WHERE snapshot_id = $1 AND invite_id = $2`,
+			snapshotID, inviteID,
+		)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
