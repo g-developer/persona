@@ -7,7 +7,7 @@ import { storedValue, storeValue } from "../lib/compatibility";
 import { Fragment, lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { t } from "../i18n";
 import { NARROW, useMedia } from "../lib/viewport";
-import { reportBoundary } from "../lib/error-reports";
+import { reportBoundary } from "../lib/error-hook";
 import { isChunkError } from "./PageBoundary";
 import { keyedRefs } from "../lib/keyed-refs";
 import { machineWithHub } from "../lib/mesh";
