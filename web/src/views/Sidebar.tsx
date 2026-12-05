@@ -792,7 +792,8 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
           </div>
         )}
 
-        {allChats && <AllChatsPopover open onClose={closeAllChats} anchor={allChats} chats={listedChats} background={background} activeKey={activeKey} routeOf={chatRoute} />}
+        {/* kept mounted once opened (lazyDialog), so closing plays its way out instead of vanishing */}
+        <AllChatsPopover open={allChats !== null} onClose={closeAllChats} anchor={allChats} chats={listedChats} background={background} activeKey={activeKey} routeOf={chatRoute} />
         {derivedPopover && resolvedDerivedTarget && <DerivedChatsPopover open onClose={closeDerivedPopover} anchor={derivedPopover.anchor} target={resolvedDerivedTarget} conversations={allConversations} activeKey={activeKey} />}
 
         <PersonalAgents reg={reg} hover={hover} activeKey={activeKey} go={go} />
