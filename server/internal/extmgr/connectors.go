@@ -616,6 +616,9 @@ func (h *Manager) restoreConnectorSwitches(ctx context.Context) {
 		}
 		ch := h.connectorChange(c.ID())
 		ch.mu.Lock()
+		// Startup runs applyIMessage (which publishes the Messages bridge and reconciles the switch) before this
+		// restore (startConnectors order); the single imessage derivation then applies the regime equation with
+		// readiness as an input.
 		h.restoreConnectorPreferences(c, cs, err, ch)
 		ch.mu.Unlock()
 	}
@@ -645,6 +648,10 @@ func (h *Manager) connectorOn(cs connectorSettings, id string) bool {
 	return on
 }
 
+// restoreSwitchesOf applies one registered connector's saved options and feeds, then its effective main switch.
+// For id imessage the switch is the single regime derivation imessageSwitchLocked (package equation with readiness
+// as an input; the built-in/other regimes keep the base stored-generic value), so every restore path computes the
+// same E and a pre-bridge package with no bridge stays off without a caller-supplied hold flag.
 func (h *Manager) restoreSwitchesOf(c connector.Connector, cs connectorSettings) {
 	if raw, ok := cs.Options[c.ID()]; ok {
 		if o, ok := connector.As[connector.Options](c); ok {
@@ -662,7 +669,11 @@ func (h *Manager) restoreSwitchesOf(c connector.Connector, cs connectorSettings)
 			}
 		}
 	}
-	if on := h.connectorOn(cs, c.ID()); h.connectors.Enabled(c.ID()) != on {
+	on := h.connectorOn(cs, c.ID())
+	if c.ID() == imessagewire.ID {
+		on = h.imessageSwitchLocked(c, on, false)
+	}
+	if h.connectors.Enabled(c.ID()) != on {
 		_ = h.connectors.SetEnabled(c.ID(), on)
 	}
 }
