@@ -32,6 +32,7 @@ type memReviewStore struct {
 	byCookie  map[string]string
 	unlocks   map[string]int
 	comments  map[string][]db.ReviewComment
+	events    map[string][]db.ReviewCommentEvent
 	invites   map[string][]db.ReviewSnapshotInvite
 	digested  map[string]time.Time
 }
@@ -45,6 +46,7 @@ func newMemReviewStore() *memReviewStore {
 		byCookie:  map[string]string{},
 		unlocks:   map[string]int{},
 		comments:  map[string][]db.ReviewComment{},
+		events:    map[string][]db.ReviewCommentEvent{},
 		invites:   map[string][]db.ReviewSnapshotInvite{},
 		digested:  map[string]time.Time{},
 	}
@@ -82,9 +84,7 @@ func (m *memReviewStore) ListReviewSnapshots(_ context.Context, sourceMachine, s
 			continue
 		}
 		cp := *s
-		cp.CommentCount = len(m.comments[s.ID])
-		cp.UnreadCommentCount = m.unreadLocked(s)
-		cp.AssetCount = len(m.assets[s.ID])
+		m.populateCountsLocked(&cp)
 		out = append(out, cp)
 	}
 	slices.SortFunc(out, func(a, b db.ReviewSnapshot) int {
@@ -113,20 +113,42 @@ func (m *memReviewStore) ReviewSnapshotByID(_ context.Context, id string) (*db.R
 		assets = append(assets, a)
 	}
 	comments := append([]db.ReviewComment(nil), m.comments[id]...)
-	cp.AssetCount = len(assets)
-	cp.CommentCount = len(comments)
-	cp.UnreadCommentCount = m.unreadLocked(s)
+	m.populateCountsLocked(&cp)
 	return &cp, assets, comments, nil
 }
 
-func (m *memReviewStore) unreadLocked(s *db.ReviewSnapshot) int {
-	n := 0
+func (m *memReviewStore) populateCountsLocked(s *db.ReviewSnapshot) {
+	s.AssetCount = len(m.assets[s.ID])
+	s.CommentCount = len(m.comments[s.ID])
+	unread, openCnt, resolvedCnt := 0, 0, 0
 	for _, c := range m.comments[s.ID] {
-		if s.OwnerSeenAt == nil || c.CreatedAt.After(*s.OwnerSeenAt) {
-			n++
+		role := c.AuthorRole
+		if role == "" {
+			role = "reviewer"
+		}
+		if role == "reviewer" {
+			if s.OwnerSeenAt == nil || c.CreatedAt.After(*s.OwnerSeenAt) {
+				unread++
+			}
+			if c.ParentID == nil {
+				switch c.ResolutionStatus {
+				case "", "open", "in_progress":
+					openCnt++
+				case "resolved", "wontfix":
+					resolvedCnt++
+				}
+			}
 		}
 	}
-	return n
+	s.UnreadCommentCount = unread
+	s.OpenCommentCount = openCnt
+	s.ResolvedCommentCount = resolvedCnt
+}
+
+func (m *memReviewStore) unreadLocked(s *db.ReviewSnapshot) int {
+	cp := *s
+	m.populateCountsLocked(&cp)
+	return cp.UnreadCommentCount
 }
 
 func (m *memReviewStore) ReviewSnapshotByTokenHash(_ context.Context, tokenHash string) (*db.ReviewSnapshot, error) {
@@ -278,7 +300,10 @@ func (m *memReviewStore) ReviewComments(_ context.Context, snapshotID, viewerRev
 	defer m.mu.Unlock()
 	out := make([]db.ReviewComment, 0, len(m.comments[snapshotID]))
 	for _, c := range m.comments[snapshotID] {
-		c.IsMine = viewerReviewerID != "" && c.ReviewerID == viewerReviewerID
+		if c.Visibility == "internal" {
+			continue
+		}
+		c.IsMine = viewerReviewerID != "" && c.ReviewerID != "" && c.ReviewerID == viewerReviewerID
 		out = append(out, c)
 	}
 	return out, nil
@@ -299,10 +324,117 @@ func (m *memReviewStore) CreateReviewComment(_ context.Context, c db.ReviewComme
 			return db.ReviewComment{}, db.ErrReviewCommentParent
 		}
 	}
-	c.CreatedAt = time.Now().UTC()
-	c.IsMine = true
+	if c.AuthorRole == "" {
+		c.AuthorRole = "reviewer"
+	}
+	if c.Visibility == "" {
+		c.Visibility = "public"
+	}
+	if c.ResolutionStatus == "" {
+		c.ResolutionStatus = "open"
+	}
+	now := time.Now().UTC()
+	c.CreatedAt = now
+	c.UpdatedAt = now
+	c.IsMine = c.ReviewerID != ""
 	m.comments[c.SnapshotID] = append(m.comments[c.SnapshotID], c)
+	if c.ParentID != nil && *c.ParentID != "" && c.EventID != "" {
+		m.events[c.SnapshotID] = append(m.events[c.SnapshotID], db.ReviewCommentEvent{
+			ID:         c.EventID,
+			SnapshotID: c.SnapshotID,
+			CommentID:  *c.ParentID,
+			ActorRole:  c.AuthorRole,
+			ActorName:  c.AuthorName,
+			EventKind:  "reply",
+			Note:       c.Body,
+			CreatedAt:  now,
+		})
+	}
+	if c.AuthorRole == "owner" {
+		m.digested[c.ID] = now
+	}
 	return c, nil
+}
+
+func (m *memReviewStore) UpdateReviewCommentResolution(_ context.Context, snapshotID, commentID string, upd db.ReviewCommentResolutionUpdate) (*db.ReviewComment, *db.ReviewCommentEvent, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cs := m.comments[snapshotID]
+	for i := range cs {
+		if cs[i].ID != commentID {
+			continue
+		}
+		prev := cs[i].ResolutionStatus
+		if prev == "" {
+			prev = "open"
+		}
+		next := prev
+		if upd.ResolutionStatus != nil && *upd.ResolutionStatus != "" {
+			next = *upd.ResolutionStatus
+		}
+		note := cs[i].ResolutionNote
+		if upd.ResolutionNote != nil {
+			note = *upd.ResolutionNote
+		}
+		refSnap := cs[i].ResolvedInSnapshotID
+		if upd.ResolvedInSnapshotID != nil {
+			refSnap = *upd.ResolvedInSnapshotID
+		}
+		now := upd.Now
+		if now.IsZero() {
+			now = time.Now().UTC()
+		}
+		cs[i].ResolutionStatus = next
+		cs[i].ResolutionNote = note
+		cs[i].ResolvedInSnapshotID = refSnap
+		cs[i].UpdatedAt = now
+		if next == "resolved" || next == "wontfix" {
+			cs[i].ResolvedBy = upd.ResolvedBy
+			t := now
+			cs[i].ResolvedAt = &t
+		} else {
+			cs[i].ResolvedAt = nil
+		}
+		kind := "resolution_note"
+		refSession := ""
+		evNote := note
+		if upd.HandoffSessionID != nil && *upd.HandoffSessionID != "" {
+			kind = "handoff_session"
+			refSession = *upd.HandoffSessionID
+			if upd.ResolutionNote == nil {
+				evNote = refSession
+			}
+		} else if upd.ResolvedInSnapshotID != nil && refSnap != "" {
+			kind = "linked_snapshot"
+		} else if upd.ResolutionStatus != nil && next != prev {
+			kind = "status_change"
+		}
+		ev := db.ReviewCommentEvent{
+			ID:            upd.EventID,
+			SnapshotID:    snapshotID,
+			CommentID:     commentID,
+			ActorRole:     upd.ActorRole,
+			ActorName:     upd.ActorName,
+			EventKind:     kind,
+			FromStatus:    prev,
+			ToStatus:      next,
+			Note:          evNote,
+			RefSnapshotID: refSnap,
+			RefSessionID:  refSession,
+			CreatedAt:     now,
+		}
+		m.events[snapshotID] = append(m.events[snapshotID], ev)
+		cp := cs[i]
+		evCp := ev
+		return &cp, &evCp, nil
+	}
+	return nil, nil, db.ErrReviewCommentNotFound
+}
+
+func (m *memReviewStore) ReviewCommentEvents(_ context.Context, snapshotID string) ([]db.ReviewCommentEvent, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]db.ReviewCommentEvent(nil), m.events[snapshotID]...), nil
 }
 
 func (m *memReviewStore) CreateReviewInvite(_ context.Context, inv db.ReviewSnapshotInvite) (db.ReviewSnapshotInvite, error) {
@@ -395,6 +527,9 @@ func (m *memReviewStore) PendingReviewCommentDigests(_ context.Context, createdB
 			continue
 		}
 		for _, c := range cs {
+			if c.AuthorRole == "owner" {
+				continue
+			}
 			if _, ok := m.digested[c.ID]; ok {
 				continue
 			}
@@ -459,9 +594,7 @@ func (m *memReviewStore) MarkReviewSnapshotSeen(_ context.Context, id string, at
 		s.OwnerSeenAt = &u
 	}
 	cp := *s
-	cp.CommentCount = len(m.comments[id])
-	cp.UnreadCommentCount = m.unreadLocked(s)
-	cp.AssetCount = len(m.assets[id])
+	m.populateCountsLocked(&cp)
 	return &cp, nil
 }
 
@@ -1694,5 +1827,124 @@ func TestReviewSectionLabelsSeenAndPersistentEcho(t *testing.T) {
 	_ = json.Unmarshal(sw.Body.Bytes(), &seenResp)
 	if seenResp.Review.UnreadCommentCount != 0 {
 		t.Fatalf("expected unread_comment_count=0 after seen, got %+v", seenResp.Review)
+	}
+}
+
+func TestReviewCenterOwnerReplyResolutionAndAnchorRecovery(t *testing.T) {
+	h, store, handler := newTestReviewHub(t)
+
+	md := "# Platform Blueprint\n\n## Rule Locks\n\nWait for confirm before adding position.\n\n## Unrelated Table\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n"
+	createBody, _ := json.Marshal(map[string]any{
+		"title":          "Blueprint v1",
+		"markdown":       md,
+		"source_machine": "m1",
+		"source_session": "conv-1",
+		"source_item_id": "/docs/blueprint.md",
+		"confirmed":      true,
+	})
+	cw := httptest.NewRecorder()
+	cReq := httptest.NewRequest(http.MethodPost, "https://hub.example.test/api/v1/review-shares", bytes.NewReader(createBody))
+	cReq.RemoteAddr = "127.0.0.1:1234"
+	cReq.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+	cReq.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(cw, cReq)
+	if cw.Code != http.StatusCreated {
+		t.Fatalf("create failed: %d %s", cw.Code, cw.Body.String())
+	}
+	var cResp struct {
+		Review struct {
+			ID string `json:"id"`
+		} `json:"review"`
+		PublicURL string `json:"public_url"`
+	}
+	_ = json.Unmarshal(cw.Body.Bytes(), &cResp)
+	snapID := cResp.Review.ID
+	pubTok := cResp.PublicURL[strings.LastIndex(cResp.PublicURL, "/")+1:]
+
+	// Insert a historical reviewer comment whose sec-key points to Unrelated Table (sec-5),
+	// but whose quote_text lives under Rule Locks paragraph (sec-4).
+	_, err := store.CreateReviewComment(context.Background(), db.ReviewComment{
+		ID:         "cmt_hist",
+		SnapshotID: snapID,
+		ReviewerID: "rev_anon",
+		SectionKey: "sec-5",
+		AuthorName: "Reviewer",
+		QuoteText:  "Wait for confirm",
+		Body:       "Needs clearer wording",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Owner posts a public reply and an internal note.
+	for _, item := range []map[string]any{
+		{"parent_id": "cmt_hist", "body": "Public owner answer", "visibility": "public"},
+		{"parent_id": "cmt_hist", "body": "Internal TODO check with team", "visibility": "internal"},
+	} {
+		raw, _ := json.Marshal(item)
+		rw := httptest.NewRecorder()
+		rReq := httptest.NewRequest(http.MethodPost, "https://hub.example.test/api/v1/review-shares/"+snapID+"/comments", bytes.NewReader(raw))
+		rReq.RemoteAddr = "127.0.0.1:1234"
+		rReq.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+		rReq.Header.Set("Content-Type", "application/json")
+		handler.ServeHTTP(rw, rReq)
+		if rw.Code != http.StatusCreated {
+			t.Fatalf("owner comment failed: %d %s", rw.Code, rw.Body.String())
+		}
+	}
+
+	// Owner updates resolution status and fix note.
+	resBody, _ := json.Marshal(map[string]any{
+		"resolution_status": "resolved",
+		"resolution_note":   "Rewrote rule locks section cleanly",
+	})
+	resW := httptest.NewRecorder()
+	resReq := httptest.NewRequest(http.MethodPatch, "https://hub.example.test/api/v1/review-shares/"+snapID+"/comments/cmt_hist/resolution", bytes.NewReader(resBody))
+	resReq.RemoteAddr = "127.0.0.1:1234"
+	resReq.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+	resReq.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(resW, resReq)
+	if resW.Code != http.StatusOK {
+		t.Fatalf("resolution update failed: %d %s", resW.Code, resW.Body.String())
+	}
+
+	// Public GET excludes internal notes, keeps public owner reply with author_role=owner & resolution_status=resolved.
+	pubW := httptest.NewRecorder()
+	pubReq := httptest.NewRequest(http.MethodGet, "https://persona.g-developer.top/api/public/reviews/"+pubTok, nil)
+	handler.ServeHTTP(pubW, pubReq)
+	if pubW.Code != http.StatusOK {
+		t.Fatalf("public GET failed: %d %s", pubW.Code, pubW.Body.String())
+	}
+	var pubOut struct {
+		Comments []db.ReviewComment `json:"comments"`
+	}
+	_ = json.Unmarshal(pubW.Body.Bytes(), &pubOut)
+	if len(pubOut.Comments) != 2 {
+		t.Fatalf("expected 2 public comments (excluding internal), got %d: %+v", len(pubOut.Comments), pubOut.Comments)
+	}
+	if pubOut.Comments[0].ResolutionStatus != "resolved" || pubOut.Comments[1].AuthorRole != "owner" {
+		t.Fatalf("unexpected public comments: %+v", pubOut.Comments)
+	}
+
+	// Owner detail returns recovered section_label for cmt_hist and activity events.
+	detW := httptest.NewRecorder()
+	detReq := httptest.NewRequest(http.MethodGet, "https://hub.example.test/api/v1/review-shares/"+snapID, nil)
+	detReq.RemoteAddr = "127.0.0.1:1234"
+	detReq.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+	handler.ServeHTTP(detW, detReq)
+	var detOut struct {
+		Review   map[string]any          `json:"review"`
+		Comments []db.ReviewComment      `json:"comments"`
+		Events   []db.ReviewCommentEvent `json:"events"`
+	}
+	_ = json.Unmarshal(detW.Body.Bytes(), &detOut)
+	if len(detOut.Comments) != 3 {
+		t.Fatalf("expected all 3 comments on owner detail, got %d", len(detOut.Comments))
+	}
+	if !strings.Contains(detOut.Comments[0].SectionLabel, "Wait for confirm") {
+		t.Fatalf("expected quote-recovered section_label, got %q", detOut.Comments[0].SectionLabel)
+	}
+	if len(detOut.Events) != 3 {
+		t.Fatalf("expected 3 ledger events (2 replies + 1 resolution), got %d", len(detOut.Events))
 	}
 }

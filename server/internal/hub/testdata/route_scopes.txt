@@ -621,6 +621,7 @@ inbox.write          PATCH /api/v1/inbox/policies/{id}
 -                    PATCH /api/v1/model-config/purposes/{id}
 -                    PATCH /api/v1/modules/personal-todos/items/{id}
 -                    PATCH /api/v1/review-shares/{id}
+-                    PATCH /api/v1/review-shares/{id}/comments/{comment_id}/resolution
 todos.write          PATCH /api/v1/tasks/{id}
 -                    PATCH /api/v1/tasks/{id}/decisions/{did}
 -                    PATCH /api/v1/tasks/{id}/links
@@ -965,6 +966,7 @@ push.grading         POST /api/v1/push/grading/preview
 -                    POST /api/v1/recordings/{id}/stop
 -                    POST /api/v1/resources/{action}
 -                    POST /api/v1/review-shares
+-                    POST /api/v1/review-shares/{id}/comments
 -                    POST /api/v1/review-shares/{id}/digest
 -                    POST /api/v1/review-shares/{id}/invites
 -                    POST /api/v1/review-shares/{id}/seen

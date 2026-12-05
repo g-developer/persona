@@ -16,6 +16,7 @@ export interface ReviewSnapshotSummary {
   source_machine?: string;
   source_session?: string;
   source_item_id?: string;
+  supersedes_snapshot_id?: string;
   has_passcode: boolean;
   locked: boolean;
   status: "active" | "locked" | "expired" | "revoked";
@@ -26,6 +27,8 @@ export interface ReviewSnapshotSummary {
   updated_at: string;
   comment_count: number;
   unread_comment_count?: number;
+  open_comment_count?: number;
+  resolved_comment_count?: number;
   asset_count: number;
 }
 
@@ -41,11 +44,16 @@ export interface ReviewAssetInfo {
   size_bytes: number;
 }
 
+export type ReviewResolutionStatus = "open" | "in_progress" | "resolved" | "wontfix";
+
 export interface ReviewExternalComment {
   id: string;
   parent_id: string | null;
   section_key: string;
+  section_label?: string;
   author_name: string;
+  author_role?: "reviewer" | "owner";
+  visibility?: "public" | "internal";
   body: string;
   quote_text?: string;
   quote_prefix?: string;
@@ -54,6 +62,27 @@ export interface ReviewExternalComment {
   quote_end?: number | null;
   invite_id?: string;
   invite_label?: string;
+  resolution_status?: ReviewResolutionStatus;
+  resolution_note?: string;
+  resolved_by?: string;
+  resolved_at?: string | null;
+  resolved_in_snapshot_id?: string;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface ReviewCommentEvent {
+  id: string;
+  snapshot_id: string;
+  comment_id: string;
+  actor_role: "owner" | "reviewer" | "assistant" | "system";
+  actor_name: string;
+  event_kind: "status_change" | "resolution_note" | "linked_snapshot" | "handoff_session" | "reply";
+  from_status?: string;
+  to_status?: string;
+  note?: string;
+  ref_snapshot_id?: string;
+  ref_session_id?: string;
   created_at: string;
 }
 
@@ -107,6 +136,7 @@ export function createReviewShare(payload: {
   source_machine?: string;
   source_session?: string;
   source_item_id?: string;
+  supersedes_snapshot_id?: string;
   passcode?: string;
   expires_in_hours?: number;
   confirmed: boolean;
@@ -127,10 +157,42 @@ export function getReviewShare(id: string): Promise<{
   review: ReviewSnapshotDetail;
   assets: ReviewAssetInfo[];
   comments: ReviewExternalComment[];
+  events?: ReviewCommentEvent[];
   invites?: ReviewInviteSummary[];
   section_titles?: Record<string, string>;
 }> {
   return requestReviewAPI(`/review-shares/${encodeURIComponent(id)}`);
+}
+
+export function createOwnerReviewComment(
+  reviewId: string,
+  payload: {
+    parent_id?: string | null;
+    section_key?: string;
+    body: string;
+    author_name?: string;
+    visibility?: "public" | "internal";
+  },
+): Promise<{ comment: ReviewExternalComment }> {
+  return requestReviewAPI(`/review-shares/${encodeURIComponent(reviewId)}/comments`, "POST", payload);
+}
+
+export function updateReviewCommentResolution(
+  reviewId: string,
+  commentId: string,
+  payload: {
+    resolution_status?: ReviewResolutionStatus;
+    resolution_note?: string;
+    resolved_in_snapshot_id?: string;
+    handoff_session_id?: string;
+    actor_name?: string;
+  },
+): Promise<{ comment: ReviewExternalComment; event: ReviewCommentEvent }> {
+  return requestReviewAPI(
+    `/review-shares/${encodeURIComponent(reviewId)}/comments/${encodeURIComponent(commentId)}/resolution`,
+    "PATCH",
+    payload,
+  );
 }
 
 export function markReviewShareSeen(id: string): Promise<{ review: ReviewSnapshotSummary }> {

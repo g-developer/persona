@@ -35,17 +35,17 @@ import (
 )
 
 const (
-	publicReviewPrefix   = "/api/public/reviews/"
-	reviewPagePrefix     = "/r/"
-	reviewAssetsPrefix   = "/review-assets/"
-	reviewCookieName     = "persona_review_anon"
-	reviewMaxBodyBytes   = 24 << 20
-	reviewMaxMarkdown    = 4 << 20
-	reviewMaxAssets      = 32
-	reviewMaxAssetBytes  = 8 << 20
-	reviewMaxTotalAssets = 16 << 20
-	reviewMaxCommentLen  = 4000
-	reviewMaxNameLen     = 40
+	publicReviewPrefix      = "/api/public/reviews/"
+	reviewPagePrefix        = "/r/"
+	reviewAssetsPrefix      = "/review-assets/"
+	reviewCookieName        = "persona_review_anon"
+	reviewMaxBodyBytes      = 24 << 20
+	reviewMaxMarkdown       = 4 << 20
+	reviewMaxAssets         = 32
+	reviewMaxAssetBytes     = 8 << 20
+	reviewMaxTotalAssets    = 16 << 20
+	reviewMaxCommentLen     = 4000
+	reviewMaxNameLen        = 40
 	reviewMaxTitleLen       = 200
 	reviewMaxPasscodeLen    = 128
 	reviewMinPasscodeLen    = 4
@@ -88,6 +88,8 @@ type reviewShareStore interface {
 	PendingReviewCommentDigests(ctx context.Context, createdBefore time.Time, limit int) ([]db.ReviewCommentDigestBatch, error)
 	MarkReviewCommentsDigested(ctx context.Context, commentIDs []string, at time.Time) error
 	MarkReviewSnapshotSeen(ctx context.Context, id string, at time.Time) (*db.ReviewSnapshot, error)
+	UpdateReviewCommentResolution(ctx context.Context, snapshotID, commentID string, upd db.ReviewCommentResolutionUpdate) (*db.ReviewComment, *db.ReviewCommentEvent, error)
+	ReviewCommentEvents(ctx context.Context, snapshotID string) ([]db.ReviewCommentEvent, error)
 }
 
 var _ reviewShareStore = (*db.DB)(nil)
@@ -440,6 +442,8 @@ func (h *Hub) reviewOwnerRoutes(api *http.ServeMux) {
 	api.HandleFunc("DELETE /api/v1/review-shares/{id}/invites/{invite_id}", wrap(h.revokeReviewInvite))
 	api.HandleFunc("POST /api/v1/review-shares/{id}/digest", wrap(h.flushReviewShareDigest))
 	api.HandleFunc("POST /api/v1/review-shares/{id}/seen", wrap(h.markReviewShareSeen))
+	api.HandleFunc("POST /api/v1/review-shares/{id}/comments", wrap(h.createOwnerReviewComment))
+	api.HandleFunc("PATCH /api/v1/review-shares/{id}/comments/{comment_id}/resolution", wrap(h.updateReviewCommentResolution))
 }
 
 type createReviewAssetInput struct {
@@ -450,16 +454,17 @@ type createReviewAssetInput struct {
 }
 
 type createReviewShareRequest struct {
-	Title          string                   `json:"title"`
-	Markdown       string                   `json:"markdown"`
-	SourceMachine  string                   `json:"source_machine"`
-	SourceSession  string                   `json:"source_session"`
-	SourceItemID   string                   `json:"source_item_id"`
-	Passcode       string                   `json:"passcode"`
-	ExpiresInHours *int                     `json:"expires_in_hours"`
-	ExpiresAt      *time.Time               `json:"expires_at"`
-	Confirmed      bool                     `json:"confirmed"`
-	Assets         []createReviewAssetInput `json:"assets"`
+	Title                string                   `json:"title"`
+	Markdown             string                   `json:"markdown"`
+	SourceMachine        string                   `json:"source_machine"`
+	SourceSession        string                   `json:"source_session"`
+	SourceItemID         string                   `json:"source_item_id"`
+	SupersedesSnapshotID string                   `json:"supersedes_snapshot_id"`
+	Passcode             string                   `json:"passcode"`
+	ExpiresInHours       *int                     `json:"expires_in_hours"`
+	ExpiresAt            *time.Time               `json:"expires_at"`
+	Confirmed            bool                     `json:"confirmed"`
+	Assets               []createReviewAssetInput `json:"assets"`
 }
 
 func (h *Hub) createReviewShare(w http.ResponseWriter, r *http.Request, store reviewShareStore, p principal) {
@@ -576,20 +581,31 @@ func (h *Hub) createReviewShare(w http.ResponseWriter, r *http.Request, store re
 	if ownerCred == "" {
 		ownerCred = "master"
 	}
+	supersedesID := strings.TrimSpace(req.SupersedesSnapshotID)
+	if supersedesID != "" {
+		if _, _, _, err := store.ReviewSnapshotByID(r.Context(), supersedesID); errors.Is(err, db.ErrReviewNotFound) {
+			writeErrCode(w, http.StatusBadRequest, "invalid_supersedes", errors.New("superseded snapshot not found"))
+			return
+		} else if err != nil {
+			writeErrCode(w, http.StatusInternalServerError, "internal", errors.New("failed to verify superseded snapshot"))
+			return
+		}
+	}
 	created, err := store.CreateReviewSnapshot(r.Context(), db.ReviewSnapshot{
-		ID:                snapID,
-		TokenHash:         tokHash,
-		TokenPreview:      tokPreview,
-		Title:             title,
-		Markdown:          req.Markdown,
-		SourceMachine:     strings.TrimSpace(req.SourceMachine),
-		SourceSession:     strings.TrimSpace(req.SourceSession),
-		SourceItemID:      strings.TrimSpace(req.SourceItemID),
-		OwnerCredentialID: ownerCred,
-		PasscodeHash:      passcodeHash,
-		PasscodeVersion:   passcodeVersion,
-		Locked:            false,
-		ExpiresAt:         expiresAt,
+		ID:                   snapID,
+		TokenHash:            tokHash,
+		TokenPreview:         tokPreview,
+		Title:                title,
+		Markdown:             req.Markdown,
+		SourceMachine:        strings.TrimSpace(req.SourceMachine),
+		SourceSession:        strings.TrimSpace(req.SourceSession),
+		SourceItemID:         strings.TrimSpace(req.SourceItemID),
+		SupersedesSnapshotID: supersedesID,
+		OwnerCredentialID:    ownerCred,
+		PasscodeHash:         passcodeHash,
+		PasscodeVersion:      passcodeVersion,
+		Locked:               false,
+		ExpiresAt:            expiresAt,
 	}, assets)
 	if err != nil {
 		writeErrCode(w, http.StatusInternalServerError, "internal", errors.New("failed to save review snapshot"))
@@ -604,23 +620,26 @@ func (h *Hub) createReviewShare(w http.ResponseWriter, r *http.Request, store re
 
 func reviewOwnerSummary(s db.ReviewSnapshot, now time.Time) map[string]any {
 	return map[string]any{
-		"id":             s.ID,
-		"token_preview":  s.TokenPreview,
-		"title":          s.Title,
-		"source_machine": s.SourceMachine,
-		"source_session": s.SourceSession,
-		"source_item_id": s.SourceItemID,
-		"has_passcode":   s.HasPasscode,
-		"locked":         s.Locked,
-		"status":         reviewSnapshotStatus(s, now),
-		"expires_at":           s.ExpiresAt,
-		"revoked_at":           s.RevokedAt,
-		"owner_seen_at":        s.OwnerSeenAt,
-		"created_at":           s.CreatedAt,
-		"updated_at":           s.UpdatedAt,
-		"comment_count":        s.CommentCount,
-		"unread_comment_count": s.UnreadCommentCount,
-		"asset_count":          s.AssetCount,
+		"id":                     s.ID,
+		"token_preview":          s.TokenPreview,
+		"title":                  s.Title,
+		"source_machine":         s.SourceMachine,
+		"source_session":         s.SourceSession,
+		"source_item_id":         s.SourceItemID,
+		"supersedes_snapshot_id": s.SupersedesSnapshotID,
+		"has_passcode":           s.HasPasscode,
+		"locked":                 s.Locked,
+		"status":                 reviewSnapshotStatus(s, now),
+		"expires_at":             s.ExpiresAt,
+		"revoked_at":             s.RevokedAt,
+		"owner_seen_at":          s.OwnerSeenAt,
+		"created_at":             s.CreatedAt,
+		"updated_at":             s.UpdatedAt,
+		"comment_count":          s.CommentCount,
+		"unread_comment_count":   s.UnreadCommentCount,
+		"open_comment_count":     s.OpenCommentCount,
+		"resolved_comment_count": s.ResolvedCommentCount,
+		"asset_count":            s.AssetCount,
 	}
 }
 
@@ -655,15 +674,230 @@ func (h *Hub) getReviewShare(w http.ResponseWriter, r *http.Request, store revie
 		writeErrCode(w, http.StatusInternalServerError, "internal", errors.New("failed to load review invites"))
 		return
 	}
+	events, err := store.ReviewCommentEvents(r.Context(), id)
+	if err != nil {
+		writeErrCode(w, http.StatusInternalServerError, "internal", errors.New("failed to load review comment events"))
+		return
+	}
 	now := time.Now().UTC()
 	detail := reviewOwnerSummary(*snap, now)
 	detail["markdown"] = snap.Markdown
 	writeJSON(w, map[string]any{
 		"review":         detail,
 		"assets":         assets,
-		"comments":       comments,
+		"comments":       enrichCommentsSectionLabels(comments, snap.Markdown),
+		"events":         events,
 		"invites":        h.reviewInviteSummaries(invites, now),
 		"section_titles": reviewSectionLabels(snap.Markdown),
+	})
+}
+
+type createOwnerReviewCommentRequest struct {
+	ParentID   *string `json:"parent_id"`
+	SectionKey string  `json:"section_key"`
+	Body       string  `json:"body"`
+	AuthorName string  `json:"author_name"`
+	Visibility string  `json:"visibility"`
+}
+
+func (h *Hub) createOwnerReviewComment(w http.ResponseWriter, r *http.Request, store reviewShareStore, _ principal) {
+	id := r.PathValue("id")
+	snap, _, existingComments, err := store.ReviewSnapshotByID(r.Context(), id)
+	if errors.Is(err, db.ErrReviewNotFound) {
+		writeErrCode(w, http.StatusNotFound, "not_found", errors.New("review snapshot not found"))
+		return
+	}
+	if err != nil {
+		writeErrCode(w, http.StatusInternalServerError, "internal", errors.New("failed to load review snapshot"))
+		return
+	}
+	if snap.RevokedAt != nil {
+		writeErrCode(w, http.StatusGone, "revoked", errors.New("review snapshot has been revoked"))
+		return
+	}
+	var req createOwnerReviewCommentRequest
+	if err := decodeJSONBody(w, r, &req, 16<<10); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_request", err)
+		return
+	}
+	body := strings.TrimSpace(req.Body)
+	if body == "" || utf8.RuneCountInString(body) > reviewMaxCommentLen || !utf8.ValidString(body) {
+		writeErrCode(w, http.StatusBadRequest, "invalid_comment", errors.New("comment must be 1..4000 characters"))
+		return
+	}
+	visibility := strings.TrimSpace(req.Visibility)
+	if visibility == "" {
+		visibility = "public"
+	}
+	if visibility != "public" && visibility != "internal" {
+		writeErrCode(w, http.StatusBadRequest, "invalid_visibility", errors.New("visibility must be public or internal"))
+		return
+	}
+	authorName := strings.TrimSpace(req.AuthorName)
+	if authorName == "" {
+		authorName = "Author"
+	} else {
+		validName, err := validateDisplayName(authorName)
+		if err != nil {
+			writeErrCode(w, http.StatusBadRequest, "invalid_display_name", err)
+			return
+		}
+		authorName = validName
+	}
+
+	sectionKey := strings.TrimSpace(req.SectionKey)
+	sectionLabel := ""
+	var parentID *string
+	if req.ParentID != nil && strings.TrimSpace(*req.ParentID) != "" {
+		pid := strings.TrimSpace(*req.ParentID)
+		var parent *db.ReviewComment
+		for i := range existingComments {
+			if existingComments[i].ID == pid {
+				parent = &existingComments[i]
+				break
+			}
+		}
+		if parent == nil {
+			writeErrCode(w, http.StatusBadRequest, "invalid_parent", errors.New("parent comment not found"))
+			return
+		}
+		parentID = &pid
+		if sectionKey == "" {
+			sectionKey = parent.SectionKey
+		}
+		blocks := parseReviewMarkdownBlocks(snap.Markdown)
+		labels := reviewSectionLabels(snap.Markdown)
+		sectionLabel = resolveCommentSectionLabelFromBlocks(parent.SectionKey, parent.SectionLabel, parent.QuoteText, blocks, labels)
+	} else {
+		if !reviewSectionKeyPattern.MatchString(sectionKey) {
+			writeErrCode(w, http.StatusBadRequest, "invalid_section", errors.New("invalid section anchor"))
+			return
+		}
+		blocks := parseReviewMarkdownBlocks(snap.Markdown)
+		labels := reviewSectionLabels(snap.Markdown)
+		sectionLabel = resolveCommentSectionLabelFromBlocks(sectionKey, "", "", blocks, labels)
+	}
+
+	cid, err := reviewID()
+	if err != nil {
+		writeErrCode(w, http.StatusInternalServerError, "internal", errors.New("failed to allocate comment id"))
+		return
+	}
+	evID := ""
+	if parentID != nil {
+		evID, _ = reviewID()
+	}
+	created, err := store.CreateReviewComment(r.Context(), db.ReviewComment{
+		ID:           cid,
+		SnapshotID:   snap.ID,
+		ParentID:     parentID,
+		SectionKey:   sectionKey,
+		SectionLabel: sectionLabel,
+		AuthorName:   authorName,
+		AuthorRole:   "owner",
+		Visibility:   visibility,
+		Body:         body,
+		EventID:      evID,
+	})
+	if errors.Is(err, db.ErrReviewCommentParent) {
+		writeErrCode(w, http.StatusBadRequest, "invalid_parent", errors.New("parent comment not found"))
+		return
+	}
+	if err != nil {
+		writeErrCode(w, http.StatusInternalServerError, "internal", errors.New("failed to save owner comment"))
+		return
+	}
+	w.WriteHeader(http.StatusCreated)
+	writeJSON(w, map[string]any{"comment": created})
+}
+
+type patchReviewCommentResolutionRequest struct {
+	ResolutionStatus     *string `json:"resolution_status"`
+	ResolutionNote       *string `json:"resolution_note"`
+	ResolvedBy           string  `json:"resolved_by"`
+	ResolvedInSnapshotID *string `json:"resolved_in_snapshot_id"`
+	HandoffSessionID     *string `json:"handoff_session_id"`
+	ActorName            string  `json:"actor_name"`
+}
+
+func (h *Hub) updateReviewCommentResolution(w http.ResponseWriter, r *http.Request, store reviewShareStore, _ principal) {
+	snapshotID := r.PathValue("id")
+	commentID := r.PathValue("comment_id")
+	var req patchReviewCommentResolutionRequest
+	if err := decodeJSONBody(w, r, &req, 16<<10); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_request", err)
+		return
+	}
+	var upd db.ReviewCommentResolutionUpdate
+	if req.ResolutionStatus != nil {
+		st := strings.TrimSpace(*req.ResolutionStatus)
+		switch st {
+		case "open", "in_progress", "resolved", "wontfix":
+		default:
+			writeErrCode(w, http.StatusBadRequest, "invalid_status", errors.New("resolution_status must be open, in_progress, resolved, or wontfix"))
+			return
+		}
+		upd.ResolutionStatus = &st
+	}
+	if req.ResolutionNote != nil {
+		note := strings.TrimSpace(*req.ResolutionNote)
+		if !utf8.ValidString(note) || utf8.RuneCountInString(note) > reviewMaxCommentLen {
+			writeErrCode(w, http.StatusBadRequest, "invalid_note", errors.New("resolution_note must be valid UTF-8 up to 4000 characters"))
+			return
+		}
+		upd.ResolutionNote = &note
+	}
+	if req.ResolvedInSnapshotID != nil {
+		ref := strings.TrimSpace(*req.ResolvedInSnapshotID)
+		if ref != "" {
+			if _, _, _, err := store.ReviewSnapshotByID(r.Context(), ref); errors.Is(err, db.ErrReviewNotFound) {
+				writeErrCode(w, http.StatusBadRequest, "invalid_ref_snapshot", errors.New("resolved_in_snapshot_id not found"))
+				return
+			} else if err != nil {
+				writeErrCode(w, http.StatusInternalServerError, "internal", errors.New("failed to verify resolved_in_snapshot_id"))
+				return
+			}
+		}
+		upd.ResolvedInSnapshotID = &ref
+	}
+	if req.HandoffSessionID != nil {
+		sid := strings.TrimSpace(*req.HandoffSessionID)
+		upd.HandoffSessionID = &sid
+	}
+	if upd.ResolutionStatus == nil && upd.ResolutionNote == nil && upd.ResolvedInSnapshotID == nil && upd.HandoffSessionID == nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_request", errors.New("at least one resolution field is required"))
+		return
+	}
+	actorName := strings.TrimSpace(req.ActorName)
+	if actorName == "" {
+		actorName = strings.TrimSpace(req.ResolvedBy)
+	}
+	if actorName == "" {
+		actorName = "Author"
+	}
+	evID, err := reviewID()
+	if err != nil {
+		writeErrCode(w, http.StatusInternalServerError, "internal", errors.New("failed to allocate event id"))
+		return
+	}
+	upd.EventID = evID
+	upd.ActorRole = "owner"
+	upd.ActorName = actorName
+	upd.ResolvedBy = actorName
+	upd.Now = time.Now().UTC()
+
+	comment, ev, err := store.UpdateReviewCommentResolution(r.Context(), snapshotID, commentID, upd)
+	if errors.Is(err, db.ErrReviewCommentNotFound) {
+		writeErrCode(w, http.StatusNotFound, "not_found", errors.New("review comment not found"))
+		return
+	}
+	if err != nil {
+		writeErrCode(w, http.StatusInternalServerError, "internal", errors.New("failed to update comment resolution"))
+		return
+	}
+	writeJSON(w, map[string]any{
+		"comment": comment,
+		"event":   ev,
 	})
 }
 
@@ -1469,22 +1703,28 @@ func (h *Hub) publicReviewCreateComment(w http.ResponseWriter, r *http.Request, 
 		inviteID = inv.ID
 		inviteLabel = inv.ReviewerLabel
 	}
+	blocks := parseReviewMarkdownBlocks(snap.Markdown)
+	labels := reviewSectionLabels(snap.Markdown)
+	sectionLabel := resolveCommentSectionLabelFromBlocks(sectionKey, "", quoteText, blocks, labels)
 	created, err := store.CreateReviewComment(r.Context(), db.ReviewComment{
-		ID:          cid,
-		SnapshotID:  snap.ID,
-		ReviewerID:  reviewer.ID,
-		ParentID:    parentID,
-		SectionKey:  sectionKey,
-		AuthorName:  authorName,
-		QuoteText:   quoteText,
-		QuotePrefix: req.QuotePrefix,
-		QuoteSuffix: req.QuoteSuffix,
-		QuoteStart:  quoteStart,
-		QuoteEnd:    quoteEnd,
-		InviteID:    inviteID,
-		InviteLabel: inviteLabel,
-		Body:        body,
-		IPHash:      ipHash,
+		ID:           cid,
+		SnapshotID:   snap.ID,
+		ReviewerID:   reviewer.ID,
+		ParentID:     parentID,
+		SectionKey:   sectionKey,
+		SectionLabel: sectionLabel,
+		AuthorName:   authorName,
+		AuthorRole:   "reviewer",
+		Visibility:   "public",
+		QuoteText:    quoteText,
+		QuotePrefix:  req.QuotePrefix,
+		QuoteSuffix:  req.QuoteSuffix,
+		QuoteStart:   quoteStart,
+		QuoteEnd:     quoteEnd,
+		InviteID:     inviteID,
+		InviteLabel:  inviteLabel,
+		Body:         body,
+		IPHash:       ipHash,
 	})
 	if errors.Is(err, db.ErrReviewCommentParent) {
 		reviewJSONError(w, http.StatusBadRequest, "invalid_parent", "Parent comment not found")
@@ -1566,8 +1806,16 @@ func (h *Hub) flushReviewDigests(ctx context.Context, quietWindow time.Duration)
 }
 
 func (h *Hub) deliverAndMarkReviewDigest(ctx context.Context, store reviewShareStore, batch db.ReviewCommentDigestBatch, now time.Time) (string, bool, error) {
-	sectionLabels := reviewSectionLabels(batch.Snapshot.Markdown)
-	title, body := formatReviewDigestWithLabels(batch, sectionLabels)
+	blocks := parseReviewMarkdownBlocks(batch.Snapshot.Markdown)
+	sectionLabels := make(map[string]string, len(blocks))
+	for _, b := range blocks {
+		sectionLabels[b.key] = b.label
+	}
+	resolvedByComment := make(map[string]string, len(batch.Comments))
+	for _, c := range batch.Comments {
+		resolvedByComment[c.ID] = resolveCommentSectionLabelFromBlocks(c.SectionKey, c.SectionLabel, c.QuoteText, blocks, sectionLabels)
+	}
+	title, body := formatReviewDigestWithResolved(batch, resolvedByComment)
 	notifyID := "review-digest-" + batch.Snapshot.ID
 	if len(notifyID) > notifyIDMost {
 		sum := sha256.Sum256([]byte(batch.Snapshot.ID))
@@ -1585,7 +1833,7 @@ func (h *Hub) deliverAndMarkReviewDigest(ctx context.Context, store reviewShareS
 	if err != nil {
 		return "", false, err
 	}
-	h.echoReviewDigest(ctx, batch, sectionLabels, reviewLink)
+	h.echoReviewDigest(ctx, batch, resolvedByComment, reviewLink)
 	commentIDs := make([]string, len(batch.Comments))
 	for i, c := range batch.Comments {
 		commentIDs[i] = c.ID
@@ -1597,21 +1845,24 @@ func (h *Hub) deliverAndMarkReviewDigest(ctx context.Context, store reviewShareS
 	return body, notified, nil
 }
 
-func resolveReviewDigestSection(sectionKey string, labels map[string]string) string {
-	if lbl := strings.TrimSpace(labels[sectionKey]); lbl != "" {
+func resolveDigestSectionForComment(c db.ReviewComment, byComment map[string]string) string {
+	if lbl := strings.TrimSpace(byComment[c.ID]); lbl != "" {
 		return lbl
 	}
-	return sectionKey
+	if lbl := strings.TrimSpace(c.SectionLabel); lbl != "" {
+		return lbl
+	}
+	return c.SectionKey
 }
 
-func reviewDigestExcerpts(batch db.ReviewCommentDigestBatch, labels map[string]string, limit int) string {
+func reviewDigestExcerpts(batch db.ReviewCommentDigestBatch, byComment map[string]string, limit int) string {
 	start := 0
 	if len(batch.Comments) > limit {
 		start = len(batch.Comments) - limit
 	}
 	lines := make([]string, 0, len(batch.Comments)-start+1)
 	for _, c := range batch.Comments[start:] {
-		sec := resolveReviewDigestSection(c.SectionKey, labels)
+		sec := resolveDigestSectionForComment(c, byComment)
 		msg := strings.Join(strings.Fields(c.Body), " ")
 		msg = truncateRunes(msg, 120)
 		author := strings.TrimSpace(c.AuthorName)
@@ -1628,16 +1879,25 @@ func reviewDigestExcerpts(batch db.ReviewCommentDigestBatch, labels map[string]s
 }
 
 func formatReviewDigest(batch db.ReviewCommentDigestBatch) (title, body string) {
-	return formatReviewDigestWithLabels(batch, reviewSectionLabels(batch.Snapshot.Markdown))
+	blocks := parseReviewMarkdownBlocks(batch.Snapshot.Markdown)
+	labels := make(map[string]string, len(blocks))
+	for _, b := range blocks {
+		labels[b.key] = b.label
+	}
+	byComment := make(map[string]string, len(batch.Comments))
+	for _, c := range batch.Comments {
+		byComment[c.ID] = resolveCommentSectionLabelFromBlocks(c.SectionKey, c.SectionLabel, c.QuoteText, blocks, labels)
+	}
+	return formatReviewDigestWithResolved(batch, byComment)
 }
 
-func formatReviewDigestWithLabels(batch db.ReviewCommentDigestBatch, labels map[string]string) (title, body string) {
+func formatReviewDigestWithResolved(batch db.ReviewCommentDigestBatch, byComment map[string]string) (title, body string) {
 	n := len(batch.Comments)
 	title = truncateRunes("Review: "+batch.Snapshot.Title, notifyTitleMost)
 
 	authors := uniqueOrderedLabels(batch.Comments, func(c db.ReviewComment) string { return c.AuthorName }, 3)
 	sections := uniqueOrderedLabels(batch.Comments, func(c db.ReviewComment) string {
-		return resolveReviewDigestSection(c.SectionKey, labels)
+		return resolveDigestSectionForComment(c, byComment)
 	}, 3)
 
 	countLabel := fmt.Sprintf("%d new comments", n)
@@ -1653,7 +1913,7 @@ func formatReviewDigestWithLabels(batch db.ReviewCommentDigestBatch, labels map[
 		parts = append(parts, "on "+sections)
 	}
 	summaryLine := strings.Join(parts, " ")
-	excerpts := reviewDigestExcerpts(batch, labels, 3)
+	excerpts := reviewDigestExcerpts(batch, byComment, 3)
 	if excerpts != "" {
 		body = truncateRunes(summaryLine+"\n"+excerpts, notifyBodyMost)
 	} else {
@@ -1664,7 +1924,7 @@ func formatReviewDigestWithLabels(batch db.ReviewCommentDigestBatch, labels map[
 
 // echoReviewDigest persists an external review comment summary into the Assistant Inbox
 // and (best-effort) as a quiet non-waking bookkeeping note in an originating assistant conversation.
-func (h *Hub) echoReviewDigest(ctx context.Context, batch db.ReviewCommentDigestBatch, labels map[string]string, reviewLink string) {
+func (h *Hub) echoReviewDigest(ctx context.Context, batch db.ReviewCommentDigestBatch, byComment map[string]string, reviewLink string) {
 	if len(batch.Comments) == 0 {
 		return
 	}
@@ -1679,10 +1939,10 @@ func (h *Hub) echoReviewDigest(ctx context.Context, batch db.ReviewCommentDigest
 	}
 	latest := batch.Comments[len(batch.Comments)-1]
 	authors := uniqueOrderedLabels(batch.Comments, func(c db.ReviewComment) string { return c.AuthorName }, 3)
-	excerpts := reviewDigestExcerpts(batch, labels, 5)
+	excerpts := reviewDigestExcerpts(batch, byComment, 5)
 	previewLine := fmt.Sprintf("%s (%s): %s",
 		strings.TrimSpace(latest.AuthorName),
-		resolveReviewDigestSection(latest.SectionKey, labels),
+		resolveDigestSectionForComment(latest, byComment),
 		truncateRunes(strings.Join(strings.Fields(latest.Body), " "), 120),
 	)
 	contextLines := []string{

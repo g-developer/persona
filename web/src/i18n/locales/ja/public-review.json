@@ -50,5 +50,9 @@
   "close_panel": "閉じる",
   "external_image_blocked": "外部画像をブロックしました: {alt}",
   "external_image_unnamed": "外部画像",
+  "owner_badge": "著者",
+  "resolution_in_progress": "対応中",
+  "resolution_resolved": "修正済み",
+  "resolution_wontfix": "対応不要",
   "footer_note": "公開時の静的スナップショットのみを表示します。所有者の端末、履歴、アカウントにはアクセスできません。"
 }

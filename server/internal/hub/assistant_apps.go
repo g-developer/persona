@@ -124,50 +124,86 @@ func (h *Hub) assistantReviewsGet(ctx context.Context, from string, req assistan
 		return assistantwire.ReviewsGetResult{}, db.ErrReviewNotFound
 	}
 	now := time.Now().UTC()
+	sectionTitles := reviewSectionLabels(snap.Markdown)
+	enriched := enrichCommentsSectionLabels(comments, snap.Markdown)
 	sectionKey := strings.TrimSpace(req.SectionKey)
 	wireComments := make([]assistantwire.ReviewShareComment, 0)
 	if req.IncludeComments || sectionKey != "" {
-		for _, c := range comments {
+		for _, c := range enriched {
 			if sectionKey != "" && c.SectionKey != sectionKey {
 				continue
 			}
 			wireComments = append(wireComments, assistantwire.ReviewShareComment{
-				ID:          c.ID,
-				ParentID:    c.ParentID,
-				SectionKey:  c.SectionKey,
-				AuthorName:  c.AuthorName,
-				InviteLabel: c.InviteLabel,
-				QuoteText:   c.QuoteText,
-				QuoteStart:  c.QuoteStart,
-				QuoteEnd:    c.QuoteEnd,
-				Body:        c.Body,
-				CreatedAt:   c.CreatedAt,
+				ID:                   c.ID,
+				ParentID:             c.ParentID,
+				SectionKey:           c.SectionKey,
+				SectionLabel:         c.SectionLabel,
+				AuthorName:           c.AuthorName,
+				AuthorRole:           c.AuthorRole,
+				Visibility:           c.Visibility,
+				InviteLabel:          c.InviteLabel,
+				QuoteText:            c.QuoteText,
+				QuoteStart:           c.QuoteStart,
+				QuoteEnd:             c.QuoteEnd,
+				ResolutionStatus:     c.ResolutionStatus,
+				ResolutionNote:       c.ResolutionNote,
+				ResolvedBy:           c.ResolvedBy,
+				ResolvedAt:           c.ResolvedAt,
+				ResolvedInSnapshotID: c.ResolvedInSnapshotID,
+				Body:                 c.Body,
+				CreatedAt:            c.CreatedAt,
 			})
 		}
 	}
+	events, err := store.ReviewCommentEvents(ctx, snap.ID)
+	if err != nil {
+		events = nil
+	}
+	wireEvents := make([]assistantwire.ReviewShareCommentEvent, 0, len(events))
+	for _, ev := range events {
+		wireEvents = append(wireEvents, assistantwire.ReviewShareCommentEvent{
+			ID:            ev.ID,
+			CommentID:     ev.CommentID,
+			ActorRole:     ev.ActorRole,
+			ActorName:     ev.ActorName,
+			EventKind:     ev.EventKind,
+			FromStatus:    ev.FromStatus,
+			ToStatus:      ev.ToStatus,
+			Note:          ev.Note,
+			RefSnapshotID: ev.RefSnapshotID,
+			RefSessionID:  ev.RefSessionID,
+			CreatedAt:     ev.CreatedAt,
+		})
+	}
 	return assistantwire.ReviewsGetResult{
-		Review:   reviewShareSummaryWire(*snap, now),
-		Comments: wireComments,
+		Review:        reviewShareSummaryWire(*snap, now),
+		Comments:      wireComments,
+		Events:        wireEvents,
+		SectionTitles: sectionTitles,
 	}, nil
 }
 
 func reviewShareSummaryWire(s db.ReviewSnapshot, now time.Time) assistantwire.ReviewShareSummary {
 	return assistantwire.ReviewShareSummary{
-		ID:            s.ID,
-		TokenPreview:  s.TokenPreview,
-		Title:         s.Title,
-		Status:        reviewSnapshotStatus(s, now),
-		Locked:        s.Locked,
-		HasPasscode:   s.HasPasscode,
-		SourceMachine: s.SourceMachine,
-		SourceSession: s.SourceSession,
-		SourceItemID:  s.SourceItemID,
-		CommentCount:  s.CommentCount,
-		AssetCount:    s.AssetCount,
-		ExpiresAt:     s.ExpiresAt,
-		RevokedAt:     s.RevokedAt,
-		CreatedAt:     s.CreatedAt,
-		UpdatedAt:     s.UpdatedAt,
+		ID:                   s.ID,
+		TokenPreview:         s.TokenPreview,
+		Title:                s.Title,
+		Status:               reviewSnapshotStatus(s, now),
+		Locked:               s.Locked,
+		HasPasscode:          s.HasPasscode,
+		SourceMachine:        s.SourceMachine,
+		SourceSession:        s.SourceSession,
+		SourceItemID:         s.SourceItemID,
+		SupersedesSnapshotID: s.SupersedesSnapshotID,
+		CommentCount:         s.CommentCount,
+		UnreadCommentCount:   s.UnreadCommentCount,
+		OpenCommentCount:     s.OpenCommentCount,
+		ResolvedCommentCount: s.ResolvedCommentCount,
+		AssetCount:           s.AssetCount,
+		ExpiresAt:            s.ExpiresAt,
+		RevokedAt:            s.RevokedAt,
+		CreatedAt:            s.CreatedAt,
+		UpdatedAt:            s.UpdatedAt,
 	}
 }
 

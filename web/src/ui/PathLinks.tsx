@@ -9,14 +9,15 @@ import { openPanel, useReadOnlyFile } from "../lib/panel";
 import { codePathRef, findPathRefs, splitAtRefs, uniquePaths, type PathRef } from "../lib/path-refs";
 import { usePathLinks } from "../lib/path-presence";
 import { t } from "../i18n";
+import { useReviewSourceContext } from "./review-source-context";
 
 /** Opens a path a message names in the file panel; HTML files (without a line number) and modifier clicks open a new browser tab. */
-export function openPathRef(e: React.MouseEvent, mid: string, cwd: string | undefined, path: string, line?: number, readOnly?: boolean) {
+export function openPathRef(e: React.MouseEvent, mid: string, cwd: string | undefined, path: string, line?: number, readOnly?: boolean, sid?: string) {
   if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
   const resolved = resolveRef(cwd ?? "", path) || path;
   if (!line && isHtmlFilePath(resolved)) return;
   e.preventDefault();
-  openPanel({ kind: "file", mid, path: resolved, cwd, line, ...(readOnly ? { readOnly: true } : {}) });
+  openPanel({ kind: "file", mid, path: resolved, cwd, line, ...(sid ? { sid } : {}), ...(readOnly ? { readOnly: true } : {}) });
 }
 
 /** Where a path link points for the browser itself (HTML files open in the sandboxed tab viewer; other files inline-download). */
@@ -39,6 +40,7 @@ export function writtenText(text: string): string {
 /** Plain text with the paths that are there linked. */
 export const PathText = memo(function PathText({ text, mid, cwd, readOnly }: { text: string; mid?: string; cwd?: string; readOnly?: boolean }) {
   const inheritedReadOnly = useReadOnlyFile();
+  const sourceCtx = useReviewSourceContext();
   const ro = Boolean(readOnly || inheritedReadOnly);
   const refs = useMemo(() => (mid ? findPathRefs(text) : []), [text, mid]);
   const { linkable, key } = usePathLinks(mid, cwd, useMemo(() => uniquePaths(refs), [refs]));
@@ -57,7 +59,7 @@ export const PathText = memo(function PathText({ text, mid, cwd, readOnly }: { t
             rel="noreferrer noopener"
             title={refTitle(p)}
             className="path-link"
-            onClick={(e) => openPathRef(e, mid, cwd, p.path, p.line, ro || undefined)}
+            onClick={(e) => openPathRef(e, mid, cwd, p.path, p.line, ro || undefined, sourceCtx.assistant ? sourceCtx.sid : undefined)}
           >
             {text.slice(p.start, p.end)}
           </a>

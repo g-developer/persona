@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { t } from "../i18n";
+import { navigate } from "../lib/router";
 import { Button, Dialog, Switch } from "../ui/atoms";
 import { ShareSize } from "../ui/share-tokens";
 import "../ui/share-tokens.css";
@@ -31,6 +32,7 @@ export interface ReviewDraftInput {
   cwd?: string;
   itemId?: string;
   defaultTitle?: string;
+  supersedesSnapshotId?: string;
 }
 
 const label = (key: string, params?: Record<string, string | number>) => t(`review-sharing.${key}`, params);
@@ -232,6 +234,7 @@ export function ReviewSharePanel({
         source_machine: draft.mid,
         source_session: draft.sid,
         source_item_id: draft.itemId,
+        supersedes_snapshot_id: draft.supersedesSnapshotId,
         passcode: passcode || undefined,
         expires_in_hours: expiryHours || undefined,
         confirmed: true,
@@ -589,6 +592,19 @@ export function ReviewSharePanel({
                       />
                     </div>
                     <div className="share-buttons">
+                      {!inline && (
+                        <Button
+                          tone="secondary"
+                          onClick={() => {
+                            const id = selected.review.id;
+                            onClose?.();
+                            navigate({ name: "reviews", id });
+                          }}
+                          disabled={busy}
+                        >
+                          {label("center_open")}
+                        </Button>
+                      )}
                       <Button tone="danger" onClick={() => setConfirmRevoke(true)} disabled={busy}>
                         {label("revoke")}
                       </Button>
@@ -773,11 +789,16 @@ export function ReviewSharePanel({
                   <p className="share-label">{label("comments_empty")}</p>
                 ) : (
                   selected.comments.map((c) => {
-                    const secTitle = selected.sectionTitles[c.section_key];
+                    const secTitle = c.section_label?.trim() || selected.sectionTitles[c.section_key];
                     return (
                     <div key={c.id} className="share-box share-stack">
                       <div className="share-row">
                         <strong>{c.author_name}</strong>
+                        {c.author_role === "owner" && (
+                          <span className="rounded-full bg-accent-tint px-2 py-0.5 text-[11px] font-medium text-accent-ink">
+                            {label("owner_badge")}
+                          </span>
+                        )}
                         {c.invite_label && (
                           <span
                             className="rounded-full bg-field px-2 py-0.5 text-[11px] font-medium text-ink-2"

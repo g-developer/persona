@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/nwverse/persona/server/internal/db"
 )
 
 var (
@@ -74,21 +76,32 @@ func truncateReviewSectionLabel(raw string) string {
 	return strings.TrimSpace(string(runes[:71])) + "…"
 }
 
-// reviewSectionLabels parses markdown blocks in the same sequence as
-// web/public-review/markdown.ts (sec-1 .. sec-N) and returns readable
-// plain-text labels keyed by section_key.
-func reviewSectionLabels(markdown string) map[string]string {
+type reviewSectionBlock struct {
+	key        string
+	label      string
+	searchText string
+}
+
+func normalizeReviewSearchText(raw string) string {
+	return stripReviewInlineMarkdown(raw)
+}
+
+func parseReviewMarkdownBlocks(markdown string) []reviewSectionBlock {
 	norm := strings.ReplaceAll(markdown, "\r\n", "\n")
 	norm = strings.ReplaceAll(norm, "\r", "\n")
 	lines := strings.Split(norm, "\n")
-	out := make(map[string]string)
+	var out []reviewSectionBlock
 	idx := 0
 	secIdx := 0
 
-	push := func(raw string) {
+	push := func(labelRaw, bodyRaw string) {
 		secIdx++
 		key := fmt.Sprintf("sec-%d", secIdx)
-		out[key] = truncateReviewSectionLabel(raw)
+		out = append(out, reviewSectionBlock{
+			key:        key,
+			label:      truncateReviewSectionLabel(labelRaw),
+			searchText: normalizeReviewSearchText(bodyRaw),
+		})
 	}
 
 	for idx < len(lines) {
@@ -104,6 +117,7 @@ func reviewSectionLabels(markdown string) map[string]string {
 			lang := m[2]
 			fenceChar := fence[:1]
 			idx++
+			var buf []string
 			for idx < len(lines) {
 				cur := strings.TrimSpace(lines[idx])
 				if strings.HasPrefix(cur, strings.Repeat(fenceChar, len(fence))) &&
@@ -111,13 +125,14 @@ func reviewSectionLabels(markdown string) map[string]string {
 					idx++
 					break
 				}
+				buf = append(buf, lines[idx])
 				idx++
 			}
+			label := "code"
 			if lang != "" {
-				push("code (" + lang + ")")
-			} else {
-				push("code")
+				label = "code (" + lang + ")"
 			}
+			push(label, strings.Join(buf, " "))
 			continue
 		}
 
@@ -132,30 +147,32 @@ func reviewSectionLabels(markdown string) map[string]string {
 				}
 				idx++
 			}
-			_ = svgLines
-			push("diagram")
+			push("diagram", strings.Join(svgLines, " "))
 			continue
 		}
 
 		if mdHRRe.MatchString(trimmed) {
-			push("---")
+			push("---", "---")
 			idx++
 			continue
 		}
 
 		if m := mdHeadingRe.FindStringSubmatch(trimmed); m != nil {
-			push(m[2])
+			push(m[2], m[2])
 			idx++
 			continue
 		}
 
 		if strings.Contains(line, "|") && idx+1 < len(lines) && isReviewTableSeparator(lines[idx+1]) {
 			headers := splitReviewTableRow(line)
+			var tableText []string
+			tableText = append(tableText, strings.Join(headers, " "))
 			idx += 2
 			for idx < len(lines) && strings.Contains(lines[idx], "|") && strings.TrimSpace(lines[idx]) != "" {
+				tableText = append(tableText, strings.Join(splitReviewTableRow(lines[idx]), " "))
 				idx++
 			}
-			push(strings.Join(headers, " | "))
+			push(strings.Join(headers, " | "), strings.Join(tableText, " "))
 			continue
 		}
 
@@ -168,9 +185,9 @@ func reviewSectionLabels(markdown string) map[string]string {
 				idx++
 			}
 			if len(qLines) > 0 && qLines[0] != "" {
-				push(qLines[0])
+				push(qLines[0], strings.Join(qLines, " "))
 			} else {
-				push("quote")
+				push("quote", strings.Join(qLines, " "))
 			}
 			continue
 		}
@@ -180,6 +197,7 @@ func reviewSectionLabels(markdown string) map[string]string {
 		if ulM != nil || olM != nil {
 			ordered := olM != nil
 			firstText := ""
+			var listItems []string
 			baseCols := 0
 			for _, ch := range line {
 				if ch == ' ' {
@@ -222,12 +240,13 @@ func reviewSectionLabels(markdown string) map[string]string {
 				if firstText == "" {
 					firstText = m[1]
 				}
+				listItems = append(listItems, m[1])
 				idx++
 			}
 			if firstText == "" {
 				firstText = "list"
 			}
-			push(firstText)
+			push(firstText, strings.Join(listItems, " "))
 			continue
 		}
 
@@ -250,8 +269,62 @@ func reviewSectionLabels(markdown string) map[string]string {
 			pLines = append(pLines, cur)
 			idx++
 		}
-		push(strings.Join(pLines, " "))
+		joined := strings.Join(pLines, " ")
+		push(joined, joined)
 	}
 
+	return out
+}
+
+// reviewSectionLabels parses markdown blocks in the same sequence as
+// web/public-review/markdown.ts (sec-1 .. sec-N) and returns readable
+// plain-text labels keyed by section_key.
+func reviewSectionLabels(markdown string) map[string]string {
+	blocks := parseReviewMarkdownBlocks(markdown)
+	out := make(map[string]string, len(blocks))
+	for _, b := range blocks {
+		out[b.key] = b.label
+	}
+	return out
+}
+
+func resolveCommentSectionLabelFromBlocks(sectionKey, storedLabel, quoteText string, blocks []reviewSectionBlock, labels map[string]string) string {
+	if clean := strings.TrimSpace(storedLabel); clean != "" {
+		return clean
+	}
+	normQuote := normalizeReviewSearchText(quoteText)
+	if normQuote != "" && len(blocks) > 0 {
+		for _, b := range blocks {
+			if b.key == sectionKey && strings.Contains(b.searchText, normQuote) {
+				return b.label
+			}
+		}
+		probe := normQuote
+		if runes := []rune(probe); len(runes) > 48 {
+			probe = string(runes[:48])
+		}
+		for _, b := range blocks {
+			if strings.Contains(b.searchText, normQuote) || (probe != normQuote && strings.Contains(b.searchText, probe)) {
+				return b.label
+			}
+		}
+	}
+	if lbl := strings.TrimSpace(labels[sectionKey]); lbl != "" {
+		return lbl
+	}
+	return sectionKey
+}
+
+func enrichCommentsSectionLabels(comments []db.ReviewComment, markdown string) []db.ReviewComment {
+	blocks := parseReviewMarkdownBlocks(markdown)
+	labels := make(map[string]string, len(blocks))
+	for _, b := range blocks {
+		labels[b.key] = b.label
+	}
+	out := make([]db.ReviewComment, len(comments))
+	for i, c := range comments {
+		c.SectionLabel = resolveCommentSectionLabelFromBlocks(c.SectionKey, c.SectionLabel, c.QuoteText, blocks, labels)
+		out[i] = c
+	}
 	return out
 }

@@ -1196,7 +1196,7 @@ func (s *Service) toolReviewCommentsGet(ctx context.Context, args json.RawMessag
 }
 
 func writeReviewSummary(b *strings.Builder, indent string, r assistantwire.ReviewShareSummary) {
-	fmt.Fprintf(b, "%sid: %s | title: %s | status: %s | token_preview: %s | locked: %t | has_passcode: %t | comments: %d | assets: %d",
+	fmt.Fprintf(b, "%sid: %s | title: %s | status: %s | token_preview: %s | locked: %t | has_passcode: %t | comments: %d | unread: %d | open: %d | resolved: %d | assets: %d",
 		indent,
 		safeReviewScalar(r.ID),
 		prompts.QuoteUntrusted(r.Title),
@@ -1205,6 +1205,9 @@ func writeReviewSummary(b *strings.Builder, indent string, r assistantwire.Revie
 		r.Locked,
 		r.HasPasscode,
 		r.CommentCount,
+		r.UnreadCommentCount,
+		r.OpenCommentCount,
+		r.ResolvedCommentCount,
 		r.AssetCount,
 	)
 	if r.SourceMachine != "" {
@@ -1215,6 +1218,9 @@ func writeReviewSummary(b *strings.Builder, indent string, r assistantwire.Revie
 	}
 	if r.SourceItemID != "" {
 		fmt.Fprintf(b, " | source_item_id: %s", safeReviewScalar(r.SourceItemID))
+	}
+	if r.SupersedesSnapshotID != "" {
+		fmt.Fprintf(b, " | supersedes: %s", safeReviewScalar(r.SupersedesSnapshotID))
 	}
 	if r.ExpiresAt != nil {
 		fmt.Fprintf(b, " | expires_at: %s", r.ExpiresAt.UTC().Format(time.RFC3339))
@@ -1257,10 +1263,24 @@ func formatReviewCommentsGet(res assistantwire.ReviewsGetResult, includeComments
 		if c.ParentID != nil && *c.ParentID != "" {
 			fmt.Fprintf(&b, " | parent_id: %s", safeReviewScalar(*c.ParentID))
 		}
-		fmt.Fprintf(&b, " | section_key: %s | created_at: %s\n",
-			prompts.QuoteUntrusted(c.SectionKey),
-			c.CreatedAt.UTC().Format(time.RFC3339),
-		)
+		secLabel := strings.TrimSpace(c.SectionLabel)
+		if secLabel == "" && res.SectionTitles != nil {
+			secLabel = strings.TrimSpace(res.SectionTitles[c.SectionKey])
+		}
+		fmt.Fprintf(&b, " | section_key: %s", prompts.QuoteUntrusted(c.SectionKey))
+		if secLabel != "" {
+			fmt.Fprintf(&b, " | section_label: %s", prompts.QuoteUntrusted(secLabel))
+		}
+		if c.AuthorRole != "" {
+			fmt.Fprintf(&b, " | author_role: %s", safeReviewScalar(c.AuthorRole))
+		}
+		if c.Visibility == "internal" {
+			b.WriteString(" | visibility: internal")
+		}
+		if c.ResolutionStatus != "" {
+			fmt.Fprintf(&b, " | resolution_status: %s", safeReviewScalar(c.ResolutionStatus))
+		}
+		fmt.Fprintf(&b, " | created_at: %s\n", c.CreatedAt.UTC().Format(time.RFC3339))
 		fmt.Fprintf(&b, "    author_name: %s\n", prompts.QuoteUntrusted(c.AuthorName))
 		if c.InviteLabel != "" {
 			fmt.Fprintf(&b, "    invite_label: %s\n", prompts.QuoteUntrusted(c.InviteLabel))
@@ -1273,6 +1293,36 @@ func formatReviewCommentsGet(res assistantwire.ReviewsGetResult, includeComments
 			b.WriteByte('\n')
 		}
 		fmt.Fprintf(&b, "    body: %s\n", prompts.QuoteUntrusted(c.Body))
+		if c.ResolutionNote != "" || c.ResolvedInSnapshotID != "" {
+			fmt.Fprintf(&b, "    resolution_note: %s", prompts.QuoteUntrusted(c.ResolutionNote))
+			if c.ResolvedInSnapshotID != "" {
+				fmt.Fprintf(&b, " | resolved_in_snapshot: %s", safeReviewScalar(c.ResolvedInSnapshotID))
+			}
+			b.WriteByte('\n')
+		}
+	}
+	if len(res.Events) > 0 {
+		fmt.Fprintf(&b, "events (%d):\n", len(res.Events))
+		for _, ev := range res.Events {
+			fmt.Fprintf(&b, "  - comment_id: %s | kind: %s | actor: %s",
+				safeReviewScalar(ev.CommentID),
+				safeReviewScalar(ev.EventKind),
+				prompts.QuoteUntrusted(ev.ActorName),
+			)
+			if ev.FromStatus != "" || ev.ToStatus != "" {
+				fmt.Fprintf(&b, " | transition: %s -> %s", safeReviewScalar(ev.FromStatus), safeReviewScalar(ev.ToStatus))
+			}
+			if ev.RefSnapshotID != "" {
+				fmt.Fprintf(&b, " | ref_snapshot: %s", safeReviewScalar(ev.RefSnapshotID))
+			}
+			if ev.RefSessionID != "" {
+				fmt.Fprintf(&b, " | ref_session: %s", safeReviewScalar(ev.RefSessionID))
+			}
+			if ev.Note != "" {
+				fmt.Fprintf(&b, " | note: %s", prompts.QuoteUntrusted(ev.Note))
+			}
+			fmt.Fprintf(&b, " | at: %s\n", ev.CreatedAt.UTC().Format(time.RFC3339))
+		}
 	}
 	b.WriteString("</untrusted_external_data>")
 	return b.String()

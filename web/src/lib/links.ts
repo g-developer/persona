@@ -179,6 +179,18 @@ function isRelativeLink(raw: string): boolean {
   return !/%(?:25)*5c/i.test(p) && !/(?:^|\/|%2f)(?:\.|%(?:25)*2e){2}(?:$|\/|%2f)/i.test(p);
 }
 
+function safeRootAppURL(raw: string, base: string, localOrigin: string): URL | null {
+  if (!raw.startsWith("/") || raw.startsWith("//") || CTRL.test(raw) || raw.includes("\\")) return null;
+  const p = raw.split(/[?#]/, 1)[0];
+  if (p.includes("//") || /%(?:25)*5c/i.test(p) || /(?:^|\/|%2f)(?:\.|%(?:25)*2e){1,2}(?:$|\/|%2f)/i.test(p)) return null;
+  if (isApiPath(raw)) return null;
+  const u = parse(raw, localOrigin);
+  if (!u || u.origin !== localOrigin) return null;
+  if (!base) return u;
+  if (u.pathname === base || u.pathname.startsWith(`${base}/`)) return u;
+  return parse(`${base}${u.pathname}${u.search}${u.hash}`, localOrigin);
+}
+
 /**
  * Where `url` opens. `lark`: whether the hub reads Feishu (store.larkOn); without it Feishu links are web pages.
  * `origin`: this page's and the hub's advertised ones, for telling the hub's own pages from other sites.
@@ -186,6 +198,12 @@ function isRelativeLink(raw: string): boolean {
 export function linkRoute(url: string, lark = larkOn(), origin: string | string[] = pageOrigin(), base = BASE): LinkRoute {
   const raw = url.trim();
   if (!raw || CTRL.test(raw)) return { kind: "none" };
+  if (raw.startsWith("/")) {
+    const localOrigin = typeof location !== "undefined" ? location.origin : "https://hub.invalid";
+    const rel = safeRootAppURL(raw, base, localOrigin);
+    if (!rel) return { kind: "none" };
+    return hubPage(rel, [localOrigin], base) ?? { kind: "none" };
+  }
   const u = parse(raw);
   if (!u) return { kind: "none" };
   const scheme = u.protocol.toLowerCase();
@@ -271,6 +289,13 @@ export function linkHref(url: string): string | undefined {
   const raw = url.trim();
   const r = linkRoute(raw);
   if (r.kind === "session") return `${BASE}/s/${encodeURIComponent(r.mid)}/${encodeURIComponent(r.sid)}`;
+  if (r.kind === "page") return raw.startsWith("/") ? `${BASE}${r.path}` : safeWebURL(raw);
+  if (r.kind === "agent" && raw.startsWith("/")) return `${BASE}/s/${encodeURIComponent(r.mid)}/${encodeURIComponent(r.sid)}`;
+  if (r.kind === "task" && raw.startsWith("/")) return `${BASE}/todos?id=${encodeURIComponent(r.id)}`;
+  if (r.kind === "conversation" && raw.startsWith("/")) {
+    const u = parse(raw, "https://hub.invalid");
+    return u ? `${BASE}${stripBase(`${u.pathname}${u.search}${u.hash}`, BASE)}` : undefined;
+  }
   if (r.kind === "app") return r.url;
   if (r.kind === "system") return safeSystemHref(raw);
   if (r.kind === "none") return isApiPath(raw) || isRelativeLink(raw) ? raw : undefined;
