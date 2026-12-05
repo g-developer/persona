@@ -4,6 +4,7 @@ import remarkGfm from "./remark-gfm-parse";
 import remarkCjkFriendly from "remark-cjk-friendly/parseOnly";
 import type { PluggableList } from "unified";
 import { clickLink, linkHref, linkRoute, prefetchLink } from "../lib/links";
+import { isMachineRef, isWindowsDrivePath, linkLine, resolveRef } from "../lib/files";
 import { useLinkManager } from "../lib/manager-choice";
 import { useReadOnlyFile } from "../lib/panel";
 import { useReviewSourceContext } from "./review-source-context";
@@ -18,8 +19,7 @@ import { ExternalImage } from "./ExternalImage";
 import { ReplyPicturesContext } from "./reply-pictures-context";
 import { LocalImageRun, ReplyImagesRun, useReplyImages } from "./reply-images-lazy";
 import { AssistantCard, CARD_LANGUAGES } from "./AssistantCard";
-import { isMachineRef, isWindowsDrivePath, linkLine, resolveRef } from "../lib/files";
-import { openPathRef, pathHref, rehypePathLinks, textPaths, writtenText } from "./PathLinks";
+import { MachinePathLink, openPathRef, pathHref, rehypePathLinks, textPaths, writtenText } from "./PathLinks";
 import { usePathLinks } from "../lib/path-presence";
 import { StreamChunk } from "./stream/Chunk";
 import { splitChunks } from "./stream/chunks";
@@ -380,19 +380,16 @@ function Link({ href, children, mid, cwd, line, title: hover, readOnly }: { href
   if (path && mid && !readOnly && MD_LINK_PATH.test(path)) {
     return <MarkdownReviewLink mid={mid} cwd={cwd} path={path} targetLine={targetLine} hover={hover} sourceSession={activeAssistantSid}>{children}</MarkdownReviewLink>;
   }
+  if (mid && href && resolveRef(cwd ?? "", href)) {
+    return <MachinePathLink mid={mid} cwd={cwd} path={href} line={targetLine} sid={activeAssistantSid} title={hover} readOnly={readOnly}>{children}</MachinePathLink>;
+  }
   return (
     <a
-      href={path && mid ? pathHref(mid, cwd, path, targetLine) : href ? linkHref(href) : undefined}
+      href={href ? linkHref(href) : undefined}
       title={hover}
       target="_blank"
       rel="noreferrer noopener"
-      onClick={(e) => {
-        if (path && mid) {
-          openPathRef(e, mid, cwd, path, targetLine, readOnly, activeAssistantSid);
-          return;
-        }
-        clickLink(e, href, title && title !== href ? title : undefined, manager);
-      }}
+      onClick={(e) => clickLink(e, href, title && title !== href ? title : undefined, manager)}
       onPointerEnter={() => prefetchLink(href, manager)}
     >
       {children}
