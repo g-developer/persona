@@ -1784,8 +1784,8 @@ func TestReviewSectionLabelsSeenAndPersistentEcho(t *testing.T) {
 	case raw := <-wsClient.out:
 		var msg map[string]any
 		_ = json.Unmarshal(raw, &msg)
-		if msg["link"] != "/reviews/"+snapID {
-			t.Fatalf("expected ws_notify link=/reviews/%s, got %v", snapID, msg["link"])
+		if msg["link"] != "/review-center/"+snapID {
+			t.Fatalf("expected ws_notify link=/review-center/%s, got %v", snapID, msg["link"])
 		}
 		if bodyStr, _ := msg["body"].(string); !strings.Contains(bodyStr, "Core ETF") || strings.Contains(bodyStr, "sec-2") {
 			t.Fatalf("expected readable section label in digest body, got %q", bodyStr)
@@ -1804,7 +1804,7 @@ func TestReviewSectionLabelsSeenAndPersistentEcho(t *testing.T) {
 		t.Fatalf("expected replay InboxCollected for review, got %+v", gotInbox)
 	}
 	thing := gotInbox.Sources[0].Things[0]
-	if thing.URL != "/reviews/"+snapID || !strings.Contains(thing.Context, "Layout needs work") || !strings.Contains(thing.Context, "Core ETF") {
+	if thing.URL != "/review-center/"+snapID || !strings.Contains(thing.Context, "Layout needs work") || !strings.Contains(thing.Context, "Core ETF") {
 		t.Fatalf("unexpected inbox thing: %+v", thing)
 	}
 	if gotQuiet.Method != http.MethodPost || !strings.Contains(gotQuiet.Path, "/api/v1/assistant/conversations/conv-blueprint/quiet-messages") {

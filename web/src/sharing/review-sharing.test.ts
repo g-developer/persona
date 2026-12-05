@@ -542,10 +542,12 @@ describe("review snapshot assets & owner dialog", () => {
     registerModule(weeklyReview);
     Object.assign(getState(), { loaded: true, features: [MODULES_FEATURE, "module.weekly-review"] });
     try {
-      expect(parse("/reviews")).toEqual({ name: "reviews" });
-      expect(parse("/reviews/rev-70")).toEqual({ name: "reviews", id: "rev-70" });
+      expect(parse("/review-center")).toEqual({ name: "review-center" });
+      expect(parse("/review-center/rev-70")).toEqual({ name: "review-center", id: "rev-70" });
+      expect(parse("/reviews")).toEqual({ name: "review-center" });
+      expect(parse("/reviews/rev-70")).toEqual({ name: "review-center", id: "rev-70" });
       expect(parse("/reviews/f835f68147ed149955bd4b18c776d269")).toEqual({
-        name: "reviews",
+        name: "review-center",
         id: "f835f68147ed149955bd4b18c776d269",
       });
       expect(parse("/reviews/2026-W49")).toEqual({
@@ -560,8 +562,8 @@ describe("review snapshot assets & owner dialog", () => {
         base: "reviews",
         path: ["2026-W49", "call", "call_9"],
       });
-      expect(routePath({ name: "reviews" })).toBe("/reviews");
-      expect(routePath({ name: "reviews", id: "rev-70" })).toBe("/reviews/rev-70");
+      expect(routePath({ name: "review-center" })).toBe("/review-center");
+      expect(routePath({ name: "review-center", id: "rev-70" })).toBe("/review-center/rev-70");
     } finally {
       resetModulesForTest();
       resetStore();

@@ -102,6 +102,8 @@ leader_progress
 decision_record
 decisions_query
 rulebook_read
+review_shares_list
+review_comments_get
 kb_history_plan
 kb_history_status
 kb_history_stop

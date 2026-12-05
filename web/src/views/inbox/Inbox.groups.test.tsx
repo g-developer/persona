@@ -216,7 +216,7 @@ describe("inbox groups (#2059)", () => {
     act(() => root.render(<Inbox onToggleSidebar={() => {}} />));
     await flush();
     expect(groups("action")[0]).toBe("agents");
-    expect(head("action", "agents").textContent).toContain("等待你的 Agent1");
+    expect(head("action", "agents").textContent).toContain("需要你的 Agent1");
     Object.assign(getState(), { interactions: [] });
   });
 

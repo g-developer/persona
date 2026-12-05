@@ -453,14 +453,14 @@ export function ReviewsPage({
 
     const draftKey = `${targetMid}/${targetSid}`;
     const excerpt = comment.quote_text
-      ? `引用：「${comment.quote_text}」\n评审意见（${comment.author_name}）：${comment.body}`
-      : `评审意见（${comment.author_name}）：${comment.body}`;
+      ? lbl("handoff_excerpt_quoted", { quote: comment.quote_text, author: comment.author_name, body: comment.body })
+      : lbl("handoff_excerpt_plain", { author: comment.author_name, body: comment.body });
     addContext(
       draftKey,
-      newContext("context", `${detail.review.title} · ${secLabel}`, `/reviews/${detail.review.id}`, excerpt),
+      newContext("context", `${detail.review.title} · ${secLabel}`, `/review-center/${detail.review.id}`, excerpt),
     );
-    const sourceHint = detail.review.source_item_id ? `（源文件：${detail.review.source_item_id}）` : "";
-    storeDraft(draftKey, `请结合外部评审意见修改文档${sourceHint}：`);
+    const sourceHint = detail.review.source_item_id ? lbl("handoff_source_hint", { source: detail.review.source_item_id }) : "";
+    storeDraft(draftKey, lbl("handoff_prompt", { source: sourceHint }));
     toast(lbl("handoff_sent"), "ok");
     navigate(conversationRoute(targetMid, targetSid, st.sessions, assistantInfo));
     whenComposer(draftKey, (c) => c.focus());
@@ -572,7 +572,7 @@ export function ReviewsPage({
                       key={rev.id}
                       type="button"
                       data-review-list-item={rev.id}
-                      onClick={() => navigate({ name: "reviews", id: rev.id })}
+                      onClick={() => navigate({ name: "review-center", id: rev.id })}
                       className={`w-full rounded-[10px] border px-3 py-2.5 text-left transition-colors ${
                         isActive
                           ? "border-accent-ink bg-accent-tint/30"
@@ -641,7 +641,7 @@ export function ReviewsPage({
                     size="sm"
                     tone="quiet"
                     className="lg:hidden"
-                    onClick={() => navigate({ name: "reviews" })}
+                    onClick={() => navigate({ name: "review-center" })}
                   >
                     {lbl("back")}
                   </Button>
@@ -672,7 +672,7 @@ export function ReviewsPage({
                     <button
                       type="button"
                       className="text-accent-ink hover:underline"
-                      onClick={() => navigate({ name: "reviews", id: activeReview.supersedes_snapshot_id })}
+                      onClick={() => navigate({ name: "review-center", id: activeReview.supersedes_snapshot_id })}
                     >
                       {lbl("center_supersedes_label")}
                     </button>

@@ -160,7 +160,7 @@ describe("设置 › 通用 › 侧栏", () => {
     act(() => root.render(<><Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} /><SidebarPagesGroup /></>));
     await flush();
     // default top pages are on in Settings and drawn at the top of the sidebar
-    for (const [label, key] of [["总览", "home"], ["收件箱", "inbox"], ["待办", "todos"], ["外部评审", "reviews"]] as const) {
+    for (const [label, key] of [["总览", "home"], ["收件箱", "inbox"], ["待办", "todos"], ["外部评审", "review-center"]] as const) {
       expect(sw(label).getAttribute("aria-checked"), label).toBe("true");
       expect(rowText(key), label).toContain("显示在侧边栏");
     }
@@ -201,7 +201,7 @@ describe("设置 › 通用 › 侧栏", () => {
     act(() => sw("外部评审").click());
     await flush();
     expect(sw("外部评审").getAttribute("aria-checked")).toBe("false");
-    expect(rowText("reviews")).toContain("位于「更多」中");
+    expect(rowText("review-center")).toContain("位于「更多」中");
     expect(topPageLinks()).toEqual(["总览", "收件箱", "待办", "知识库"]);
     expect(moreRows()).toContain("外部评审");
     act(() => sw("外部评审").click());
@@ -210,7 +210,7 @@ describe("设置 › 通用 › 侧栏", () => {
   });
 
   it("keeps 设置 reachable via More, the rail's More menu, and the assistant menu even when every page is switched off", async () => {
-    for (const k of ["home", "inbox", "todos", "reviews", "routines", "kb", "machines", "settings"]) setPageShown(k, false);
+    for (const k of ["home", "inbox", "todos", "review-center", "routines", "kb", "machines", "settings"]) setPageShown(k, false);
     act(() => root.render(<Sidebar route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
     expect(topPageLinks()).toEqual([]);

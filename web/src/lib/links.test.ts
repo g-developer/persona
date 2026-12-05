@@ -272,6 +272,8 @@ describe("where a link opens", () => {
 
       // Same-origin /api/ download/media paths and known in-app relative routes remain valid.
       expect(linkHref("/api/v1/media/1?token=t")).toBe("/api/v1/media/1?token=t");
+      expect(linkRoute("/review-center/rev_123")).toEqual({ kind: "page", path: "/review-center/rev_123" });
+      expect(linkHref("/review-center/rev_123")).toBe("/review-center/rev_123");
       expect(linkRoute("/reviews/rev_123")).toEqual({ kind: "page", path: "/reviews/rev_123" });
       expect(linkHref("/reviews/rev_123")).toBe("/reviews/rev_123");
       expect(opensInApp("/reviews/rev_123")).toBe(true);

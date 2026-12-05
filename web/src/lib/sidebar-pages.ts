@@ -18,7 +18,7 @@ import { useSyncExternalStore } from "react";
 const KEY = "sidebar.pages";
 
 /** Everyday built-in pages that stay in the sidebar list by default (unless moved to a group or put under More). */
-export const TOP_PAGES: ReadonlySet<string> = new Set(["home", "inbox", "todos", "reviews"]);
+export const TOP_PAGES: ReadonlySet<string> = new Set(["home", "inbox", "todos", "review-center"]);
 
 /** How many extension pages the list takes before the next ones wait under More (the user's own choices aside). */
 export const EXTENSION_CAP = 3;
@@ -35,7 +35,18 @@ const NONE: SidebarPrefs = { order: [], shown: [], hidden: [] };
 
 const isExtensionPage = (k: string) => k.startsWith("p:");
 
-const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x !== "") : []);
+const LEGACY_PAGE_KEY: Record<string, string> = { reviews: "review-center" };
+const normPageKey = (k: string) => LEGACY_PAGE_KEY[k] ?? k;
+const strings = (v: unknown): string[] => {
+  if (!Array.isArray(v)) return [];
+  const out: string[] = [];
+  for (const x of v) {
+    if (typeof x !== "string" || x === "") continue;
+    const k = normPageKey(x);
+    if (!out.includes(k)) out.push(k);
+  }
+  return out;
+};
 
 /** Choices as stored or as the hub sends them (anything else is none). */
 export function readPrefs(v: unknown): SidebarPrefs {
@@ -43,7 +54,9 @@ export function readPrefs(v: unknown): SidebarPrefs {
   const o = v as Record<string, unknown>;
   const p: SidebarPrefs = { order: strings(o.order), shown: strings(o.shown), hidden: strings(o.hidden) };
   const groups = (Array.isArray(o.groups) ? o.groups : []).filter((g): g is PageGroup => typeof g?.id === "string").map((g) => (g.title ? { id: g.id, title: String(g.title) } : { id: g.id }));
-  const assign = Object.entries(o.assign && typeof o.assign === "object" ? o.assign : {}).filter((e): e is [string, string] => typeof e[1] === "string");
+  const assign = Object.entries(o.assign && typeof o.assign === "object" ? o.assign : {})
+    .filter((e): e is [string, string] => typeof e[1] === "string")
+    .map(([k, g]) => [normPageKey(k), g] as [string, string]);
   if (groups.length) p.groups = groups;
   if (assign.length) p.assign = Object.fromEntries(assign);
   if (strings(o.removed).length) p.removed = strings(o.removed);

@@ -598,7 +598,7 @@ export function ReviewSharePanel({
                           onClick={() => {
                             const id = selected.review.id;
                             onClose?.();
-                            navigate({ name: "reviews", id });
+                            navigate({ name: "review-center", id });
                           }}
                           disabled={busy}
                         >

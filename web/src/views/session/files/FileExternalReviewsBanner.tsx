@@ -83,7 +83,7 @@ export function FileExternalReviewsBanner({
           <Button size="sm" tone={unread > 0 ? "primary" : "secondary"} onClick={toggleExpand}>
             {t(expanded ? "review-sharing.file_banner_collapse" : "review-sharing.file_banner_expand")}
           </Button>
-          <Button size="sm" tone="secondary" onClick={() => navigate({ name: "reviews", id: review.id })}>
+          <Button size="sm" tone="secondary" onClick={() => navigate({ name: "review-center", id: review.id })}>
             {t("review-sharing.center_open")}
           </Button>
           <Button size="sm" tone="quiet" onClick={onManage}>
