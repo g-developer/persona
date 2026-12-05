@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1946,5 +1947,72 @@ func TestReviewCenterOwnerReplyResolutionAndAnchorRecovery(t *testing.T) {
 	}
 	if len(detOut.Events) != 3 {
 		t.Fatalf("expected 3 ledger events (2 replies + 1 resolution), got %d", len(detOut.Events))
+	}
+}
+
+func TestOwnerReviewAssetEndpoint(t *testing.T) {
+	h, _, handler := newTestReviewHub(t)
+	svgRaw := `<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script><rect width="10" height="10"/></svg>`
+	createBody, _ := json.Marshal(map[string]any{
+		"title":     "Asset Preview",
+		"markdown":  "# Asset Preview\n\n![diagram](diagrams/arch.svg)\n",
+		"confirmed": true,
+		"assets": []map[string]any{{
+			"original_ref": "diagrams/arch.svg",
+			"filename":     "arch.svg",
+			"mime_type":    "image/svg+xml",
+			"data_base64":  base64.StdEncoding.EncodeToString([]byte(svgRaw)),
+		}},
+	})
+	cw := httptest.NewRecorder()
+	cReq := httptest.NewRequest(http.MethodPost, "https://hub.example.test/api/v1/review-shares", bytes.NewReader(createBody))
+	cReq.RemoteAddr = "127.0.0.1:1234"
+	cReq.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+	cReq.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(cw, cReq)
+	if cw.Code != http.StatusCreated {
+		t.Fatalf("create failed: %d %s", cw.Code, cw.Body.String())
+	}
+	var cResp struct {
+		Review struct {
+			ID string `json:"id"`
+		} `json:"review"`
+	}
+	_ = json.Unmarshal(cw.Body.Bytes(), &cResp)
+
+	detReq := httptest.NewRequest(http.MethodGet, "https://hub.example.test/api/v1/review-shares/"+cResp.Review.ID, nil)
+	detReq.RemoteAddr = "127.0.0.1:1234"
+	detReq.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+	detW := httptest.NewRecorder()
+	handler.ServeHTTP(detW, detReq)
+	var detResp struct {
+		Assets []db.ReviewSnapshotAsset `json:"assets"`
+	}
+	_ = json.Unmarshal(detW.Body.Bytes(), &detResp)
+	if len(detResp.Assets) != 1 {
+		t.Fatalf("expected 1 asset, got %d", len(detResp.Assets))
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "https://hub.example.test/api/v1/review-shares/"+cResp.Review.ID+"/assets/"+detResp.Assets[0].ID+"?token="+url.QueryEscape(h.cfg.Token), nil)
+	req.RemoteAddr = "127.0.0.1:1234"
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("owner asset GET = %d: %s", w.Code, w.Body.String())
+	}
+	if csp := w.Header().Get("Content-Security-Policy"); csp != "sandbox" {
+		t.Fatalf("expected sandbox CSP, got %q", csp)
+	}
+	if body := w.Body.String(); strings.Contains(body, "<script") || !strings.Contains(body, "<rect") {
+		t.Fatalf("expected sanitized SVG without script, got %q", body)
+	}
+
+	missReq := httptest.NewRequest(http.MethodGet, "https://hub.example.test/api/v1/review-shares/"+cResp.Review.ID+"/assets/missing_asset", nil)
+	missReq.RemoteAddr = "127.0.0.1:1234"
+	missReq.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+	missW := httptest.NewRecorder()
+	handler.ServeHTTP(missW, missReq)
+	if missW.Code != http.StatusNotFound {
+		t.Fatalf("missing asset = %d, want 404", missW.Code)
 	}
 }

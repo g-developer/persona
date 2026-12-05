@@ -29,7 +29,6 @@ import { useHubUnreachable, useStore } from "../lib/store";
 import { conversationTitle, newestFirst } from "./assistant/conversations";
 import { holdArrangeDown, preloadHoldArrange } from "./assistant/hold-arrange-trigger";
 import { sameManager, useShownManager } from "../lib/manager-choice";
-import { useReviewsUnread } from "../sharing/review-unread";
 import type { Session } from "../lib/types";
 import { Collapse, cx, EASE, Menu } from "../ui/atoms";
 import { Icon } from "../ui/icons";
@@ -322,8 +321,6 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
   const extensionPages = useMemo(() => gridPages.filter((p) => p.k.startsWith("p:")), [gridPages]);
   const pageList = useMemo(() => arrangePageList(sections, gridMore), [sections, gridMore]);
   const pageNotice = useMemo(() => (active ? <HubNoticeLine /> : null), [active]);
-  const reviewsUnread = useReviewsUnread();
-  const reviewsBadgeTitle = reviewsUnread ? t("review-sharing.unread_badge_title", { count: reviewsUnread }) : undefined;
   const mainWaiting = useMainWaiting(active ? mainConversation : undefined);
   const narrow = useMedia(NARROW);
   const routeKey = useActiveKey(route);
@@ -535,22 +532,6 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
         {narrow ? (
           <>
             <NavGrid showHubNotice={active} pages={builtInPages} more={gridMore} activeKey={activeKey} go={go} onNavigate={onNavigate} />
-            <div className="mb-1 flex flex-col gap-px">
-              <NavRow
-                k="reviews"
-                reg={reg}
-                hover={hover}
-                active={activeKey === "reviews"}
-                to={{ name: "reviews" }}
-                go={go}
-                label={t("review-sharing.nav_title")}
-                icon="read"
-                badge={reviewsUnread || undefined}
-                badgeTone="attention"
-                badgeLabel={reviewsBadgeTitle}
-                title={reviewsBadgeTitle}
-              />
-            </div>
             {extensionPages.length > 0 && (
               <div className="mb-1 flex flex-col gap-px">
                 {extensionPages.map((p) => <NavRow key={p.k} {...p} reg={reg} hover={hover} active={activeKey === p.k} go={go} />)}
@@ -558,25 +539,7 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
             )}
           </>
         ) : (
-          <>
-            <SidebarPageList list={pageList} reg={reg} hover={hover} activeKey={activeKey} go={go} notice={pageNotice} />
-            <div className="mt-0.5 mb-1 flex flex-col gap-px">
-              <NavRow
-                k="reviews"
-                reg={reg}
-                hover={hover}
-                active={activeKey === "reviews"}
-                to={{ name: "reviews" }}
-                go={go}
-                label={t("review-sharing.nav_title")}
-                icon="read"
-                badge={reviewsUnread || undefined}
-                badgeTone="attention"
-                badgeLabel={reviewsBadgeTitle}
-                title={reviewsBadgeTitle}
-              />
-            </div>
-          </>
+          <SidebarPageList list={pageList} reg={reg} hover={hover} activeKey={activeKey} go={go} notice={pageNotice} />
         )}
         <Suspense fallback={null}><SidebarSpacesLazy route={route} reg={reg} hover={hover} activeKey={activeKey} go={go} /></Suspense>
         {narrow && sections

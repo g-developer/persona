@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useId, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { t } from "../i18n";
+import { conversationRoute } from "../lib/conversation-page";
 import { storeDraft } from "../lib/drafts";
+import { mainConversationMachine } from "../lib/feed-cache";
 import { addContext, newContext, whenComposer } from "../lib/links";
 import { openPanel } from "../lib/panel";
 import { navigate } from "../lib/router";
 import { getState, useStore } from "../lib/store";
+import { rewriteReviewMarkdownAssets } from "../sharing/review-assets";
 import {
   buildSignedInviteURL,
   createReviewInvite,
@@ -153,6 +156,7 @@ export function ReviewsPage({
   const inviteBaseURLID = useId();
   const inviteLabelID = useId();
   const inviteExpiryID = useId();
+  const docPreviewRef = useRef<HTMLDivElement | null>(null);
 
   const loadList = useCallback(async () => {
     setListBusy(true);
@@ -317,7 +321,8 @@ export function ReviewsPage({
     );
   };
 
-  const handleResolutionUpdated = (updated: ReviewExternalComment, ev: ReviewCommentEvent) => {
+  const handleResolutionUpdated = (updated: ReviewExternalComment | undefined, ev: ReviewCommentEvent | undefined) => {
+    if (!updated?.id) return;
     setDetail((cur) => {
       if (!cur) return cur;
       const nextComments = cur.comments.map((c) => (c.id === updated.id ? { ...c, ...updated } : c));
@@ -333,7 +338,7 @@ export function ReviewsPage({
       return {
         ...cur,
         comments: nextComments,
-        events: [...cur.events, ev],
+        events: ev ? [...cur.events, ev] : cur.events,
         review: { ...cur.review, open_comment_count: openCnt, resolved_comment_count: resolvedCnt },
       };
     });
@@ -421,8 +426,14 @@ export function ReviewsPage({
   const handleHandoffComment = async (comment: ReviewExternalComment, secLabel: string) => {
     if (!detail) return;
     const st = getState();
-    const targetSid = detail.review.source_session || assistant?.main || st.assistant?.main || "";
-    const targetMid = detail.review.source_machine || assistant?.main_machine_id || assistant?.machine_id || st.machines[0]?.id || "";
+    const assistantInfo = st.assistant ?? assistant;
+    const fallbackSid = assistantInfo?.main || "";
+    const fallbackMid = mainConversationMachine(assistantInfo) || assistantInfo?.machine_id || st.machines[0]?.id || "";
+    const hasSourceSession = Boolean(detail.review.source_session);
+    const targetSid = detail.review.source_session || fallbackSid;
+    const targetMid = hasSourceSession
+      ? detail.review.source_machine || fallbackMid
+      : fallbackMid;
     if (!targetSid || !targetMid) {
       toast(lbl("error"), "error");
       return;
@@ -451,13 +462,42 @@ export function ReviewsPage({
     const sourceHint = detail.review.source_item_id ? `（源文件：${detail.review.source_item_id}）` : "";
     storeDraft(draftKey, `请结合外部评审意见修改文档${sourceHint}：`);
     toast(lbl("handoff_sent"), "ok");
-    navigate({ name: "persona", sid: targetSid });
+    navigate(conversationRoute(targetMid, targetSid, st.sessions, assistantInfo));
     whenComposer(draftKey, (c) => c.focus());
   };
 
   const activeReview = detail?.review;
+  const previewMarkdown = useMemo(
+    () => (activeReview ? rewriteReviewMarkdownAssets(activeReview.markdown, activeReview.id, detail?.assets ?? []) : ""),
+    [activeReview, detail?.assets],
+  );
   const rawBaseURL = activeReview ? (baseURLInputs[activeReview.id] ?? "").trim() : "";
   const effectiveBaseURL = rawBaseURL ? absoluteURL(rawBaseURL) : "";
+
+  const scrollPreviewToTarget = useCallback(
+    (sectionKey: string, comment?: ReviewExternalComment) => {
+      const rootEl = docPreviewRef.current;
+      if (!rootEl) return;
+      const needleQuote = comment?.quote_text?.trim();
+      const candidates = rootEl.querySelectorAll<HTMLElement>("blockquote, p, li, td, th, pre, h1, h2, h3, h4, h5, h6");
+      let target: HTMLElement | undefined;
+      if (needleQuote) {
+        const snippet = needleQuote.slice(0, 60);
+        target = Array.from(candidates).find((el) => (el.textContent ?? "").includes(snippet));
+      }
+      if (!target && detail) {
+        const secLabel = (
+          comment ? effectiveCommentSectionLabel(comment, detail.sectionTitles) : detail.sectionTitles[sectionKey]
+        )?.trim();
+        if (secLabel && secLabel !== sectionKey) {
+          const headings = rootEl.querySelectorAll<HTMLElement>("h1, h2, h3, h4, h5, h6");
+          target = Array.from(headings).find((el) => (el.textContent ?? "").trim().includes(secLabel));
+        }
+      }
+      target?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+    },
+    [detail],
+  );
 
   return (
     <div className="flex h-full flex-col">
@@ -699,7 +739,11 @@ export function ReviewsPage({
                           <button
                             key={sec.sectionKey}
                             type="button"
-                            onClick={() => setSectionFilter((cur) => (cur === sec.sectionKey ? null : sec.sectionKey))}
+                            onClick={() => {
+                              setSectionFilter((cur) => (cur === sec.sectionKey ? null : sec.sectionKey));
+                              const firstComment = allThreads.find((g) => g.comment.section_key === sec.sectionKey)?.comment;
+                              scrollPreviewToTarget(sec.sectionKey, firstComment);
+                            }}
                             className={`rounded-full px-2 py-0.5 text-[11px] transition-colors ${
                               sectionFilter === sec.sectionKey
                                 ? "bg-accent-ink text-page font-medium"
@@ -712,8 +756,8 @@ export function ReviewsPage({
                       </div>
                     )}
                   </div>
-                  <div className="rounded-[12px] border border-line bg-surface px-5 py-4">
-                    <Markdown text={activeReview.markdown} readOnly />
+                  <div ref={docPreviewRef} className="rounded-[12px] border border-line bg-surface px-5 py-4">
+                    <Markdown text={previewMarkdown} readOnly />
                   </div>
                 </section>
 
@@ -780,6 +824,7 @@ export function ReviewsPage({
                               onSelectSection={(sk, c) => {
                                 setSectionFilter((cur) => (cur === sk ? null : sk));
                                 setHighlightCommentId(c.id);
+                                scrollPreviewToTarget(sk, c);
                               }}
                               onHandoffComment={handleHandoffComment}
                             />

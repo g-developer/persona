@@ -1,5 +1,6 @@
 import { fileDownloadURL } from "../lib/api";
 import { isMachineRef, resolveRef } from "../lib/files";
+import { withToken } from "../lib/media-url";
 
 const MAX_ASSET_BYTES = 8 * 1024 * 1024;
 const IMAGE_EXT_MIME: Record<string, string> = {
@@ -150,4 +151,71 @@ export async function resolveLocalReviewAssets(
       }
     }),
   );
+}
+
+function normalizeAssetRef(raw: string): string {
+  return raw
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/^(\.\/)+/, "")
+    .split(/[?#]/)[0];
+}
+
+/** Rewrites relative/local image references in snapshot Markdown to authenticated owner asset URLs outside fenced/inline code. */
+export function rewriteReviewMarkdownAssets(
+  markdown: string,
+  reviewId: string,
+  assets: readonly { id: string; original_ref: string; filename?: string }[],
+): string {
+  if (!markdown || !reviewId || assets.length === 0) return markdown;
+  const assetByExact = new Map<string, string>();
+  const assetByNorm = new Map<string, string>();
+  const assetByName = new Map<string, string>();
+  for (const a of assets) {
+    const ownerURL = withToken(`/api/v1/review-shares/${encodeURIComponent(reviewId)}/assets/${encodeURIComponent(a.id)}`);
+    if (!ownerURL) continue;
+    assetByExact.set(a.original_ref, ownerURL);
+    const norm = normalizeAssetRef(a.original_ref);
+    if (norm && !assetByNorm.has(norm)) assetByNorm.set(norm, ownerURL);
+    const name = a.filename || fileNameOf(a.original_ref);
+    if (name && !assetByName.has(name)) assetByName.set(name, ownerURL);
+  }
+  const lookup = (ref: string): string | undefined =>
+    assetByExact.get(ref) ?? assetByNorm.get(normalizeAssetRef(ref)) ?? assetByName.get(fileNameOf(ref));
+
+  const lines = markdown.split(/\r?\n/);
+  let fence: string | null = null;
+  const rewritten = lines.map((line) => {
+    const trimmed = line.trim();
+    const open = /^(`{3,}|~{3,})/.exec(trimmed)?.[1];
+    if (fence) {
+      if (open && open[0] === fence[0] && open.length >= fence.length && trimmed.slice(open.length).trim() === "") {
+        fence = null;
+      }
+      return line;
+    }
+    if (open && !(open[0] === "`" && trimmed.slice(open.length).includes("`"))) {
+      fence = open;
+      return line;
+    }
+    // Preserve inline code spans while rewriting Markdown links/images outside them.
+    return line
+      .split(/(`[^`]*`)/g)
+      .map((seg, idx) =>
+        idx % 2 === 1
+          ? seg
+          : seg.replace(
+              /(!?\[[^\]]*\]\()\s*(?:<([^>\n]+)>|([^\s)]+))(\s+["'][^"'\n]*["'])?(\s*\))/g,
+              (full, head: string, angRef: string | undefined, plainRef: string | undefined, title: string | undefined, tail: string) => {
+                const rawRef = (angRef ?? plainRef ?? "").trim();
+                if (!rawRef || !isMachineRef(rawRef)) return full;
+                const mapped = lookup(rawRef);
+                if (!mapped) return full;
+                return `${head}${mapped}${title ?? ""}${tail}`;
+              },
+            ),
+      )
+      .join("");
+  });
+  return rewritten.join("\n");
 }

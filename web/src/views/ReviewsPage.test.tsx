@@ -4,6 +4,10 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n, t } from "../i18n";
 import { setToken } from "../lib/api";
+import { storeDraft } from "../lib/drafts";
+import { getContexts, removeContext } from "../lib/links";
+import { reset as resetStore, getState } from "../lib/store";
+import { rewriteReviewMarkdownAssets } from "../sharing/review-assets";
 import { resetReviewsUnreadForTest } from "../sharing/review-unread";
 import { ReviewsPage } from "./ReviewsPage";
 
@@ -264,5 +268,152 @@ describe("ReviewsPage Review Center Workspace", () => {
     await act(async () => ledgerTab.click());
     await flush();
     expect(host.textContent).toContain("已在 7.1 节删除盘中轮询字样。");
+  });
+
+  it("rewrites embedded snapshot assets to owner asset URLs and routes handoff drafts to mainConversationMachine when source_session is empty", async () => {
+    resetStore();
+    Object.assign(getState(), {
+      machines: [{ id: "m1" }, { id: "nas" }],
+      assistant: {
+        main: "main-nas",
+        machine_id: "m1",
+        main_machine_id: "nas",
+        conversations: [{ session_id: "main-nas", machine_id: "nas", title: "Persona", assistant: true }],
+      },
+    });
+    const clearKey = (k: string) => {
+      storeDraft(k, "");
+      for (const c of getContexts(k)) removeContext(k, c.id);
+    };
+    clearKey("nas/main-nas");
+    clearKey("m1/main-nas");
+
+    const md = [
+      "# 架构评审",
+      "",
+      "![流程图](diagrams/v3_1/arch.png)",
+      "",
+      "```md",
+      "![code-ignored](diagrams/v3_1/arch.png)",
+      "```",
+    ].join("\n");
+    const rewritten = rewriteReviewMarkdownAssets(md, "rev_asset", [
+      { id: "asset_1", original_ref: "diagrams/v3_1/arch.png", filename: "arch.png" },
+    ]);
+    expect(rewritten).toContain("/api/v1/review-shares/rev_asset/assets/asset_1?token=synthetic-token");
+    expect(rewritten).toContain("![code-ignored](diagrams/v3_1/arch.png)");
+
+    const scrolled: string[] = [];
+    const origScroll = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function () {
+      scrolled.push(this.textContent ?? "");
+    };
+
+    try {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>(async (input) => {
+          const u = new URL(String(input), "https://hub.invalid");
+          if (u.pathname === "/api/v1/review-shares") {
+            return jsonResp({ reviews: [] });
+          }
+          if (u.pathname === "/api/v1/review-shares/rev_asset") {
+            return jsonResp({
+              review: {
+                id: "rev_asset",
+                token_preview: "tok…123",
+                title: "架构评审",
+                markdown: "# 架构评审\n\n![流程图](diagrams/v3_1/arch.png)\n\n## 七、平台硬底线\n\n仅保留收盘口径。\n",
+                source_machine: "m1",
+                source_session: "",
+                source_item_id: "",
+                has_passcode: false,
+                locked: false,
+                status: "active",
+                expires_at: null,
+                revoked_at: null,
+                created_at: "2026-12-05T02:23:02Z",
+                updated_at: "2026-12-05T02:23:02Z",
+                comment_count: 1,
+                unread_comment_count: 0,
+                open_comment_count: 1,
+                resolved_comment_count: 0,
+                asset_count: 1,
+              },
+              assets: [{ id: "asset_1", original_ref: "diagrams/v3_1/arch.png", filename: "arch.png", mime_type: "image/png", size_bytes: 123 }],
+              invites: [],
+              section_titles: { "sec-2": "七、平台硬底线" },
+              comments: [
+                {
+                  id: "cmt_asset",
+                  parent_id: null,
+                  section_key: "sec-2",
+                  section_label: "七、平台硬底线",
+                  author_name: "zyc",
+                  author_role: "reviewer",
+                  visibility: "public",
+                  resolution_status: "open",
+                  body: "请补充图示说明",
+                  quote_text: "仅保留收盘口径。",
+                  created_at: "2026-12-05T02:27:03Z",
+                },
+              ],
+              events: [],
+            });
+          }
+          if (u.pathname === "/api/v1/review-shares/rev_asset/comments/cmt_asset/resolution") {
+            return jsonResp({
+              comment: {
+                id: "cmt_asset",
+                parent_id: null,
+                section_key: "sec-2",
+                section_label: "七、平台硬底线",
+                author_name: "zyc",
+                author_role: "reviewer",
+                visibility: "public",
+                resolution_status: "in_progress",
+                created_at: "2026-12-05T02:27:03Z",
+              },
+              event: {
+                id: "ev_asset",
+                snapshot_id: "rev_asset",
+                comment_id: "cmt_asset",
+                actor_role: "owner",
+                actor_name: "作者",
+                event_kind: "handoff_session",
+                created_at: "2026-12-05T03:05:00Z",
+              },
+            });
+          }
+          return jsonResp({});
+        }),
+      );
+
+      await act(async () => root.render(<ReviewsPage selectedId="rev_asset" onToggleSidebar={() => {}} />));
+      await waitFor(() => Boolean(host.querySelector('img[src*="/api/v1/review-shares/rev_asset/assets/asset_1"]')));
+
+      const img = host.querySelector<HTMLImageElement>('img[src*="/api/v1/review-shares/rev_asset/assets/asset_1"]')!;
+      expect(img.src).toContain("token=synthetic-token");
+
+      const thread = host.querySelector('[data-review-thread-id="cmt_asset"]')!;
+      const sectionBtn = [...thread.querySelectorAll("button")].find((b) =>
+        b.textContent?.includes("七、平台硬底线"),
+      )!;
+      await act(async () => sectionBtn.click());
+      expect(scrolled.some((s) => s.includes("仅保留收盘口径"))).toBe(true);
+
+      const handoffBtn = [...thread.querySelectorAll("button")].find(
+        (b) => b.textContent?.trim() === t("review-sharing.handoff_to_ai"),
+      )!;
+      await act(async () => handoffBtn.click());
+      await flush();
+
+      expect(getContexts("nas/main-nas")).toHaveLength(1);
+      expect(getContexts("m1/main-nas")).toHaveLength(0);
+    } finally {
+      Element.prototype.scrollIntoView = origScroll;
+      clearKey("nas/main-nas");
+      resetStore();
+    }
   });
 });
