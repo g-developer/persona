@@ -520,6 +520,7 @@ notify               GET /api/v1/push/stats/daily
 -                    GET /api/v1/resources
 -                    GET /api/v1/review-shares
 -                    GET /api/v1/review-shares/{id}
+-                    GET /api/v1/review-shares/{id}/assets/{asset_id}
 -                    GET /api/v1/review-shares/{id}/invites
 agents.read          GET /api/v1/saved-agent-searches
 agents.read          GET /api/v1/sessions

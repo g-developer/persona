@@ -435,6 +435,7 @@ func (h *Hub) reviewOwnerRoutes(api *http.ServeMux) {
 	api.HandleFunc("POST /api/v1/review-shares", wrap(h.createReviewShare))
 	api.HandleFunc("GET /api/v1/review-shares", wrap(h.listReviewShares))
 	api.HandleFunc("GET /api/v1/review-shares/{id}", wrap(h.getReviewShare))
+	api.HandleFunc("GET /api/v1/review-shares/{id}/assets/{asset_id}", wrap(h.ownerReviewAsset))
 	api.HandleFunc("PATCH /api/v1/review-shares/{id}", wrap(h.patchReviewShare))
 	api.HandleFunc("DELETE /api/v1/review-shares/{id}", wrap(h.revokeReviewShare))
 	api.HandleFunc("POST /api/v1/review-shares/{id}/invites", wrap(h.createReviewInvite))
@@ -690,6 +691,27 @@ func (h *Hub) getReviewShare(w http.ResponseWriter, r *http.Request, store revie
 		"invites":        h.reviewInviteSummaries(invites, now),
 		"section_titles": reviewSectionLabels(snap.Markdown),
 	})
+}
+
+func (h *Hub) ownerReviewAsset(w http.ResponseWriter, r *http.Request, store reviewShareStore, _ principal) {
+	id := r.PathValue("id")
+	assetID := r.PathValue("asset_id")
+	if !reviewAssetIDPattern.MatchString(assetID) {
+		writeErrCode(w, http.StatusNotFound, "not_found", errors.New("review asset not found"))
+		return
+	}
+	asset, err := store.ReviewSnapshotAsset(r.Context(), id, assetID)
+	if errors.Is(err, db.ErrReviewNotFound) {
+		writeErrCode(w, http.StatusNotFound, "not_found", errors.New("review asset not found"))
+		return
+	}
+	if err != nil {
+		writeErrCode(w, http.StatusInternalServerError, "internal", errors.New("failed to load review asset"))
+		return
+	}
+	if !serveReviewAssetBytes(w, r, asset) {
+		writeErrCode(w, http.StatusNotFound, "not_found", errors.New("review asset not found"))
+	}
 }
 
 type createOwnerReviewCommentRequest struct {
@@ -1485,12 +1507,17 @@ func (h *Hub) publicReviewAsset(w http.ResponseWriter, r *http.Request, store re
 		reviewJSONError(w, http.StatusServiceUnavailable, "unavailable", "Failed to load review asset")
 		return
 	}
+	if !serveReviewAssetBytes(w, r, asset) {
+		reviewNotFound(w)
+	}
+}
+
+func serveReviewAssetBytes(w http.ResponseWriter, r *http.Request, asset *db.ReviewSnapshotAsset) bool {
 	data := asset.Data
 	if asset.MimeType == "image/svg+xml" {
 		cleaned, err := sanitizeSVGBytes(asset.Data)
 		if err != nil {
-			reviewNotFound(w)
-			return
+			return false
 		}
 		data = cleaned
 	}
@@ -1502,6 +1529,7 @@ func (h *Hub) publicReviewAsset(w http.ResponseWriter, r *http.Request, store re
 	if r.Method == http.MethodGet {
 		_, _ = w.Write(data)
 	}
+	return true
 }
 
 func decodePublicJSON(w http.ResponseWriter, r *http.Request, dst any, maxBytes int64) bool {

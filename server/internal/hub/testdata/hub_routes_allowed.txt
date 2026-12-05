@@ -308,6 +308,7 @@ DELETE /api/v1/review-shares/{id}
 DELETE /api/v1/review-shares/{id}/invites/{invite_id}
 GET /api/v1/review-shares
 GET /api/v1/review-shares/{id}
+GET /api/v1/review-shares/{id}/assets/{asset_id}
 GET /api/v1/review-shares/{id}/invites
 PATCH /api/v1/review-shares/{id}
 PATCH /api/v1/review-shares/{id}/comments/{comment_id}/resolution
