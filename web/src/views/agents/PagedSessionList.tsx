@@ -15,7 +15,7 @@ import { STATE_LABEL, stateName } from "../../lib/state-labels";
 import type { AgentState, Session } from "../../lib/types";
 import type { FilterCounts } from "../../lib/agent-filter";
 import { cx, Menu, sidebarFoldMotion, useMenu, useNow, type MenuItem } from "../../ui/atoms";
-import { ListError } from "../../ui/ListError";
+import { ListError, ListLoading } from "../../ui/ListError";
 import { Icon } from "../../ui/icons";
 import { SegmentedTrack } from "../../ui/Segmented";
 import { StatusMark } from "../../ui/StatusMark";
@@ -552,7 +552,7 @@ export function PagedSessionList<T>({ root, path, identity, compare, removeIdent
   const openAts = openRow && sessionOf && isAtsTaskSession(sessionOf(openRow)) && !excludeIdentities?.has(identity(openRow)) ? identity(openRow) : undefined;
   const shownTotal = sections ? grouped.total : visiblePageTotal;
   const states = personal ? ["unread", "idle"] : ["needs_you", "working", "unread", "idle", "offline", "unknown"];
-  const loadingLine = <p role="status" className="px-2 py-2 text-xs text-ink-3">{t("sidebar.loading")}</p>;
+  const loadingLine = <ListLoading />;
   const searchField = <SearchField value={query} onChange={setQuery} placeholder={t("paged-agents.search")} />;
   const stateChips = (
     <div role="radiogroup" aria-label={t("sidebar.quick_filters")} className="flex flex-wrap gap-0.5">

@@ -1,7 +1,7 @@
 // The file viewer (docs/apple/ios.md "File viewer"): one file or folder on a machine, read through the hub. Markdown
 // rendered (or its source), code with line numbers and a little coloring, JSON indented, images, PDFs, folders.
 // Text files come a page (2 MB) at a time; only the lines on screen are rendered, so big files stay smooth.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { api, ApiError, enc, errorText, fileDownloadURL, fileThumbURL, isAbort } from "../../../lib/api";
 import { ModuleFilePreview } from "../../../core/ModuleFilePreview";
 import {
@@ -43,6 +43,7 @@ import { MediaPlayer } from "../../../ui/Media";
 import { NotebookView } from "./NotebookView";
 import { SheetLoader } from "./SheetLoader";
 import { editProblem, FileEdit } from "./FileEdit";
+import { FILE_ARCHIVE_FEATURE, isArchiveFile } from "./archive";
 import { FILE_WRITE_FEATURE } from "../../../lib/file-ops";
 import { hubHas, useStore } from "../../../lib/store";
 import { formatNumber, t } from "../../../i18n";
@@ -52,6 +53,8 @@ import { matchReviewSnapshotForFile, useReviewSnapshots } from "../../../sharing
 import { FileExternalReviewsBanner } from "./FileExternalReviewsBanner";
 
 const ReviewShareDialog = lazyOverlay(() => import("../../../sharing/ReviewShareDialog").then((m) => m.default));
+
+const LazyArchiveView = lazy(() => import("./ArchiveView").then((m) => ({ default: m.ArchiveView })));
 
 const LH = 20; // px per code line
 const PAD = 8; // px above the first line
@@ -254,9 +257,11 @@ export function FileView({
   const kind = f ? viewKind(f) : null;
   const [mode, setMode] = useState<Mode>(line ? "source" : "rendered");
   const [saving, setSaving] = useState(false);
-  // Edit (#5829): text files up to 1 MB read whole, where the hub writes files
   const features = useStore((s) => s.features);
+  // Edit (#5829): text files up to 1 MB read whole, where the hub writes files
   const canWrite = !readOnly && hubHas(features, FILE_WRITE_FEATURE);
+  const canPreviewArchive = hubHas(features, FILE_ARCHIVE_FEATURE);
+  const isArchive = Boolean(f && kind === "binary" && isArchiveFile(f.name, f.mime));
   const [editing, setEditing] = useState(false);
   const [reviewDialog, setReviewDialog] = useState<{ mode: "publish" } | { mode: "manage"; reviewId: string } | null>(null);
   const machineName = useStore((s) => s.machines.find((m) => m.id === mid)?.name);
@@ -452,7 +457,15 @@ export function FileView({
         }
       />
     );
-    if (kind !== "binary") body = <ModuleFilePreview key={f.path} kind={kind} mid={mid} cwd={cwd} file={f} onDownload={download}>{body}</ModuleFilePreview>;
+    if (kind !== "binary") {
+      body = <ModuleFilePreview key={f.path} kind={kind} mid={mid} cwd={cwd} file={f} onDownload={download}>{body}</ModuleFilePreview>;
+    } else if (canPreviewArchive && isArchive) {
+      body = (
+        <Suspense fallback={<div className="flex flex-1 items-center justify-center"><Loading label={t("session-files-fileview.reading")} /></div>}>
+          <LazyArchiveView key={f.path} mid={mid} cwd={cwd} file={f} onDownload={download} fallback={body} />
+        </Suspense>
+      );
+    }
   } else if (kind === "markdown" && mode === "rendered") {
     body = (
       <MarkdownView
@@ -504,7 +517,7 @@ export function FileView({
       {onBack ? (
         <BackHeader title={name} subtitle={where} leading={leading} actions={actions} onBack={onBack} onClose={onClose} />
       ) : (
-        <PanelHeader icon={kind === "directory" ? "folder" : kind === "image" ? "image" : "read"} title={name} subtitle={where} leading={leading} actions={actions} onClose={onClose} />
+        <PanelHeader icon={kind === "directory" ? "folder" : kind === "image" ? "image" : isArchive ? "archive" : "read"} title={name} subtitle={where} leading={leading} actions={actions} onClose={onClose} />
       )}
       <div className="flex min-h-0 flex-1 flex-col" key={path}>
         {kind === "markdown" && matchedReview && matchedReview.comment_count > 0 && (
