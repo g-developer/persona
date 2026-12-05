@@ -1849,7 +1849,7 @@ func (h *Hub) deliverAndMarkReviewDigest(ctx context.Context, store reviewShareS
 		sum := sha256.Sum256([]byte(batch.Snapshot.ID))
 		notifyID = "review-digest-" + hex.EncodeToString(sum[:16])
 	}
-	reviewLink := "/reviews/" + batch.Snapshot.ID
+	reviewLink := "/review-center/" + batch.Snapshot.ID
 	res, err := h.deliverNotify(notifyRequest{
 		Title:     title,
 		Body:      body,

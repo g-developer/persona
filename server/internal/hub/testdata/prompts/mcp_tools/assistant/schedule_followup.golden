@@ -31,7 +31,7 @@
       },
       "prompt": {
         "type": "string",
-        "description": "self-contained prompt"
+        "description": "prompt"
       },
       "title": {
         "type": "string",
@@ -77,7 +77,7 @@
           "every",
           "asked"
         ],
-        "description": "asked (default recurring): notify_user only; every (default one-off): push each run; omit keeps"
+        "description": "asked (default for new recurring tasks): notify_user only; every (default for new one-shots): push each run; omit keeps"
       },
       "inbox": {
         "type": "string",
@@ -106,7 +106,7 @@
       },
       "tier": {
         "type": "string",
-        "description": "chat profile tier; replaces launcher/model/effort"
+        "description": "tier; replaces launcher/model/effort"
       },
       "launcher": {
         "type": "string",
@@ -125,7 +125,7 @@
           "xhigh",
           "max"
         ],
-        "description": "thinking effort; \"\"=clear, omit=keep"
+        "description": "effort; \"\"=clear, omit=keep"
       }
     }
   }

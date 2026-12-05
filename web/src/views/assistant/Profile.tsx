@@ -102,7 +102,7 @@ export function Profile({ onToggleSidebar }: { onToggleSidebar: () => void }) {
           <Group title={t("review-sharing.nav_title")}>
             <button
               type="button"
-              onClick={() => navigate({ name: "reviews" })}
+              onClick={() => navigate({ name: "review-center" })}
               className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-hover"
             >
               <span className="flex size-7 shrink-0 items-center justify-center rounded-[8px] bg-field text-ink-3">
