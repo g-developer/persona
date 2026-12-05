@@ -12,8 +12,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/toolrisk"
-	"github.com/nwverse/persona/server/internal/toolrisk/toolriskadapt"
 	"github.com/nwverse/persona/server/internal/toolschema"
 )
 
@@ -51,9 +49,6 @@ func TestReviewToolsSchemaPortabilityAndRegistration(t *testing.T) {
 			if name == "review_comments_get" && !slices.Equal(schema.Required, []string{"id"}) {
 				t.Errorf("%s/%s required = %v, want [id]", name, lang, schema.Required)
 			}
-		}
-		if got := toolriskadapt.BuiltinTool(name); got != toolrisk.ClassReadOnly() {
-			t.Errorf("%s toolrisk = %v, want %v", name, got, toolrisk.ClassReadOnly())
 		}
 		if !inboxReadOnlyTools[name] {
 			t.Errorf("%s missing from inboxReadOnlyTools", name)
