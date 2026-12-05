@@ -6,6 +6,9 @@ import { initI18n } from "../i18n";
 import { setToken } from "../lib/api";
 import { defaultReviewTitle, extractLocalReviewAssets, resolveLocalReviewAssets } from "./review-assets";
 import { parse, routePath } from "../lib/router";
+import { connectModuleHub, MODULES_FEATURE, registerModule, resetModulesForTest } from "../core/module-host";
+import { weeklyReview } from "../modules/weekly-review/module";
+import { getState, reset as resetStore, subscribe } from "../lib/store";
 import {
   buildSignedInviteURL,
   createReviewInvite,
@@ -533,11 +536,36 @@ describe("review snapshot assets & owner dialog", () => {
     c2.remove();
   });
 
-  it("maps section titles, renders unread comment badge, marks seen on open, and supports /reviews routes", async () => {
-    expect(parse("/reviews")).toEqual({ name: "reviews" });
-    expect(parse("/reviews/rev-70")).toEqual({ name: "reviews", id: "rev-70" });
-    expect(routePath({ name: "reviews" })).toBe("/reviews");
-    expect(routePath({ name: "reviews", id: "rev-70" })).toBe("/reviews/rev-70");
+  it("maps section titles, renders unread comment badge, marks seen on open, and supports /reviews routes even when weekly-review is enabled", async () => {
+    connectModuleHub(getState, subscribe);
+    resetModulesForTest();
+    registerModule(weeklyReview);
+    Object.assign(getState(), { loaded: true, features: [MODULES_FEATURE, "module.weekly-review"] });
+    try {
+      expect(parse("/reviews")).toEqual({ name: "reviews" });
+      expect(parse("/reviews/rev-70")).toEqual({ name: "reviews", id: "rev-70" });
+      expect(parse("/reviews/f835f68147ed149955bd4b18c776d269")).toEqual({
+        name: "reviews",
+        id: "f835f68147ed149955bd4b18c776d269",
+      });
+      expect(parse("/reviews/2026-W49")).toEqual({
+        name: "module",
+        module: "weekly-review",
+        base: "reviews",
+        path: ["2026-W49"],
+      });
+      expect(parse("/reviews/2026-W49/call/call_9")).toEqual({
+        name: "module",
+        module: "weekly-review",
+        base: "reviews",
+        path: ["2026-W49", "call", "call_9"],
+      });
+      expect(routePath({ name: "reviews" })).toBe("/reviews");
+      expect(routePath({ name: "reviews", id: "rev-70" })).toBe("/reviews/rev-70");
+    } finally {
+      resetModulesForTest();
+      resetStore();
+    }
 
     expect(
       sumUnreadReviewComments([
