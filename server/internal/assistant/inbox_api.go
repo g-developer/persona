@@ -63,22 +63,25 @@ func (s *Service) inboxRoutes() {
 		}
 		filtered := filter != (db.InboxSourceFilter{})
 		all := filtered || q.Get("sources") == "all"
-		if id := q.Get("scope"); id != "" { // only an extension's scope (inbox_scope.go); never a delta
+		if id := q.Get("scope"); id != "" { // always a whole scope (inbox_scope.go); never a delta
 			s.writeInboxScoped(w, r, all, id, filter)
 			return
 		}
+		omitFolded := q.Get("folded") == "omit"
 		if filtered {
-			items, asOf := s.inboxListWhere(all, func(it *InboxItem) bool { return filter.Matches(it.Source, it.SourceLabel) })
+			items, asOf := s.inboxListWhere(all, func(it *InboxItem) bool {
+				return filter.Matches(it.Source, it.SourceLabel) && (!omitFolded || it.keepWithoutFoldedNoise())
+			})
 			if s.projectInboxItems(w, r, items) {
 				apierr.WriteJSON(w, inboxListResponse{AsOf: asOf, Items: items, Triage: s.inboxTriage()})
 			}
 			return
 		}
 		if q.Has("since") { // only what changed since a list it had (inbox_delta.go)
-			s.writeInboxSince(w, r, inboxShape{all: all, lean: q.Get("chain") == "last"}, q.Get("since"))
+			s.writeInboxSince(w, r, inboxShape{all: all, lean: q.Get("chain") == "last", omitFolded: omitFolded}, q.Get("since"))
 			return
 		}
-		s.writeInboxList(w, r, all) // from each item's kept bytes (inbox_list_memo.go)
+		s.writeInboxList(w, r, all, omitFolded) // from each item's kept bytes (inbox_list_memo.go)
 	})
 	s.handle("GET /api/v1/inbox/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if !s.inboxUp(w, r) {
@@ -335,7 +338,7 @@ func (s *Service) inboxRoutes() {
 				"error": i18n.T(l, "assistant-inbox.refresh_failed"), "detail": i18n.Localize(err, l), "retryable": true})
 			return
 		}
-		s.writeInboxList(w, r, r.URL.Query().Get("sources") == "all")
+		s.writeInboxList(w, r, r.URL.Query().Get("sources") == "all", false)
 	})
 }
 
@@ -500,7 +503,7 @@ func (s *Service) inboxListWhere(all bool, keep func(*InboxItem) bool) ([]InboxI
 		out = append(out, item)
 	}
 	sort.Slice(out, func(i, j int) bool {
-		return inboxListOrder(out[i].UpdatedAt, out[i].ID, out[j].UpdatedAt, out[j].ID) < 0
+		return inboxview.CompareListRows(out[i].UpdatedAt, out[i].ID, out[j].UpdatedAt, out[j].ID) < 0
 	})
 	return out, now
 }
