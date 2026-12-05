@@ -45,6 +45,10 @@ import { FILE_WRITE_FEATURE } from "../../../lib/file-ops";
 import { hubHas, useStore } from "../../../lib/store";
 import { formatNumber, t } from "../../../i18n";
 import { lazyOverlay } from "../../LazyOverlay";
+import { defaultReviewTitle } from "../../../sharing/review-assets";
+import { matchReviewSnapshotForFile, useReviewSnapshots } from "../../../sharing/review-unread";
+import type { ReviewSnapshotSummary } from "../../../sharing/review-client";
+import { FileExternalReviewsBanner } from "./FileExternalReviewsBanner";
 
 const ReviewShareDialog = lazyOverlay(() => import("../../../sharing/ReviewShareDialog").then((m) => m.default));
 
@@ -253,11 +257,12 @@ export function FileView({
   const features = useStore((s) => s.features);
   const canWrite = !readOnly && hubHas(features, FILE_WRITE_FEATURE);
   const [editing, setEditing] = useState(false);
-  const [reviewShareOpen, setReviewShareOpen] = useState(false);
+  const [reviewDialog, setReviewDialog] = useState<{ mode: "publish" } | { mode: "manage"; reviewId: string } | null>(null);
   const machineName = useStore((s) => s.machines.find((m) => m.id === mid)?.name);
+  const reviewSnapshots = useReviewSnapshots();
 
   useEffect(() => {
-    setReviewShareOpen(false);
+    setReviewDialog(null);
   }, [mid, path]);
 
   // JSON is indented from the whole text: read the rest first (as the app does), up to a cap.
@@ -331,6 +336,14 @@ export function FileView({
   const askedAt = !cwd || /^[/~]/.test(path) || WINDOWS_PATH.test(path) ? path : joinPath(cwd, path);
   const comment = !readOnly && f && commentKey(mid, sid) ? { path: full, mid, sid, cwd } : undefined;
   const canPublishReview = !readOnly && kind === "markdown" && typeof doc.text === "string" && doc.text.trim().length > 0 && !doc.changed && !doc.missing && !doc.error;
+  const markdownTitle = kind === "markdown" && typeof doc.text === "string" && doc.text.trim().length > 0
+    ? defaultReviewTitle(doc.text, name)
+    : name;
+  const matchedReview = useMemo(
+    () => (!readOnly && kind === "markdown" ? matchReviewSnapshotForFile(reviewSnapshots, { mid, path: full, markdownTitle }) : null),
+    [readOnly, kind, reviewSnapshots, mid, full, markdownTitle],
+  );
+  const matchedUnread = Math.max(0, Number(matchedReview?.unread_comment_count) || 0);
   const where = kind === "directory" ? shortPath(full) : shortPath(dirName(full)) || full; // the name is the title
   const actions = (
     <>
@@ -348,11 +361,21 @@ export function FileView({
           disabled={editProblem(f, doc.next === 0) !== null || doc.changed}
         />
       )}
+      {matchedReview && (
+        <Button
+          size="sm"
+          tone={matchedUnread > 0 ? "primary" : "secondary"}
+          icon="chat"
+          onClick={() => setReviewDialog({ mode: "manage", reviewId: matchedReview.id })}
+        >
+          {t("review-sharing.file_comments_action", { count: matchedReview.comment_count })}
+        </Button>
+      )}
       {canPublishReview && (
         <IconButton
           icon="external"
           label={t("review-sharing.action")}
-          onClick={() => setReviewShareOpen(true)}
+          onClick={() => setReviewDialog({ mode: "publish" })}
         />
       )}
       {!readOnly && onShowInFolder && kind !== "directory" && <IconButton icon="folder" label={t("files-nav.show_in_files")} onClick={() => onShowInFolder(f?.path || path)} />}
@@ -430,7 +453,17 @@ export function FileView({
     );
     if (kind !== "binary") body = <ModuleFilePreview key={f.path} kind={kind} mid={mid} cwd={cwd} file={f} onDownload={download}>{body}</ModuleFilePreview>;
   } else if (kind === "markdown" && mode === "rendered") {
-    body = <MarkdownView doc={doc} file={f} mid={mid} onOpenPath={onOpenPath} comment={comment} />;
+    body = (
+      <MarkdownView
+        doc={doc}
+        file={f}
+        mid={mid}
+        onOpenPath={onOpenPath}
+        comment={comment}
+        externalReview={matchedReview}
+        onManageExternalReview={matchedReview ? () => setReviewDialog({ mode: "manage", reviewId: matchedReview.id }) : undefined}
+      />
+    );
   } else {
     const shown = kind === "json" && mode === "rendered" && json?.pretty != null ? json.pretty : doc.text;
     const note =
@@ -481,11 +514,16 @@ export function FileView({
         </div>}
         {body}
       </div>
-      {reviewShareOpen && canPublishReview && (
+      {reviewDialog && (reviewDialog.mode === "manage" || canPublishReview) && (
         <ReviewShareDialog
-          key={`${mid}/${sid ?? ""}/${full}`}
-          draft={{ markdown: doc.text, mid, sid, cwd: dirName(full) || cwd, defaultTitle: name }}
-          onClose={() => setReviewShareOpen(false)}
+          key={`${mid}/${sid ?? ""}/${full}/${reviewDialog.mode === "manage" ? reviewDialog.reviewId : "publish"}`}
+          draft={
+            reviewDialog.mode === "publish"
+              ? { markdown: doc.text, mid, sid, cwd: dirName(full) || cwd, itemId: full, defaultTitle: name }
+              : undefined
+          }
+          initialReviewId={reviewDialog.mode === "manage" ? reviewDialog.reviewId : undefined}
+          onClose={() => setReviewDialog(null)}
         />
       )}
     </>
@@ -672,7 +710,23 @@ function machineImage(mid: string, path: string): Promise<string | null> {
   return p;
 }
 
-function MarkdownView({ doc, file, mid, onOpenPath, comment }: { doc: FileDoc; file: FileContent; mid: string; onOpenPath: (p: string) => void; comment?: FileCommentTarget }) {
+function MarkdownView({
+  doc,
+  file,
+  mid,
+  onOpenPath,
+  comment,
+  externalReview,
+  onManageExternalReview,
+}: {
+  doc: FileDoc;
+  file: FileContent;
+  mid: string;
+  onOpenPath: (p: string) => void;
+  comment?: FileCommentTarget;
+  externalReview?: ReviewSnapshotSummary | null;
+  onManageExternalReview?: () => void;
+}) {
   const chunks = useMemo(() => markdownChunks(simplifyHTML(doc.text)), [doc.text]);
   const box = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -706,6 +760,9 @@ function MarkdownView({ doc, file, mid, onOpenPath, comment }: { doc: FileDoc; f
   return (
     <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto" onClick={click} data-testid="file-markdown">
       <div ref={box} className="mx-auto flex max-w-[760px] flex-col gap-4 px-5 py-5 sm:px-7">
+        {externalReview && externalReview.comment_count > 0 && onManageExternalReview && (
+          <FileExternalReviewsBanner review={externalReview} onManage={onManageExternalReview} />
+        )}
         <MarkdownFileLinks.Provider value={openFile}>
           {chunks.map((c, i) => (
             <div key={i} style={{ contentVisibility: "auto", containIntrinsicSize: "auto 480px" }}>

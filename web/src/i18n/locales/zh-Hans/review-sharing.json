@@ -77,5 +77,12 @@
   "unread_comments": "{count} 条未读",
   "unread_badge_title": "{count} 条未读外部评论",
   "section_label": "章节：{section}",
-  "assistant_entry_desc": "查看所有外部静态快照、未读批注与邀请管理。"
+  "assistant_entry_desc": "查看所有外部静态快照、未读批注与邀请管理。",
+  "file_comments_action": "外部批注 ({count})",
+  "file_banner_title": "外部静态快照批注",
+  "file_banner_summary": "共 {count} 条外部评论",
+  "file_banner_unread": "{count} 条未读",
+  "file_banner_expand": "展开查看",
+  "file_banner_collapse": "收起",
+  "file_banner_manage": "管理与邀请"
 }

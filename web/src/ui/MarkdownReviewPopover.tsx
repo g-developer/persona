@@ -158,6 +158,7 @@ export function MarkdownReviewPopover({
         markdown,
         mid,
         cwd: dirName(path) || cwd,
+        itemId: path,
         defaultTitle: fileName(path),
       });
       onCloseRef.current();
