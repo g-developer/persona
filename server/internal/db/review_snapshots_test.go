@@ -372,6 +372,39 @@ func TestReviewSnapshotsRoundTripWithLiveDB(t *testing.T) {
 		t.Fatalf("expected no pending digests after mark, got %+v, %v", batchesAfter, err)
 	}
 
+	// Bypass-passcode invite unlocks must stop working when the invite is revoked, while passcode unlocks stay valid.
+	invPass, err := d.CreateReviewInvite(t.Context(), ReviewSnapshotInvite{
+		ID:             "inv-pass",
+		SnapshotID:     created.ID,
+		ReviewerLabel:  "Carol",
+		BypassPasscode: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewerBypass, err := d.CreateReviewReviewer(t.Context(), "revr-bypass", strings.Repeat("f", 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.RecordReviewUnlock(t.Context(), created.ID, reviewerBypass.ID, created.PasscodeVersion, invPass.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.RecordReviewUnlock(t.Context(), created.ID, reviewer.ID, created.PasscodeVersion, ""); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := d.IsReviewUnlocked(t.Context(), created.ID, reviewerBypass.ID, created.PasscodeVersion); err != nil || !ok {
+		t.Fatalf("expected bypass invite unlock before revoke, ok=%v err=%v", ok, err)
+	}
+	if _, err := d.RevokeReviewInvite(t.Context(), created.ID, invPass.ID); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := d.IsReviewUnlocked(t.Context(), created.ID, reviewerBypass.ID, created.PasscodeVersion); err != nil || ok {
+		t.Fatalf("expected bypass invite unlock cleared after revoke, ok=%v err=%v", ok, err)
+	}
+	if ok, err := d.IsReviewUnlocked(t.Context(), created.ID, reviewer.ID, created.PasscodeVersion); err != nil || !ok {
+		t.Fatalf("expected passcode unlock to remain valid after invite revoke, ok=%v err=%v", ok, err)
+	}
+
 	if _, err := d.RevokeReviewSnapshot(t.Context(), created.ID); err != nil {
 		t.Fatal(err)
 	}

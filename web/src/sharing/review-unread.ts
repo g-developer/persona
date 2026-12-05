@@ -81,6 +81,8 @@ export function matchReviewSnapshotForFile(
   let best: { item: ReviewSnapshotSummary; score: number } | null = null;
   for (const r of reviews) {
     if (r.status === "revoked") continue;
+    if (mid && r.source_machine && r.source_machine !== mid) continue;
+    if (path && r.source_item_id && r.source_item_id !== path) continue;
     const sameItem = Boolean(path && r.source_item_id && r.source_item_id === path);
     const sameTitle = Boolean(title && r.title === title);
     if (!sameItem && !sameTitle) continue;

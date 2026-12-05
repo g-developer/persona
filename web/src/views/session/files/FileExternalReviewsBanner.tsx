@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { t } from "../../../i18n";
 import { navigate } from "../../../lib/router";
 import {
@@ -28,9 +28,12 @@ export function FileExternalReviewsBanner({
   const [error, setError] = useState(false);
   const [comments, setComments] = useState<ReviewExternalComment[] | null>(null);
   const [sectionTitles, setSectionTitles] = useState<Record<string, string>>({});
+  const reqRef = useRef(0);
 
   useEffect(() => {
+    reqRef.current++;
     setExpanded(false);
+    setLoading(false);
     setComments(null);
     setSectionTitles({});
     setError(false);
@@ -39,19 +42,32 @@ export function FileExternalReviewsBanner({
   const toggleExpand = () => {
     const next = !expanded;
     setExpanded(next);
-    if (!next) return;
+    if (!next) {
+      reqRef.current++;
+      setLoading(false);
+      return;
+    }
+    const reqId = ++reqRef.current;
+    const targetId = review.id;
     setLoading(true);
     setError(false);
-    void getReviewShare(review.id)
+    void getReviewShare(targetId)
       .then((res) => {
+        if (reqRef.current !== reqId) return;
         setComments(res.comments ?? []);
         setSectionTitles(res.section_titles ?? {});
-        void markReviewShareSeen(review.id)
-          .then(() => refreshReviewsUnread())
+        void markReviewShareSeen(targetId)
+          .then(() => {
+            if (reqRef.current === reqId) void refreshReviewsUnread();
+          })
           .catch(() => {});
       })
-      .catch(() => setError(true))
-      .finally(() => setLoading(false));
+      .catch(() => {
+        if (reqRef.current === reqId) setError(true);
+      })
+      .finally(() => {
+        if (reqRef.current === reqId) setLoading(false);
+      });
   };
 
   const unread = Math.max(0, Number(review.unread_comment_count) || 0);

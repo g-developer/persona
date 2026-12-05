@@ -157,6 +157,9 @@ export function ReviewsPage({
   const inviteLabelID = useId();
   const inviteExpiryID = useId();
   const docPreviewRef = useRef<HTMLDivElement | null>(null);
+  const detailReqRef = useRef(0);
+  const selectedIdRef = useRef(selectedId);
+  selectedIdRef.current = selectedId;
 
   const loadList = useCallback(async () => {
     setListBusy(true);
@@ -174,17 +177,22 @@ export function ReviewsPage({
   }, []);
 
   const loadDetail = useCallback(async (id: string) => {
+    const reqId = ++detailReqRef.current;
+    setDetail(null);
     setDetailBusy(true);
     setDetailError("");
+    setConfirmRevoke(false);
     setDigestResult(null);
     setCopiedInviteState(null);
     setSectionFilter(null);
     setHighlightCommentId(null);
     try {
       const res = await getReviewShare(id);
+      if (detailReqRef.current !== reqId || selectedIdRef.current !== id) return;
       const invites = Array.isArray(res.invites)
         ? res.invites
         : (await listReviewInvites(id).catch(() => ({ invites: [] }))).invites ?? [];
+      if (detailReqRef.current !== reqId || selectedIdRef.current !== id) return;
       const nextDetail = {
         review: res.review,
         assets: res.assets ?? [],
@@ -208,6 +216,7 @@ export function ReviewsPage({
           setReviews((prev) =>
             prev.map((r) => (r.id === id ? { ...r, ...seen.review, unread_comment_count: 0 } : r)),
           );
+          if (detailReqRef.current !== reqId || selectedIdRef.current !== id) return;
           setDetail((cur) =>
             cur && cur.review.id === id
               ? { ...cur, review: { ...cur.review, ...seen.review, unread_comment_count: 0 } }
@@ -217,9 +226,12 @@ export function ReviewsPage({
         })
         .catch(() => {});
     } catch {
+      if (detailReqRef.current !== reqId || selectedIdRef.current !== id) return;
       setDetailError(lbl("error"));
     } finally {
-      setDetailBusy(false);
+      if (detailReqRef.current === reqId) {
+        setDetailBusy(false);
+      }
     }
   }, []);
 
@@ -231,7 +243,11 @@ export function ReviewsPage({
     if (selectedId) {
       void loadDetail(selectedId);
     } else {
+      detailReqRef.current++;
       setDetail(null);
+      setDetailBusy(false);
+      setDetailError("");
+      setConfirmRevoke(false);
     }
   }, [selectedId, loadDetail]);
 
@@ -308,8 +324,9 @@ export function ReviewsPage({
   }, [detail]);
 
   const handleCommentAdded = (c: ReviewExternalComment) => {
+    const targetId = c.snapshot_id || selectedId;
     setDetail((cur) => {
-      if (!cur) return cur;
+      if (!cur || cur.review.id !== targetId) return cur;
       return {
         ...cur,
         comments: [...cur.comments, c],
@@ -317,14 +334,15 @@ export function ReviewsPage({
       };
     });
     setReviews((prev) =>
-      prev.map((r) => (r.id === selectedId ? { ...r, comment_count: r.comment_count + 1 } : r)),
+      prev.map((r) => (r.id === targetId ? { ...r, comment_count: r.comment_count + 1 } : r)),
     );
   };
 
   const handleResolutionUpdated = (updated: ReviewExternalComment | undefined, ev: ReviewCommentEvent | undefined) => {
     if (!updated?.id) return;
+    const targetId = updated.snapshot_id || selectedId;
     setDetail((cur) => {
-      if (!cur) return cur;
+      if (!cur || (targetId && cur.review.id !== targetId)) return cur;
       const nextComments = cur.comments.map((c) => (c.id === updated.id ? { ...c, ...updated } : c));
       let openCnt = 0;
       let resolvedCnt = 0;
@@ -346,93 +364,111 @@ export function ReviewsPage({
   };
 
   const handleToggleLock = async (nextLocked: boolean) => {
-    if (!detail) return;
+    if (!detail || detail.review.id !== selectedId) return;
+    const targetId = detail.review.id;
     setDetailBusy(true);
     try {
-      const res = await updateReviewShare(detail.review.id, { locked: nextLocked });
-      setDetail((cur) => (cur ? { ...cur, review: { ...cur.review, ...res.review } } : cur));
-      setReviews((prev) => prev.map((r) => (r.id === res.review.id ? { ...r, ...res.review } : r)));
+      const res = await updateReviewShare(targetId, { locked: nextLocked });
+      setReviews((prev) => prev.map((r) => (r.id === targetId ? { ...r, ...res.review } : r)));
+      if (selectedIdRef.current === targetId) {
+        setDetail((cur) => (cur && cur.review.id === targetId ? { ...cur, review: { ...cur.review, ...res.review } } : cur));
+      }
     } catch {
-      setDetailError(lbl("error"));
+      if (selectedIdRef.current === targetId) setDetailError(lbl("error"));
     } finally {
-      setDetailBusy(false);
+      if (selectedIdRef.current === targetId) setDetailBusy(false);
     }
   };
 
   const handleRevoke = async () => {
-    if (!detail) return;
+    if (!detail || detail.review.id !== selectedId) return;
+    const targetId = detail.review.id;
     setConfirmRevoke(false);
     setDetailBusy(true);
     try {
-      const res = await revokeReviewShare(detail.review.id);
-      setDetail((cur) => (cur ? { ...cur, review: { ...cur.review, ...res.review } } : cur));
-      setReviews((prev) => prev.map((r) => (r.id === res.review.id ? { ...r, ...res.review } : r)));
+      const res = await revokeReviewShare(targetId);
+      setReviews((prev) => prev.map((r) => (r.id === targetId ? { ...r, ...res.review } : r)));
+      if (selectedIdRef.current === targetId) {
+        setDetail((cur) => (cur && cur.review.id === targetId ? { ...cur, review: { ...cur.review, ...res.review } } : cur));
+      }
     } catch {
-      setDetailError(lbl("error"));
+      if (selectedIdRef.current === targetId) setDetailError(lbl("error"));
     } finally {
-      setDetailBusy(false);
+      if (selectedIdRef.current === targetId) setDetailBusy(false);
     }
   };
 
   const handleSendDigest = async () => {
-    if (!detail || digestBusy) return;
+    if (!detail || detail.review.id !== selectedId || digestBusy) return;
+    const targetId = detail.review.id;
     setDigestBusy(true);
     try {
-      const res = await triggerReviewDigest(detail.review.id);
-      setDigestResult(res);
+      const res = await triggerReviewDigest(targetId);
+      if (selectedIdRef.current === targetId) {
+        setDigestResult(res);
+      }
     } catch {
-      setDetailError(lbl("error"));
+      if (selectedIdRef.current === targetId) setDetailError(lbl("error"));
     } finally {
       setDigestBusy(false);
     }
   };
 
   const handleCreateInvite = async () => {
-    if (!detail) return;
+    if (!detail || detail.review.id !== selectedId) return;
+    const targetId = detail.review.id;
     const trimmed = inviteLabel.trim();
     if (!trimmed || inviteBusy) return;
     setInviteBusy(true);
     try {
-      const res = await createReviewInvite(detail.review.id, {
+      const res = await createReviewInvite(targetId, {
         reviewer_label: trimmed,
         bypass_passcode: inviteBypassPasscode,
         expires_in_hours: inviteExpiryHours || null,
       });
-      setDetail((cur) => (cur ? { ...cur, invites: [res.invite, ...cur.invites] } : cur));
-      setInviteLabel("");
-      setInviteBypassPasscode(false);
+      if (selectedIdRef.current === targetId) {
+        setDetail((cur) => (cur && cur.review.id === targetId ? { ...cur, invites: [res.invite, ...cur.invites] } : cur));
+        setInviteLabel("");
+        setInviteBypassPasscode(false);
+      }
     } catch {
-      setDetailError(lbl("error"));
+      if (selectedIdRef.current === targetId) setDetailError(lbl("error"));
     } finally {
       setInviteBusy(false);
     }
   };
 
   const handleRevokeInvite = async (inviteId: string) => {
-    if (!detail) return;
+    if (!detail || detail.review.id !== selectedId) return;
+    const targetId = detail.review.id;
     setInviteBusy(true);
     try {
-      const res = await revokeReviewInvite(detail.review.id, inviteId);
-      setDetail((cur) =>
-        cur ? { ...cur, invites: cur.invites.map((inv) => (inv.id === inviteId ? res.invite : inv)) } : cur,
-      );
+      const res = await revokeReviewInvite(targetId, inviteId);
+      if (selectedIdRef.current === targetId) {
+        setDetail((cur) =>
+          cur && cur.review.id === targetId
+            ? { ...cur, invites: cur.invites.map((inv) => (inv.id === inviteId ? res.invite : inv)) }
+            : cur,
+        );
+      }
     } catch {
-      setDetailError(lbl("error"));
+      if (selectedIdRef.current === targetId) setDetailError(lbl("error"));
     } finally {
       setInviteBusy(false);
     }
   };
 
   const handleHandoffComment = async (comment: ReviewExternalComment, secLabel: string) => {
-    if (!detail) return;
+    if (!detail || detail.review.id !== selectedId) return;
+    const currentDetail = detail;
     const st = getState();
     const assistantInfo = st.assistant ?? assistant;
     const fallbackSid = assistantInfo?.main || "";
     const fallbackMid = mainConversationMachine(assistantInfo) || assistantInfo?.machine_id || st.machines[0]?.id || "";
-    const hasSourceSession = Boolean(detail.review.source_session);
-    const targetSid = detail.review.source_session || fallbackSid;
+    const hasSourceSession = Boolean(currentDetail.review.source_session);
+    const targetSid = currentDetail.review.source_session || fallbackSid;
     const targetMid = hasSourceSession
-      ? detail.review.source_machine || fallbackMid
+      ? currentDetail.review.source_machine || fallbackMid
       : fallbackMid;
     if (!targetSid || !targetMid) {
       toast(lbl("error"), "error");
@@ -441,7 +477,7 @@ export function ReviewsPage({
 
     const nextStatus = (comment.resolution_status ?? "open") === "open" ? "in_progress" : undefined;
     try {
-      const res = await updateReviewCommentResolution(detail.review.id, comment.id, {
+      const res = await updateReviewCommentResolution(currentDetail.review.id, comment.id, {
         ...(nextStatus ? { resolution_status: nextStatus } : {}),
         handoff_session_id: targetSid,
         actor_name: lbl("author_default"),
@@ -457,16 +493,16 @@ export function ReviewsPage({
       : lbl("handoff_excerpt_plain", { author: comment.author_name, body: comment.body });
     addContext(
       draftKey,
-      newContext("context", `${detail.review.title} · ${secLabel}`, `/review-center/${detail.review.id}`, excerpt),
+      newContext("context", `${currentDetail.review.title} · ${secLabel}`, `/review-center/${currentDetail.review.id}`, excerpt),
     );
-    const sourceHint = detail.review.source_item_id ? lbl("handoff_source_hint", { source: detail.review.source_item_id }) : "";
+    const sourceHint = currentDetail.review.source_item_id ? lbl("handoff_source_hint", { source: currentDetail.review.source_item_id }) : "";
     storeDraft(draftKey, lbl("handoff_prompt", { source: sourceHint }));
     toast(lbl("handoff_sent"), "ok");
     navigate(conversationRoute(targetMid, targetSid, st.sessions, assistantInfo));
     whenComposer(draftKey, (c) => c.focus());
   };
 
-  const activeReview = detail?.review;
+  const activeReview = detail && detail.review.id === selectedId ? detail.review : undefined;
   const previewMarkdown = useMemo(
     () => (activeReview ? rewriteReviewMarkdownAssets(activeReview.markdown, activeReview.id, detail?.assets ?? []) : ""),
     [activeReview, detail?.assets],
@@ -619,13 +655,13 @@ export function ReviewsPage({
             </div>
           )}
 
-          {selectedId && detailBusy && !detail && (
+          {selectedId && detailBusy && !activeReview && (
             <div className="flex flex-1 items-center justify-center">
               <Loading label={lbl("comments_heading", { count: 0 })} />
             </div>
           )}
 
-          {selectedId && detailError && !detail && (
+          {selectedId && detailError && !activeReview && (
             <div className="p-6">
               <div role="alert" className="rounded-[10px] border border-line bg-inset p-4 text-[13px] text-red">
                 {detailError}
