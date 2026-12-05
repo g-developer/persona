@@ -62,6 +62,7 @@ export type Route =
   // (lib/terminal-list.ts): without it the one this browser chose last
   | { name: "terminal"; mid?: string; id?: string; view?: "sessions" | "terminals" }
   | { name: "settings" }
+  | { name: "reviews"; id?: string }
   | { name: "agents"; id?: string }
   // the phone's "Agents" page (#1996): the sidebar's Agents block on a page of its own, next to the assistant
   | { name: "agent-list" }
@@ -192,6 +193,7 @@ export function parse(path: string, search = "", hash = ""): Route {
   if (p[0] === "compare" && p[1] && !p[2]) return { name: "compare", id: p[1] };
   if (p[0] === "settings") return { name: "settings" };
   if (p[0] === "subscriptions") return { name: "subscriptions" };
+  if (p[0] === "reviews") return p[1] ? { name: "reviews", id: p[1] } : { name: "reviews" };
   // /plugin/<id>/<ui>: the same page under its name before #1845 (bookmarks)
   if ((p[0] === "extension" || p[0] === "plugin") && p[1] && p[2]) {
     // a reserved id a feature module draws is unknown while the module is off (core/module-host.ts)
@@ -337,6 +339,8 @@ export function routePath(r: Route): string {
       return `/extension/${encodeURIComponent(r.extension)}/${encodeURIComponent(r.ui)}${r.state ? `?state=${encodeURIComponent(r.state)}` : ""}`;
     case "subscriptions":
       return "/subscriptions";
+    case "reviews":
+      return r.id ? `/reviews/${encodeURIComponent(r.id)}` : "/reviews";
     case "lark-oauth":
       return "/lark-oauth";
     case "authorize-browser":

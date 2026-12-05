@@ -18,6 +18,7 @@ import (
 	"math"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -28,6 +29,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/shareproof"
 )
@@ -85,6 +87,7 @@ type reviewShareStore interface {
 	MarkReviewInviteUsed(ctx context.Context, inviteID string, at time.Time) error
 	PendingReviewCommentDigests(ctx context.Context, createdBefore time.Time, limit int) ([]db.ReviewCommentDigestBatch, error)
 	MarkReviewCommentsDigested(ctx context.Context, commentIDs []string, at time.Time) error
+	MarkReviewSnapshotSeen(ctx context.Context, id string, at time.Time) (*db.ReviewSnapshot, error)
 }
 
 var _ reviewShareStore = (*db.DB)(nil)
@@ -436,6 +439,7 @@ func (h *Hub) reviewOwnerRoutes(api *http.ServeMux) {
 	api.HandleFunc("GET /api/v1/review-shares/{id}/invites", wrap(h.listReviewInvites))
 	api.HandleFunc("DELETE /api/v1/review-shares/{id}/invites/{invite_id}", wrap(h.revokeReviewInvite))
 	api.HandleFunc("POST /api/v1/review-shares/{id}/digest", wrap(h.flushReviewShareDigest))
+	api.HandleFunc("POST /api/v1/review-shares/{id}/seen", wrap(h.markReviewShareSeen))
 }
 
 type createReviewAssetInput struct {
@@ -609,12 +613,14 @@ func reviewOwnerSummary(s db.ReviewSnapshot, now time.Time) map[string]any {
 		"has_passcode":   s.HasPasscode,
 		"locked":         s.Locked,
 		"status":         reviewSnapshotStatus(s, now),
-		"expires_at":     s.ExpiresAt,
-		"revoked_at":     s.RevokedAt,
-		"created_at":     s.CreatedAt,
-		"updated_at":     s.UpdatedAt,
-		"comment_count":  s.CommentCount,
-		"asset_count":    s.AssetCount,
+		"expires_at":           s.ExpiresAt,
+		"revoked_at":           s.RevokedAt,
+		"owner_seen_at":        s.OwnerSeenAt,
+		"created_at":           s.CreatedAt,
+		"updated_at":           s.UpdatedAt,
+		"comment_count":        s.CommentCount,
+		"unread_comment_count": s.UnreadCommentCount,
+		"asset_count":          s.AssetCount,
 	}
 }
 
@@ -653,11 +659,27 @@ func (h *Hub) getReviewShare(w http.ResponseWriter, r *http.Request, store revie
 	detail := reviewOwnerSummary(*snap, now)
 	detail["markdown"] = snap.Markdown
 	writeJSON(w, map[string]any{
-		"review":   detail,
-		"assets":   assets,
-		"comments": comments,
-		"invites":  h.reviewInviteSummaries(invites, now),
+		"review":         detail,
+		"assets":         assets,
+		"comments":       comments,
+		"invites":        h.reviewInviteSummaries(invites, now),
+		"section_titles": reviewSectionLabels(snap.Markdown),
 	})
+}
+
+func (h *Hub) markReviewShareSeen(w http.ResponseWriter, r *http.Request, store reviewShareStore, _ principal) {
+	id := r.PathValue("id")
+	now := time.Now().UTC()
+	updated, err := store.MarkReviewSnapshotSeen(r.Context(), id, now)
+	if errors.Is(err, db.ErrReviewNotFound) {
+		writeErrCode(w, http.StatusNotFound, "not_found", errors.New("review snapshot not found"))
+		return
+	}
+	if err != nil {
+		writeErrCode(w, http.StatusInternalServerError, "internal", errors.New("failed to mark review seen"))
+		return
+	}
+	writeJSON(w, map[string]any{"review": reviewOwnerSummary(*updated, now)})
 }
 
 type patchReviewShareRequest struct {
@@ -1544,22 +1566,26 @@ func (h *Hub) flushReviewDigests(ctx context.Context, quietWindow time.Duration)
 }
 
 func (h *Hub) deliverAndMarkReviewDigest(ctx context.Context, store reviewShareStore, batch db.ReviewCommentDigestBatch, now time.Time) (string, bool, error) {
-	title, body := formatReviewDigest(batch)
+	sectionLabels := reviewSectionLabels(batch.Snapshot.Markdown)
+	title, body := formatReviewDigestWithLabels(batch, sectionLabels)
 	notifyID := "review-digest-" + batch.Snapshot.ID
 	if len(notifyID) > notifyIDMost {
 		sum := sha256.Sum256([]byte(batch.Snapshot.ID))
 		notifyID = "review-digest-" + hex.EncodeToString(sum[:16])
 	}
+	reviewLink := "/reviews/" + batch.Snapshot.ID
 	res, err := h.deliverNotify(notifyRequest{
 		Title:     title,
 		Body:      body,
 		ID:        notifyID,
 		Level:     levelActive,
 		PushLevel: assistantwire.LevelP1,
+		link:      reviewLink,
 	}, "", "", "")
 	if err != nil {
 		return "", false, err
 	}
+	h.echoReviewDigest(ctx, batch, sectionLabels, reviewLink)
 	commentIDs := make([]string, len(batch.Comments))
 	for i, c := range batch.Comments {
 		commentIDs[i] = c.ID
@@ -1571,12 +1597,48 @@ func (h *Hub) deliverAndMarkReviewDigest(ctx context.Context, store reviewShareS
 	return body, notified, nil
 }
 
+func resolveReviewDigestSection(sectionKey string, labels map[string]string) string {
+	if lbl := strings.TrimSpace(labels[sectionKey]); lbl != "" {
+		return lbl
+	}
+	return sectionKey
+}
+
+func reviewDigestExcerpts(batch db.ReviewCommentDigestBatch, labels map[string]string, limit int) string {
+	start := 0
+	if len(batch.Comments) > limit {
+		start = len(batch.Comments) - limit
+	}
+	lines := make([]string, 0, len(batch.Comments)-start+1)
+	for _, c := range batch.Comments[start:] {
+		sec := resolveReviewDigestSection(c.SectionKey, labels)
+		msg := strings.Join(strings.Fields(c.Body), " ")
+		msg = truncateRunes(msg, 120)
+		author := strings.TrimSpace(c.AuthorName)
+		if author == "" {
+			author = "Reviewer"
+		}
+		if q := strings.TrimSpace(strings.Join(strings.Fields(c.QuoteText), " ")); q != "" {
+			lines = append(lines, fmt.Sprintf("- %s (%s · quote %q): %s", author, sec, truncateRunes(q, 50), msg))
+		} else {
+			lines = append(lines, fmt.Sprintf("- %s (%s): %s", author, sec, msg))
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
 func formatReviewDigest(batch db.ReviewCommentDigestBatch) (title, body string) {
+	return formatReviewDigestWithLabels(batch, reviewSectionLabels(batch.Snapshot.Markdown))
+}
+
+func formatReviewDigestWithLabels(batch db.ReviewCommentDigestBatch, labels map[string]string) (title, body string) {
 	n := len(batch.Comments)
 	title = truncateRunes("Review: "+batch.Snapshot.Title, notifyTitleMost)
 
 	authors := uniqueOrderedLabels(batch.Comments, func(c db.ReviewComment) string { return c.AuthorName }, 3)
-	sections := uniqueOrderedLabels(batch.Comments, func(c db.ReviewComment) string { return c.SectionKey }, 3)
+	sections := uniqueOrderedLabels(batch.Comments, func(c db.ReviewComment) string {
+		return resolveReviewDigestSection(c.SectionKey, labels)
+	}, 3)
 
 	countLabel := fmt.Sprintf("%d new comments", n)
 	if n == 1 {
@@ -1590,8 +1652,94 @@ func formatReviewDigest(batch db.ReviewCommentDigestBatch) (title, body string) 
 	if sections != "" {
 		parts = append(parts, "on "+sections)
 	}
-	body = truncateRunes(strings.Join(parts, " "), notifyBodyMost)
+	summaryLine := strings.Join(parts, " ")
+	excerpts := reviewDigestExcerpts(batch, labels, 3)
+	if excerpts != "" {
+		body = truncateRunes(summaryLine+"\n"+excerpts, notifyBodyMost)
+	} else {
+		body = truncateRunes(summaryLine, notifyBodyMost)
+	}
 	return title, body
+}
+
+// echoReviewDigest persists an external review comment summary into the Assistant Inbox
+// and (best-effort) as a quiet non-waking bookkeeping note in an originating assistant conversation.
+func (h *Hub) echoReviewDigest(ctx context.Context, batch db.ReviewCommentDigestBatch, labels map[string]string, reviewLink string) {
+	if len(batch.Comments) == 0 {
+		return
+	}
+	targetMgr := h.defaultOwner(ctx)
+	if batch.Snapshot.SourceMachine != "" && batch.Snapshot.SourceSession != "" {
+		if owned := h.sessionOwner(batch.Snapshot.SourceMachine, batch.Snapshot.SourceSession); owned != "" {
+			targetMgr = owned
+		}
+	}
+	if targetMgr == "" || h.busConnOf(targetMgr) == nil {
+		return
+	}
+	latest := batch.Comments[len(batch.Comments)-1]
+	authors := uniqueOrderedLabels(batch.Comments, func(c db.ReviewComment) string { return c.AuthorName }, 3)
+	excerpts := reviewDigestExcerpts(batch, labels, 5)
+	previewLine := fmt.Sprintf("%s (%s): %s",
+		strings.TrimSpace(latest.AuthorName),
+		resolveReviewDigestSection(latest.SectionKey, labels),
+		truncateRunes(strings.Join(strings.Fields(latest.Body), " "), 120),
+	)
+	contextLines := []string{
+		fmt.Sprintf("Snapshot: %s (%d new comment(s))", batch.Snapshot.Title, len(batch.Comments)),
+		fmt.Sprintf("Manage & reply: %s", reviewLink),
+	}
+	if excerpts != "" {
+		contextLines = append(contextLines, "", excerpts)
+	}
+	echoCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	round := assistantwire.InboxRound{
+		Round:  assistantwire.RoundPoll,
+		Replay: true,
+		Sources: []assistantwire.InboxSource{{
+			ID:   "review",
+			Name: "External Review",
+			Things: []connectorwire.InboxThing{{
+				Thread:  "review:" + batch.Snapshot.ID,
+				Kind:    "review_comment",
+				Label:   "External Review",
+				Title:   batch.Snapshot.Title,
+				Sender:  authors,
+				Preview: previewLine,
+				Context: strings.Join(contextLines, "\n"),
+				At:      latest.CreatedAt,
+				Last:    latest.ID,
+				URL:     reviewLink,
+				Tier:    connectorwire.TierAction,
+				Why:     "External reviewers posted new feedback on your shared snapshot.",
+			}},
+		}},
+	}
+	if _, err := callAssistant(echoCtx, h.asstOf(targetMgr), assistantwire.InboxCollectedMethod, round); err != nil {
+		h.logf("review digest inbox echo (%s): %v", targetMgr, err)
+	}
+
+	if batch.Snapshot.SourceSession != "" {
+		noteText := fmt.Sprintf("External review comments on **%s**:\n%s\n\n[Manage snapshot](%s)", batch.Snapshot.Title, excerpts, reviewLink)
+		payload, err := json.Marshal(assistantwire.QuietMessageRequest{
+			Text:           noteText,
+			FromTitle:      "External Review",
+			IdempotencyKey: "review-digest-" + batch.Snapshot.ID + "-" + latest.ID,
+		})
+		if err == nil {
+			_, _ = callAssistant(echoCtx, h.asstOf(targetMgr), assistantwire.HTTPMethod, assistantwire.HTTPRequest{
+				Method: http.MethodPost,
+				Path:   "/api/v1/assistant/conversations/" + url.PathEscape(batch.Snapshot.SourceSession) + "/quiet-messages",
+				Header: map[string][]string{
+					"Content-Type":           {"application/json"},
+					assistantwire.RoleHeader: {roleFull},
+				},
+				Body: payload,
+			})
+		}
+	}
 }
 
 func uniqueOrderedLabels(comments []db.ReviewComment, pick func(db.ReviewComment) string, limit int) string {

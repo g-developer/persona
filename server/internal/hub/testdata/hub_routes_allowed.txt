@@ -313,3 +313,4 @@ PATCH /api/v1/review-shares/{id}
 POST /api/v1/review-shares
 POST /api/v1/review-shares/{id}/digest
 POST /api/v1/review-shares/{id}/invites
+POST /api/v1/review-shares/{id}/seen

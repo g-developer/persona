@@ -238,4 +238,30 @@ describe("public-review markdown & SVG sanitizer", () => {
     expect(xssBody.querySelector("script")).toBeNull();
     expect(xssBody.querySelector("mark")?.textContent).toBe("<script>alert(1)</script>");
   });
+
+  it("extracts plain-text section labels without raw markdown syntax and preserves nested indentation", () => {
+    const md = [
+      "### Only **Core ETF** & `Fund` rules with a very long title exceeding seventy two characters to verify clean ellipsis truncation",
+      "",
+      "- Outer bullet",
+      "  - Nested child bullet",
+      "",
+      "    | ColA | ColB |",
+      "    | --- | --- |",
+      "    | x | y |",
+    ].join("\n");
+
+    const sections = renderReviewMarkdown(md, { token: "tokXYZ", assets: [], blockedImageText: blocked });
+    expect(sections.map((s) => s.sectionKey)).toEqual(["sec-1", "sec-2", "sec-3"]);
+    expect(sections[0].label).not.toContain("**");
+    expect(sections[0].label).not.toContain("`");
+    expect(sections[0].label.endsWith("…")).toBe(true);
+    expect(Array.from(sections[0].label).length).toBeLessThanOrEqual(72);
+
+    // Nested list stays inside the single sec-2 block with a nested <ul> inside the outer <li>.
+    const nestedUl = sections[1].element.querySelector("li > ul > li");
+    expect(nestedUl?.textContent).toBe("Nested child bullet");
+    expect(sections[2].element.tagName).toBe("TABLE");
+    expect(sections[2].indentLevel).toBe(2);
+  });
 });

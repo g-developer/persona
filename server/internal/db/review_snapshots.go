@@ -27,13 +27,15 @@ type ReviewSnapshot struct {
 	PasscodeHash      string     `json:"-"`
 	PasscodeVersion   int        `json:"-"`
 	HasPasscode       bool       `json:"has_passcode"`
-	Locked            bool       `json:"locked"`
-	ExpiresAt         *time.Time `json:"expires_at,omitempty"`
-	RevokedAt         *time.Time `json:"revoked_at,omitempty"`
-	CreatedAt         time.Time  `json:"created_at"`
-	UpdatedAt         time.Time  `json:"updated_at"`
-	CommentCount      int        `json:"comment_count"`
-	AssetCount        int        `json:"asset_count"`
+	Locked             bool       `json:"locked"`
+	ExpiresAt          *time.Time `json:"expires_at,omitempty"`
+	RevokedAt          *time.Time `json:"revoked_at,omitempty"`
+	OwnerSeenAt        *time.Time `json:"owner_seen_at,omitempty"`
+	CreatedAt          time.Time  `json:"created_at"`
+	UpdatedAt          time.Time  `json:"updated_at"`
+	CommentCount       int        `json:"comment_count"`
+	UnreadCommentCount int        `json:"unread_comment_count"`
+	AssetCount         int        `json:"asset_count"`
 }
 
 type ReviewSnapshotAsset struct {
@@ -148,8 +150,9 @@ func (d *DB) ListReviewSnapshots(ctx context.Context, sourceMachine, sourceSessi
 	rows, err := d.pool.Query(ctx, `
 		SELECT s.id, s.token_preview, s.title,
 			s.source_machine, s.source_session, s.source_item_id, s.owner_credential_id,
-			(s.passcode_hash <> ''), s.locked, s.expires_at, s.revoked_at, s.created_at, s.updated_at,
+			(s.passcode_hash <> ''), s.locked, s.expires_at, s.revoked_at, s.owner_seen_at, s.created_at, s.updated_at,
 			(SELECT count(*) FROM review_comments c WHERE c.snapshot_id = s.id),
+			(SELECT count(*) FROM review_comments c WHERE c.snapshot_id = s.id AND (s.owner_seen_at IS NULL OR c.created_at > s.owner_seen_at)),
 			(SELECT count(*) FROM review_snapshot_assets a WHERE a.snapshot_id = s.id)
 		FROM review_snapshots s
 		WHERE ($1 = '' OR s.source_machine = $1)
@@ -168,8 +171,8 @@ func (d *DB) ListReviewSnapshots(ctx context.Context, sourceMachine, sourceSessi
 		if err := rows.Scan(
 			&s.ID, &s.TokenPreview, &s.Title,
 			&s.SourceMachine, &s.SourceSession, &s.SourceItemID, &s.OwnerCredentialID,
-			&s.HasPasscode, &s.Locked, &s.ExpiresAt, &s.RevokedAt, &s.CreatedAt, &s.UpdatedAt,
-			&s.CommentCount, &s.AssetCount,
+			&s.HasPasscode, &s.Locked, &s.ExpiresAt, &s.RevokedAt, &s.OwnerSeenAt, &s.CreatedAt, &s.UpdatedAt,
+			&s.CommentCount, &s.UnreadCommentCount, &s.AssetCount,
 		); err != nil {
 			return nil, err
 		}
@@ -183,12 +186,12 @@ func (d *DB) ReviewSnapshotByID(ctx context.Context, id string) (*ReviewSnapshot
 	err := d.pool.QueryRow(ctx, `
 		SELECT id, token_preview, title, markdown,
 			source_machine, source_session, source_item_id, owner_credential_id,
-			passcode_hash, passcode_version, locked, expires_at, revoked_at, created_at, updated_at
+			passcode_hash, passcode_version, locked, expires_at, revoked_at, owner_seen_at, created_at, updated_at
 		FROM review_snapshots WHERE id = $1`, id,
 	).Scan(
 		&s.ID, &s.TokenPreview, &s.Title, &s.Markdown,
 		&s.SourceMachine, &s.SourceSession, &s.SourceItemID, &s.OwnerCredentialID,
-		&s.PasscodeHash, &s.PasscodeVersion, &s.Locked, &s.ExpiresAt, &s.RevokedAt, &s.CreatedAt, &s.UpdatedAt,
+		&s.PasscodeHash, &s.PasscodeVersion, &s.Locked, &s.ExpiresAt, &s.RevokedAt, &s.OwnerSeenAt, &s.CreatedAt, &s.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil, nil, ErrReviewNotFound
@@ -207,6 +210,13 @@ func (d *DB) ReviewSnapshotByID(ctx context.Context, id string) (*ReviewSnapshot
 	}
 	s.AssetCount = len(assets)
 	s.CommentCount = len(comments)
+	unread := 0
+	for _, c := range comments {
+		if s.OwnerSeenAt == nil || c.CreatedAt.After(*s.OwnerSeenAt) {
+			unread++
+		}
+	}
+	s.UnreadCommentCount = unread
 	return &s, assets, comments, nil
 }
 
@@ -674,9 +684,9 @@ func (d *DB) PendingReviewCommentDigests(ctx context.Context, createdBefore time
 	limit = normalizeReviewDigestLimit(limit)
 	rows, err := d.pool.Query(ctx, `
 		SELECT
-			s.id, s.token_preview, s.title,
+			s.id, s.token_preview, s.title, s.markdown,
 			s.source_machine, s.source_session, s.source_item_id, s.owner_credential_id,
-			(s.passcode_hash <> ''), s.locked, s.expires_at, s.revoked_at, s.created_at, s.updated_at,
+			(s.passcode_hash <> ''), s.locked, s.expires_at, s.revoked_at, s.owner_seen_at, s.created_at, s.updated_at,
 			c.id, c.snapshot_id, c.reviewer_id, c.parent_id, c.section_key, c.author_name,
 			c.quote_text, c.quote_prefix, c.quote_suffix, c.quote_start, c.quote_end, c.invite_id, c.invite_label,
 			c.body, c.created_at
@@ -698,9 +708,9 @@ func (d *DB) PendingReviewCommentDigests(ctx context.Context, createdBefore time
 	for rows.Next() {
 		var row pendingReviewCommentRow
 		dest := append([]any{
-			&row.snapshot.ID, &row.snapshot.TokenPreview, &row.snapshot.Title,
+			&row.snapshot.ID, &row.snapshot.TokenPreview, &row.snapshot.Title, &row.snapshot.Markdown,
 			&row.snapshot.SourceMachine, &row.snapshot.SourceSession, &row.snapshot.SourceItemID, &row.snapshot.OwnerCredentialID,
-			&row.snapshot.HasPasscode, &row.snapshot.Locked, &row.snapshot.ExpiresAt, &row.snapshot.RevokedAt, &row.snapshot.CreatedAt, &row.snapshot.UpdatedAt,
+			&row.snapshot.HasPasscode, &row.snapshot.Locked, &row.snapshot.ExpiresAt, &row.snapshot.RevokedAt, &row.snapshot.OwnerSeenAt, &row.snapshot.CreatedAt, &row.snapshot.UpdatedAt,
 		}, scanReviewCommentFields(&row.comment)...)
 		if err := rows.Scan(dest...); err != nil {
 			return nil, err
@@ -711,6 +721,38 @@ func (d *DB) PendingReviewCommentDigests(ctx context.Context, createdBefore time
 		return nil, err
 	}
 	return groupReviewCommentDigests(collected), nil
+}
+
+// MarkReviewSnapshotSeen updates owner_seen_at on a review snapshot and returns its refreshed summary.
+func (d *DB) MarkReviewSnapshotSeen(ctx context.Context, id string, at time.Time) (*ReviewSnapshot, error) {
+	if at.IsZero() {
+		at = time.Now().UTC()
+	}
+	var s ReviewSnapshot
+	err := d.pool.QueryRow(ctx, `
+		UPDATE review_snapshots
+		SET owner_seen_at = GREATEST(COALESCE(owner_seen_at, $2), $2)
+		WHERE id = $1
+		RETURNING id, token_preview, title,
+			source_machine, source_session, source_item_id, owner_credential_id,
+			(passcode_hash <> ''), locked, expires_at, revoked_at, owner_seen_at, created_at, updated_at,
+			(SELECT count(*) FROM review_comments c WHERE c.snapshot_id = review_snapshots.id),
+			(SELECT count(*) FROM review_comments c WHERE c.snapshot_id = review_snapshots.id AND (review_snapshots.owner_seen_at IS NULL OR c.created_at > review_snapshots.owner_seen_at)),
+			(SELECT count(*) FROM review_snapshot_assets a WHERE a.snapshot_id = review_snapshots.id)`,
+		id, at.UTC(),
+	).Scan(
+		&s.ID, &s.TokenPreview, &s.Title,
+		&s.SourceMachine, &s.SourceSession, &s.SourceItemID, &s.OwnerCredentialID,
+		&s.HasPasscode, &s.Locked, &s.ExpiresAt, &s.RevokedAt, &s.OwnerSeenAt, &s.CreatedAt, &s.UpdatedAt,
+		&s.CommentCount, &s.UnreadCommentCount, &s.AssetCount,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrReviewNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &s, nil
 }
 
 // MarkReviewCommentsDigested idempotently marks commentIDs as digested at the given timestamp.

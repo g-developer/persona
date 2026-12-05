@@ -248,7 +248,9 @@ describe("public-review viewer controller", () => {
     expect(ctrl.state.nicknamePrompt.open).toBe(true);
     expect(ctrl.state.nicknamePrompt.pendingSubmit?.quote?.text).toBe("Target sentence");
 
+    ctrl.setDraftBody(null, "Clarify target");
     await ctrl.saveNickname("Carol");
+    expect(ctrl.state.draftCommentBody).toBe("");
     expect(ctrl.state.selectedQuote).toBeNull();
     expect(ctrl.state.activeHighlightCommentId).toBe("c-q1");
     expect(ctrl.state.comments).toHaveLength(1);

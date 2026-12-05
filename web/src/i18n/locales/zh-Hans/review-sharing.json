@@ -72,5 +72,10 @@
   "send_digest": "立即汇总通知",
   "digest_sending": "正在生成并发送汇总…",
   "digest_sent": "已发送汇总通知：本次汇总 {digested} 条新评论（共 {total} 条）。",
-  "digest_prepared": "已生成汇总（本次 {digested} 条新评论 / 共 {total} 条，未推送外部通知）。"
+  "digest_prepared": "已生成汇总（本次 {digested} 条新评论 / 共 {total} 条，未推送外部通知）。",
+  "nav_title": "外部评审",
+  "unread_comments": "{count} 条未读",
+  "unread_badge_title": "{count} 条未读外部评论",
+  "section_label": "章节：{section}",
+  "assistant_entry_desc": "查看所有外部静态快照、未读批注与邀请管理。"
 }

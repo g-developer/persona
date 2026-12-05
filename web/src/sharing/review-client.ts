@@ -21,9 +21,11 @@ export interface ReviewSnapshotSummary {
   status: "active" | "locked" | "expired" | "revoked";
   expires_at: string | null;
   revoked_at: string | null;
+  owner_seen_at?: string | null;
   created_at: string;
   updated_at: string;
   comment_count: number;
+  unread_comment_count?: number;
   asset_count: number;
 }
 
@@ -126,8 +128,13 @@ export function getReviewShare(id: string): Promise<{
   assets: ReviewAssetInfo[];
   comments: ReviewExternalComment[];
   invites?: ReviewInviteSummary[];
+  section_titles?: Record<string, string>;
 }> {
   return requestReviewAPI(`/review-shares/${encodeURIComponent(id)}`);
+}
+
+export function markReviewShareSeen(id: string): Promise<{ review: ReviewSnapshotSummary }> {
+  return requestReviewAPI(`/review-shares/${encodeURIComponent(id)}/seen`, "POST");
 }
 
 export function updateReviewShare(

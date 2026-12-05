@@ -50,8 +50,6 @@ if (token) {
 
 let cachedReviewId = "";
 let cachedSections: RenderedSection[] = [];
-let draftCommentBody = "";
-let draftReplyBody = "";
 let activeDocEl: HTMLElement | null = null;
 let pendingSelection: SelectionQuote | null = null;
 
@@ -153,13 +151,18 @@ function render(state: ReviewViewerState) {
         el("span", "review-badge review-badge-invite", t("public-review.invited_as", { label: state.viewer.invited_as })),
       );
     }
-    reviewerBar.append(
-      el("span", undefined, state.viewer.has_name ? t("public-review.reviewer_label", { name: state.viewer.display_name }) : t("public-review.reviewer_unset")),
-    );
-    const editBtn = el("button", "review-btn review-btn-quiet", t(state.viewer.has_name ? "public-review.edit_name" : "public-review.reviewer_unset"));
-    editBtn.type = "button";
-    editBtn.addEventListener("click", () => controller.openNicknameModal());
-    reviewerBar.append(editBtn);
+    if (state.viewer.has_name) {
+      reviewerBar.append(el("span", undefined, t("public-review.reviewer_label", { name: state.viewer.display_name })));
+      const editBtn = el("button", "review-btn review-btn-quiet", t("public-review.edit_name"));
+      editBtn.type = "button";
+      editBtn.addEventListener("click", () => controller.openNicknameModal());
+      reviewerBar.append(editBtn);
+    } else {
+      const setBtn = el("button", "review-btn", t("public-review.reviewer_unset"));
+      setBtn.type = "button";
+      setBtn.addEventListener("click", () => controller.openNicknameModal());
+      reviewerBar.append(setBtn);
+    }
 
     metaRow.append(meta, reviewerBar);
     masthead.append(metaRow);
@@ -173,7 +176,8 @@ function render(state: ReviewViewerState) {
       });
     }
 
-    const layout = el("div", "review-layout");
+    const activeSec = state.activeSection ? cachedSections.find((s) => s.sectionKey === state.activeSection) : undefined;
+    const layout = el("div", `review-layout${activeSec ? " review-layout-open" : ""}`);
     const docCol = el("article", "review-doc");
     activeDocEl = docCol;
     if (rev.locked) {
@@ -198,11 +202,18 @@ function render(state: ReviewViewerState) {
     for (const sec of cachedSections) {
       const count = counts.get(sec.sectionKey) ?? 0;
       const isActive = state.activeSection === sec.sectionKey;
-      const row = el("div", `review-block${isActive ? " review-block-active" : ""}`);
+      const indentCls = sec.indentLevel ? ` review-block-indent-${Math.min(2, sec.indentLevel)}` : "";
+      const row = el("div", `review-block${indentCls}${isActive ? " review-block-active" : ""}`);
       row.dataset.sectionKey = sec.sectionKey;
 
       const bodyWrap = el("div", "review-block-body");
-      bodyWrap.append(sec.element);
+      if (sec.element.tagName === "TABLE") {
+        const tableWrap = el("div", "review-table-wrap");
+        tableWrap.append(sec.element);
+        bodyWrap.append(tableWrap);
+      } else {
+        bodyWrap.append(sec.element);
+      }
       const sectionQuotes = quotesBySection.get(sec.sectionKey) ?? [];
       applyQuoteHighlights(
         bodyWrap,
@@ -290,26 +301,30 @@ function render(state: ReviewViewerState) {
 }
 
 function renderDrawer(state: ReviewViewerState): HTMLElement {
-  const aside = el("aside", "review-drawer");
-  const head = el("div", "review-drawer-head");
   const activeKey = state.activeSection;
   const activeSec = cachedSections.find((s) => s.sectionKey === activeKey);
-  head.append(el("h2", "review-drawer-title", t("public-review.comments_heading")));
-  if (activeKey) {
-    const close = el("button", "review-btn review-btn-quiet", t("public-review.close_panel"));
-    close.type = "button";
-    close.addEventListener("click", () => controller.selectSection(null));
-    head.append(close);
+  if (!activeKey || !activeSec) {
+    const bar = el("aside", "review-drawer review-drawer-idle");
+    const summary = el("div", "review-drawer-idle-row");
+    summary.append(
+      el("span", "review-drawer-idle-title", t("public-review.comments_heading")),
+      el("span", "review-badge", t("public-review.comments_count", { count: state.comments.length })),
+      el("span", "review-hint", t("public-review.select_section_hint")),
+    );
+    bar.append(summary);
+    return bar;
   }
+
+  const aside = el("aside", "review-drawer");
+  const head = el("div", "review-drawer-head");
+  head.append(el("h2", "review-drawer-title", t("public-review.comments_heading")));
+  const close = el("button", "review-btn review-btn-quiet", t("public-review.close_panel"));
+  close.type = "button";
+  close.addEventListener("click", () => controller.selectSection(null));
+  head.append(close);
   aside.append(head);
 
-  if (!activeKey || !activeSec) {
-    aside.append(el("p", "review-hint", t("public-review.select_section_hint")));
-    aside.append(el("p", "review-hint", t("public-review.comments_count", { count: state.comments.length })));
-    return aside;
-  }
-
-  aside.append(el("p", "review-hint", activeSec.label));
+  aside.append(el("p", "review-hint review-drawer-section-label", activeSec.label));
 
   const threads = threadsForSection(state.comments, activeKey);
   const list = el("div", "review-thread-list");
@@ -394,10 +409,9 @@ function renderCommentForm(
   const textarea = el("textarea", "review-textarea");
   textarea.placeholder = t(parentId ? "public-review.reply_placeholder" : "public-review.comment_placeholder");
   textarea.maxLength = 4000;
-  textarea.value = parentId ? draftReplyBody : draftCommentBody;
+  textarea.value = parentId ? state.draftReplyBody : state.draftCommentBody;
   textarea.addEventListener("input", () => {
-    if (parentId) draftReplyBody = textarea.value;
-    else draftCommentBody = textarea.value;
+    controller.setDraftBody(parentId, textarea.value);
   });
   const row = el("div", "review-meta");
   const btn = el("button", "review-btn review-btn-primary", t(parentId ? "public-review.submit" : "public-review.add_comment"));
@@ -408,7 +422,6 @@ function renderCommentForm(
     const cancel = el("button", "review-btn review-btn-quiet", t("public-review.cancel"));
     cancel.type = "button";
     cancel.addEventListener("click", () => {
-      draftReplyBody = "";
       controller.setReplyTo(null);
     });
     row.append(cancel);
@@ -416,11 +429,7 @@ function renderCommentForm(
   form.addEventListener("submit", (e) => {
     e.preventDefault();
     void controller.submitComment(sectionKey, textarea.value, parentId).then((ok) => {
-      if (ok) {
-        textarea.value = "";
-        if (parentId) draftReplyBody = "";
-        else draftCommentBody = "";
-      }
+      if (ok) textarea.value = "";
     });
   });
   form.append(textarea, row);
