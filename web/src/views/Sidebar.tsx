@@ -418,7 +418,7 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
   const hasDimFilter = hasActiveDimensionFilters(dimFilters);
   const [includeDispatched, setIncludeDispatched] = useState(false);
   const toggleIncludeDispatched = useCallback(() => setIncludeDispatched((v) => !v), []);
-  const fullWorkTab = useFullAgentSessions(true);
+  const fullWorkTab = useFullAgentSessions(true, !hasDimFilter);
   const rawWorkSessions = fullWorkTab.loaded || fullWorkTab.sessions.length > 0 ? fullWorkTab.sessions : agentSessions;
   const scopedWorkSessions = useScoped(rawWorkSessions);
   const dispatchedModel = useMemo(
@@ -998,7 +998,7 @@ function AgentsBlock(props: AgentsBlockProps) {
   const [includeDispatched, setIncludeDispatched] = useState(false);
   const toggleIncludeDispatched = useCallback(() => setIncludeDispatched((v) => !v), []);
 
-  const fullTab = useFullAgentSessions(true);
+  const fullTab = useFullAgentSessions(true, !hasDimFilter);
   const summaryTab = useAgentSessions();
   const rawTabSessions = fullTab.loaded || fullTab.sessions.length > 0 ? fullTab.sessions : summaryTab;
   const scopedTabSessions = useScoped(rawTabSessions);

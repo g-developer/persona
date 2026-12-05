@@ -1,4 +1,5 @@
 import Foundation
+import PersonaWire
 
 /// One filtered inbox snapshot. Its rows retain the hub's order; only Done has a separate display order.
 @MainActor
@@ -7,6 +8,8 @@ final class InboxProjection {
         var source = ""
         var kind = ""
         var query = ""
+        /// Active folder filter: "" for All folders, `InboxFolders.unfiledFilter` for Unfiled, or a folder path.
+        var folder = ""
         /// The current assistant, on a hub with several (`AppModel.assistantScope`): only its items are in the snapshot,
         /// its source chips included.
         var scope: AssistantScope?
@@ -20,7 +23,7 @@ final class InboxProjection {
             source.hasPrefix(Self.sourceLabelPrefix) ? String(source.dropFirst(Self.sourceLabelPrefix.count)) : nil
         }
 
-        func matches(_ item: InboxItem) -> Bool {
+        func matchesWithoutFolder(_ item: InboxItem) -> Bool {
             if let sourceLabel {
                 if item.sourceLabel != sourceLabel { return false }
             } else if !source.isEmpty && item.account != source && item.source != source {
@@ -34,6 +37,10 @@ final class InboxProjection {
                 || item.preview.localizedCaseInsensitiveContains(query)
                 || (item.summary ?? "").localizedCaseInsensitiveContains(query)
         }
+
+        func matches(_ item: InboxItem) -> Bool {
+            matchesWithoutFolder(item) && InboxFolders.inFolderFilter(folder: item.folder, filter: folder)
+        }
     }
 
     nonisolated struct Source: Identifiable, Equatable, Sendable {
@@ -46,6 +53,17 @@ final class InboxProjection {
     let doneItems: [InboxItem]
     let connectorSources: [Source]
     let labelSources: [Source]
+    /// Whether any item in the current assistant scope is filed in a folder.
+    let hasAnyFiledItem: Bool
+    /// Precomputed folder navigation bar state (over rows matching the non-folder filters).
+    let folderBar: InboxFolderBarSnapshot
+    private let scopedFolderFields: [InboxFolderItemFields]
+    private let localeIdentifier: String
+    /// Known folder paths across all scoped items, computed lazily for the Move-to-Folder picker.
+    private(set) lazy var knownFolders: [String] = InboxFolders.knownFolders(
+        items: scopedFolderFields,
+        locale: Locale(identifier: localeIdentifier)
+    )
     // Closed Done sections never sort. Expanding, closing and expanding again reuse this snapshot's order.
     private(set) lazy var sortedDoneItems = doneItems.sorted {
         ($0.doneAt ?? .distantPast) > ($1.doneAt ?? .distantPast)
@@ -59,6 +77,9 @@ final class InboxProjection {
         var labels: [Source] = []
         var seen = Set<String>()
         var seenLabels = Set<String>()
+        var anyFiled = false
+        var allFields: [InboxFolderItemFields] = []
+        var barFields: [InboxFolderItemFields] = []
         for item in items where filter.scope.has(item.manager) {
             // Source chips include archived and currently filtered-out items, first occurrence wins.
             if item.connector != nil && seen.insert(item.account).inserted {
@@ -67,7 +88,14 @@ final class InboxProjection {
             if let label = item.sourceLabel, let name = item.displaySourceLabel, seenLabels.insert(label).inserted {
                 labels.append(Source(id: Filter.sourceLabelPrefix + label, name: name))
             }
-            guard filter.matches(item) else { continue }
+            let fields = item.folderFields
+            allFields.append(fields)
+            if !anyFiled, let path = fields.folder, !path.isEmpty {
+                anyFiled = true
+            }
+            guard filter.matchesWithoutFolder(item) else { continue }
+            barFields.append(fields)
+            guard InboxFolders.inFolderFilter(folder: item.folder, filter: filter.folder) else { continue }
             if item.isDone {
                 done.append(item)
             } else {
@@ -80,6 +108,14 @@ final class InboxProjection {
         doneItems = done
         connectorSources = sources
         labelSources = labels
+        hasAnyFiledItem = anyFiled
+        scopedFolderFields = allFields
+        localeIdentifier = filter.localeIdentifier
+        folderBar = InboxFolderBarSnapshot.compute(
+            fields: barFields,
+            folder: filter.folder,
+            locale: Locale(identifier: filter.localeIdentifier)
+        )
     }
 }
 
@@ -90,6 +126,16 @@ final class InboxProjectionMemo {
     private var filter: InboxProjection.Filter?
     private var projection: InboxProjection?
     private var revision: UInt64?
+    private var filedStamp: (revision: UInt64?, scope: AssistantScope?, hasFiled: Bool)?
+
+    func hasFiledItem(_ items: [InboxItem], scope: AssistantScope?, revision: UInt64? = nil) -> Bool {
+        if let revision, let stamp = filedStamp, stamp.revision == revision, stamp.scope == scope {
+            return stamp.hasFiled
+        }
+        let hasFiled = items.contains { scope.has($0.manager) && !($0.folder ?? "").isEmpty }
+        filedStamp = (revision, scope, hasFiled)
+        return hasFiled
+    }
 
     func callAsFunction(_ items: [InboxItem], filter: InboxProjection.Filter, revision: UInt64? = nil) -> InboxProjection {
         if let projection, self.filter == filter {
