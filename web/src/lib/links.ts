@@ -332,7 +332,7 @@ export function linkRoute(url: string, lark = larkOn(), origin?: string | string
     const localOrigin = typeof location !== "undefined" ? location.origin : "https://hub.invalid";
     const rel = safeRootAppURL(raw, base, localOrigin);
     if (!rel) return { kind: "none" };
-    return hubPage(rel, [localOrigin], base) ?? { kind: "none" };
+    return matchHubPage(rel, [{ origin: localOrigin, base }])?.route ?? { kind: "none" };
   }
   const u = parse(raw);
   if (!u) return { kind: "none" };
@@ -431,7 +431,7 @@ export function linkHref(url: string): string | undefined {
   if (r.kind === "app") return r.url;
   if (r.kind === "system") return safeSystemHref(raw);
   if (r.kind === "none") return isApiPath(raw) || isRelativeLink(raw) ? raw : undefined;
-  if (r.kind === "agent" || r.kind === "task" || r.kind === "conversation" || r.kind === "page") {
+  if (r.kind === "agent" || r.kind === "task" || r.kind === "conversation") {
     const safe = safeWebURL(raw);
     const su = safe ? parse(safe) : null;
     const hit = su ? matchHubPage(su, currentHubAddresses(BASE)) : null;
