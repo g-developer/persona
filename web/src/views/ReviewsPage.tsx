@@ -323,8 +323,7 @@ export function ReviewsPage({
     return map;
   }, [detail]);
 
-  const handleCommentAdded = (c: ReviewExternalComment) => {
-    const targetId = c.snapshot_id || selectedId;
+  const handleCommentAdded = (targetId: string, c: ReviewExternalComment) => {
     setDetail((cur) => {
       if (!cur || cur.review.id !== targetId) return cur;
       return {
@@ -338,9 +337,8 @@ export function ReviewsPage({
     );
   };
 
-  const handleResolutionUpdated = (updated: ReviewExternalComment | undefined, ev: ReviewCommentEvent | undefined) => {
+  const handleResolutionUpdated = (targetId: string, updated: ReviewExternalComment | undefined, ev: ReviewCommentEvent | undefined) => {
     if (!updated?.id) return;
-    const targetId = updated.snapshot_id || selectedId;
     setDetail((cur) => {
       if (!cur || (targetId && cur.review.id !== targetId)) return cur;
       const nextComments = cur.comments.map((c) => (c.id === updated.id ? { ...c, ...updated } : c));
@@ -482,7 +480,7 @@ export function ReviewsPage({
         handoff_session_id: targetSid,
         actor_name: lbl("author_default"),
       });
-      handleResolutionUpdated(res.comment, res.event);
+      handleResolutionUpdated(currentDetail.review.id, res.comment, res.event);
     } catch {
       // Proceed with composer handoff even if resolution log call fails transiently.
     }
@@ -855,8 +853,8 @@ export function ReviewsPage({
                               sectionTitles={detail.sectionTitles}
                               siblingSnapshots={reviews}
                               highlighted={highlightCommentId === g.comment.id}
-                              onCommentAdded={handleCommentAdded}
-                              onResolutionUpdated={handleResolutionUpdated}
+                              onCommentAdded={(c) => handleCommentAdded(activeReview.id, c)}
+                              onResolutionUpdated={(u, ev) => handleResolutionUpdated(activeReview.id, u, ev)}
                               onSelectSection={(sk, c) => {
                                 setSectionFilter((cur) => (cur === sk ? null : sk));
                                 setHighlightCommentId(c.id);
