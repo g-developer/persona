@@ -146,6 +146,10 @@ export function parse(path: string, search = "", hash = ""): Route {
   if (p[0] === "lark-oauth" && !p[1]) return { name: "lark-oauth" };
   if (p[0] === "authorize-browser" && !p[1]) return authorizeBrowserRoute(search);
   if (p[0] === "history") return p[1] ? { name: "history", origin: p[1] } : { name: "history" };
+  // External Review Center owns `/reviews` and `/reviews/<snapshot_id>`, while the weekly-review module owns ISO-week paths (`/reviews/YYYY-WNN/...`).
+  if (p[0] === "reviews" && (!p[1] || !/^\d{4}-W\d{2}$/i.test(p[1]))) {
+    return p[1] ? { name: "reviews", id: p[1] } : { name: "reviews" };
+  }
   const moduleQuery = new URLSearchParams(search);
   const trackAt = moduleQuery.get("at") ?? undefined;
   const module = moduleRouteAt(p, moduleQuery.get("manager") ?? undefined);
@@ -193,7 +197,6 @@ export function parse(path: string, search = "", hash = ""): Route {
   if (p[0] === "compare" && p[1] && !p[2]) return { name: "compare", id: p[1] };
   if (p[0] === "settings") return { name: "settings" };
   if (p[0] === "subscriptions") return { name: "subscriptions" };
-  if (p[0] === "reviews") return p[1] ? { name: "reviews", id: p[1] } : { name: "reviews" };
   // /plugin/<id>/<ui>: the same page under its name before #1845 (bookmarks)
   if ((p[0] === "extension" || p[0] === "plugin") && p[1] && p[2]) {
     // a reserved id a feature module draws is unknown while the module is off (core/module-host.ts)
