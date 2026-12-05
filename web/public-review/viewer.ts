@@ -47,6 +47,8 @@ export interface ReviewViewerState {
   replyToId: string | null;
   selectedQuote: SelectedQuote | null;
   activeHighlightCommentId: string | null;
+  draftCommentBody: string;
+  draftReplyBody: string;
   nicknamePrompt: { open: boolean; pendingSubmit?: PendingCommentSubmit };
 }
 
@@ -87,6 +89,8 @@ export class ReviewViewerController {
     replyToId: null,
     selectedQuote: null,
     activeHighlightCommentId: null,
+    draftCommentBody: "",
+    draftReplyBody: "",
     nicknamePrompt: { open: false },
   };
 
@@ -219,7 +223,13 @@ export class ReviewViewerController {
 
   setReplyTo(commentId: string | null) {
     this.state.replyToId = commentId;
+    if (!commentId) this.state.draftReplyBody = "";
     this.emit();
+  }
+
+  setDraftBody(parentId: string | null, value: string) {
+    if (parentId) this.state.draftReplyBody = value;
+    else this.state.draftCommentBody = value;
   }
 
   openNicknameModal(pending?: PendingCommentSubmit) {
@@ -252,6 +262,8 @@ export class ReviewViewerController {
         );
         this.state.comments = [...this.state.comments, res.comment];
         this.state.replyToId = null;
+        if (pending.parentId) this.state.draftReplyBody = "";
+        else this.state.draftCommentBody = "";
         if (pending.quote) {
           this.state.selectedQuote = null;
           this.state.activeHighlightCommentId = res.comment.id;
@@ -285,6 +297,8 @@ export class ReviewViewerController {
       this.state.viewer = res.viewer;
       this.state.comments = [...this.state.comments, res.comment];
       this.state.replyToId = null;
+      if (parentId) this.state.draftReplyBody = "";
+      else this.state.draftCommentBody = "";
       if (quote) {
         this.state.selectedQuote = null;
         this.state.activeHighlightCommentId = res.comment.id;

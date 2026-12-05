@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n } from "../i18n";
 import { setToken } from "../lib/api";
 import { defaultReviewTitle, extractLocalReviewAssets, resolveLocalReviewAssets } from "./review-assets";
+import { parse, routePath } from "../lib/router";
 import {
   buildSignedInviteURL,
   createReviewInvite,
@@ -14,6 +15,7 @@ import {
   triggerReviewDigest,
   type ReviewInviteSummary,
 } from "./review-client";
+import { resetReviewsUnreadForTest, sumUnreadReviewComments } from "./review-unread";
 import ReviewShareDialog from "./ReviewShareDialog";
 
 function jsonResp(data: unknown, status = 200) {
@@ -28,6 +30,7 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.unstubAllGlobals();
   setToken("");
+  resetReviewsUnreadForTest();
   await initI18n("zh-Hans");
 });
 
@@ -528,5 +531,143 @@ describe("review snapshot assets & owner dialog", () => {
 
     await act(async () => r2.unmount());
     c2.remove();
+  });
+
+  it("maps section titles, renders unread comment badge, marks seen on open, and supports /reviews routes", async () => {
+    expect(parse("/reviews")).toEqual({ name: "reviews" });
+    expect(parse("/reviews/rev-70")).toEqual({ name: "reviews", id: "rev-70" });
+    expect(routePath({ name: "reviews" })).toBe("/reviews");
+    expect(routePath({ name: "reviews", id: "rev-70" })).toBe("/reviews/rev-70");
+
+    expect(
+      sumUnreadReviewComments([
+        {
+          id: "rev-1",
+          token_preview: "a",
+          title: "Active",
+          has_passcode: false,
+          locked: false,
+          status: "active",
+          expires_at: null,
+          revoked_at: null,
+          created_at: "",
+          updated_at: "",
+          comment_count: 3,
+          unread_comment_count: 2,
+          asset_count: 0,
+        },
+        {
+          id: "rev-2",
+          token_preview: "b",
+          title: "Revoked",
+          has_passcode: false,
+          locked: false,
+          status: "revoked",
+          expires_at: null,
+          revoked_at: "2026-12-05T00:00:00Z",
+          created_at: "",
+          updated_at: "",
+          comment_count: 5,
+          unread_comment_count: 5,
+          asset_count: 0,
+        },
+      ]),
+    ).toBe(2);
+
+    let seenCalls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async (url, init) => {
+        const u = String(url);
+        if (u.endsWith("/api/v1/review-shares") && (!init?.method || init.method === "GET")) {
+          return jsonResp({
+            reviews: [
+              {
+                id: "rev-70",
+                token_preview: "70…xy",
+                title: "Platform Blueprint",
+                has_passcode: false,
+                locked: false,
+                status: "active",
+                expires_at: null,
+                revoked_at: null,
+                created_at: "2026-12-05T00:00:00Z",
+                updated_at: "2026-12-05T00:00:00Z",
+                comment_count: 1,
+                unread_comment_count: 1,
+                asset_count: 0,
+              },
+            ],
+          });
+        }
+        if (u.endsWith("/api/v1/review-shares/rev-70") && (!init?.method || init.method === "GET")) {
+          return jsonResp({
+            review: {
+              id: "rev-70",
+              token_preview: "70…xy",
+              title: "Platform Blueprint",
+              markdown: "# Title",
+              has_passcode: false,
+              locked: false,
+              status: "active",
+              expires_at: null,
+              revoked_at: null,
+              created_at: "2026-12-05T00:00:00Z",
+              updated_at: "2026-12-05T00:00:00Z",
+              comment_count: 1,
+              unread_comment_count: 1,
+              asset_count: 0,
+            },
+            assets: [],
+            invites: [],
+            section_titles: {
+              "sec-70": "Only Approved Core ETF",
+            },
+            comments: [
+              {
+                id: "c-70",
+                parent_id: null,
+                section_key: "sec-70",
+                author_name: "zyc",
+                body: "Hard to read",
+                created_at: "2026-12-05T10:25:00Z",
+              },
+            ],
+          });
+        }
+        if (u.endsWith("/api/v1/review-shares/rev-70/seen") && init?.method === "POST") {
+          seenCalls++;
+          return jsonResp({
+            review: {
+              id: "rev-70",
+              unread_comment_count: 0,
+            },
+          });
+        }
+        return jsonResp({});
+      }),
+    );
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(createElement(ReviewShareDialog, { onClose: () => {} }));
+    });
+    for (let i = 0; i < 4; i++) await act(async () => { await Promise.resolve(); });
+
+    expect(document.body.querySelector("[data-review-unread-badge]")?.textContent).toContain("1 unread");
+
+    await act(async () => {
+      Array.from(document.body.querySelectorAll("button")).find((b) => b.textContent === "Manage")!.click();
+    });
+    for (let i = 0; i < 4; i++) await act(async () => { await Promise.resolve(); });
+
+    expect(seenCalls).toBe(1);
+    expect(document.body.textContent).toContain("Section: Only Approved Core ETF");
+    expect(document.body.textContent).not.toContain("sec-70");
+
+    await act(async () => root.unmount());
+    container.remove();
   });
 });

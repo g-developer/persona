@@ -11,6 +11,7 @@ import {
   getReviewShare,
   listReviewInvites,
   listReviewShares,
+  markReviewShareSeen,
   revokeReviewInvite,
   revokeReviewShare,
   triggerReviewDigest,
@@ -21,6 +22,7 @@ import {
   type ReviewSnapshotDetail,
   type ReviewSnapshotSummary,
 } from "./review-client";
+import { refreshReviewsUnread, setReviewsUnreadCount, sumUnreadReviewComments } from "./review-unread";
 
 export interface ReviewDraftInput {
   markdown: string;
@@ -55,10 +57,26 @@ type Stage = "publish" | "created" | "list" | "detail";
 
 export default function ReviewShareDialog({
   draft,
+  initialReviewId,
   onClose,
 }: {
   draft?: ReviewDraftInput;
+  initialReviewId?: string;
   onClose: () => void;
+}) {
+  return <ReviewSharePanel draft={draft} initialReviewId={initialReviewId} onClose={onClose} />;
+}
+
+export function ReviewSharePanel({
+  draft,
+  initialReviewId,
+  onClose,
+  inline = false,
+}: {
+  draft?: ReviewDraftInput;
+  initialReviewId?: string;
+  onClose?: () => void;
+  inline?: boolean;
 }) {
   const [stage, setStage] = useState<Stage>(draft ? "publish" : "list");
   const [busy, setBusy] = useState(false);
@@ -84,6 +102,7 @@ export default function ReviewShareDialog({
     assets: ReviewAssetInfo[];
     comments: ReviewExternalComment[];
     invites: ReviewInviteSummary[];
+    sectionTitles: Record<string, string>;
   } | null>(null);
   const [confirmRevoke, setConfirmRevoke] = useState(false);
 
@@ -131,7 +150,11 @@ export default function ReviewShareDialog({
       const res = await listReviewShares(
         draft?.mid && draft?.sid ? { source_machine: draft.mid, source_session: draft.sid } : undefined,
       );
-      setReviews(res.reviews ?? []);
+      const list = res.reviews ?? [];
+      setReviews(list);
+      if (!draft?.mid && !draft?.sid) {
+        setReviewsUnreadCount(sumUnreadReviewComments(list));
+      }
     } catch {
       setError(label("error"));
     } finally {
@@ -139,13 +162,7 @@ export default function ReviewShareDialog({
     }
   }, [draft?.mid, draft?.sid]);
 
-  useEffect(() => {
-    if (stage === "list") {
-      void loadList();
-    }
-  }, [stage, loadList]);
-
-  const openDetail = async (id: string) => {
+  const openDetail = useCallback(async (id: string) => {
     setBusy(true);
     setError("");
     setDigestResult(null);
@@ -162,14 +179,40 @@ export default function ReviewShareDialog({
         assets: res.assets,
         comments: res.comments,
         invites,
+        sectionTitles: res.section_titles ?? {},
       });
       setStage("detail");
+      void markReviewShareSeen(id)
+        .then((seen) => {
+          setReviews((prev) =>
+            prev.map((r) => (r.id === id ? { ...r, ...seen.review, unread_comment_count: 0 } : r)),
+          );
+          setSelected((cur) =>
+            cur && cur.review.id === id
+              ? { ...cur, review: { ...cur.review, ...seen.review, unread_comment_count: 0 } }
+              : cur,
+          );
+          void refreshReviewsUnread();
+        })
+        .catch(() => {});
     } catch {
       setError(label("error"));
     } finally {
       setBusy(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    if (initialReviewId) {
+      void openDetail(initialReviewId);
+    }
+  }, [initialReviewId, openDetail]);
+
+  useEffect(() => {
+    if (stage === "list") {
+      void loadList();
+    }
+  }, [stage, loadList]);
 
   const readyAssets = useMemo(() => assets.filter((a) => a.status === "ready"), [assets]);
   const canPublish = Boolean(
@@ -321,49 +364,42 @@ export default function ReviewShareDialog({
   const rawBaseURL = knownCreatedURL || pastedBaseURL.trim();
   const effectiveBaseURL = rawBaseURL ? absoluteURL(rawBaseURL) : "";
 
-  return (
-    <>
-      <Dialog
-        open
-        onClose={() => { if (!busy) onClose(); }}
-        title={label("title")}
-        width={ShareSize.sheet}
-        footer={
-          <div className="share-buttons">
-            {stage === "detail" && (
-              <Button
-                onClick={() => {
-                  setSelected(null);
-                  setDigestResult(null);
-                  setStage("list");
-                }}
-                disabled={busy}
-              >
-                {label("back")}
-              </Button>
-            )}
-            {stage === "publish" && (
-              <Button tone="primary" onClick={() => void handlePublish()} disabled={!canPublish}>
-                {label("publish")}
-              </Button>
-            )}
-            <Button onClick={onClose} disabled={busy}>
-              {label("done")}
-            </Button>
-          </div>
-        }
-      >
-        <div className="share-stack">
-          {draft && stage !== "detail" && stage !== "created" && (
-            <div className="share-buttons">
-              <Button tone={stage === "publish" ? "primary" : "quiet"} onClick={() => setStage("publish")} disabled={busy}>
-                {label("publish_tab")}
-              </Button>
-              <Button tone={stage === "list" ? "primary" : "quiet"} onClick={() => setStage("list")} disabled={busy}>
-                {label("manage_tab")}
-              </Button>
-            </div>
-          )}
+  const bodyContent = (
+    <div className="share-stack">
+      {inline && stage === "detail" && (
+        <div className="share-buttons">
+          <Button
+            onClick={() => {
+              setSelected(null);
+              setDigestResult(null);
+              setStage("list");
+            }}
+            disabled={busy}
+          >
+            {label("back")}
+          </Button>
+          <Button onClick={() => selected && void openDetail(selected.review.id)} disabled={busy}>
+            {label("refresh")}
+          </Button>
+        </div>
+      )}
+      {inline && stage === "list" && (
+        <div className="share-buttons">
+          <Button onClick={() => void loadList()} disabled={busy}>
+            {label("refresh")}
+          </Button>
+        </div>
+      )}
+      {draft && stage !== "detail" && stage !== "created" && (
+        <div className="share-buttons">
+          <Button tone={stage === "publish" ? "primary" : "quiet"} onClick={() => setStage("publish")} disabled={busy}>
+            {label("publish_tab")}
+          </Button>
+          <Button tone={stage === "list" ? "primary" : "quiet"} onClick={() => setStage("list")} disabled={busy}>
+            {label("manage_tab")}
+          </Button>
+        </div>
+      )}
 
           {error && (
             <div role="alert" className="share-error share-text">
@@ -492,11 +528,21 @@ export default function ReviewShareDialog({
           {stage === "list" && (
             <section className="share-stack">
               {reviews.length === 0 && !busy && <p className="share-label">{label("empty_list")}</p>}
-              {reviews.map((rev) => (
+              {reviews.map((rev) => {
+                const unread = Math.max(0, Number(rev.unread_comment_count) || 0);
+                return (
                 <div key={rev.id} className="share-box share-row">
                   <div className="min-w-0 flex-1">
                     <div className="share-row">
                       <strong className="truncate">{rev.title}</strong>
+                      {unread > 0 && (
+                        <span
+                          className="rounded-full bg-status-needs/15 px-2 py-0.5 text-[11px] font-semibold text-status-needs tabular-nums"
+                          data-review-unread-badge
+                        >
+                          {label("unread_comments", { count: unread })}
+                        </span>
+                      )}
                       <span className="share-label">{statusText(rev.status)}</span>
                     </div>
                     <div className="share-label">
@@ -509,7 +555,8 @@ export default function ReviewShareDialog({
                     {label("view")}
                   </Button>
                 </div>
-              ))}
+                );
+              })}
             </section>
           )}
 
@@ -725,7 +772,9 @@ export default function ReviewShareDialog({
                 {selected.comments.length === 0 ? (
                   <p className="share-label">{label("comments_empty")}</p>
                 ) : (
-                  selected.comments.map((c) => (
+                  selected.comments.map((c) => {
+                    const secTitle = selected.sectionTitles[c.section_key];
+                    return (
                     <div key={c.id} className="share-box share-stack">
                       <div className="share-row">
                         <strong>{c.author_name}</strong>
@@ -737,7 +786,9 @@ export default function ReviewShareDialog({
                             {label("comment_via_invite", { label: c.invite_label })}
                           </span>
                         )}
-                        <span className="share-label">{c.section_key}</span>
+                        <span className="share-label" title={secTitle ? c.section_key : undefined}>
+                          {secTitle ? label("section_label", { section: secTitle }) : c.section_key}
+                        </span>
                         <span className="share-label">{formatTime(c.created_at)}</span>
                       </div>
                       {c.quote_text && (
@@ -750,13 +801,53 @@ export default function ReviewShareDialog({
                       )}
                       <div className="share-text">{c.body}</div>
                     </div>
-                  ))
+                    );
+                  })
                 )}
               </section>
             </div>
           )}
-        </div>
-      </Dialog>
+    </div>
+  );
+
+  return (
+    <>
+      {inline ? (
+        bodyContent
+      ) : (
+        <Dialog
+          open
+          onClose={() => { if (!busy && onClose) onClose(); }}
+          title={label("title")}
+          width={ShareSize.sheet}
+          footer={
+            <div className="share-buttons">
+              {stage === "detail" && (
+                <Button
+                  onClick={() => {
+                    setSelected(null);
+                    setDigestResult(null);
+                    setStage("list");
+                  }}
+                  disabled={busy}
+                >
+                  {label("back")}
+                </Button>
+              )}
+              {stage === "publish" && (
+                <Button tone="primary" onClick={() => void handlePublish()} disabled={!canPublish}>
+                  {label("publish")}
+                </Button>
+              )}
+              <Button onClick={onClose} disabled={busy}>
+                {label("done")}
+              </Button>
+            </div>
+          }
+        >
+          {bodyContent}
+        </Dialog>
+      )}
 
       {confirmRevoke && selected && (
         <Dialog

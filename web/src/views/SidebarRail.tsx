@@ -18,6 +18,7 @@ import { arrangePageList, railPageRuns } from "./SidebarPageList";
 import { requestDirectWaiting } from "../lib/direct-waiting";
 import { needsYouAutoOpen } from "../lib/needs-you-auto-open";
 import { useMainWaiting } from "./assistant/use-main-waiting";
+import { useReviewsUnread } from "../sharing/review-unread";
 import type { UIColor } from "../lib/extension-ui-v6";
 import { ShellLive } from "../core/ShellSlots";
 
@@ -84,6 +85,7 @@ export function SidebarRail({ route, onSearch, onNewAgent, hideCollapse = false,
   const st = main ? activityOf(main) : undefined;
   const mainWaiting = useMainWaiting(main);
   const pending = mainWaiting.count;
+  const reviewsUnread = useReviewsUnread();
   // `color`: a page's icon color (NavPage.color, #10822), kept under the pointer as well
   const link = (k: string, to: Route, label: string, icon: React.ReactNode, dot?: React.ReactNode, title?: string, color?: UIColor, after?: () => void) => {
     const active = activeKey === k;
@@ -161,6 +163,16 @@ export function SidebarRail({ route, onSearch, onNewAgent, hideCollapse = false,
         )}
         {moreMenu && <Menu anchor={moreMenu} onClose={() => setMoreMenu(null)} width={220} header={t("sidebar.more_pages")} items={morePagesMenu(more, activeKey)} />}
       </nav>
+      <div className="mt-1 flex flex-col items-center">
+        {link(
+          "reviews",
+          { name: "reviews" },
+          reviewsUnread ? `${t("review-sharing.nav_title")} ${reviewsUnread}` : t("review-sharing.nav_title"),
+          <Icon name="read" size={16} stroke={1.8} />,
+          reviewsUnread > 0 ? <span aria-hidden className="absolute top-1.5 right-1.5 size-2 rounded-full bg-status-needs ring-2 ring-canvas" /> : null,
+          reviewsUnread ? t("review-sharing.unread_badge_title", { count: reviewsUnread }) : t("review-sharing.nav_title"),
+        )}
+      </div>
       {/* what a module keeps live away from its page (a voice call, #20622) */}
       <ShellLive place="rail" />
       {/* a new Agent at the foot; the connection is the assistant's mark at the top, as in the open sidebar */}

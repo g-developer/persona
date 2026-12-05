@@ -4,6 +4,7 @@ export interface RenderedSection {
   sectionKey: string;
   element: HTMLElement;
   label: string;
+  indentLevel?: number;
 }
 
 export interface RenderOptions {
@@ -233,14 +234,42 @@ function isTableSeparator(line: string): boolean {
   return cells.length > 0 && cells.every((c) => /^:?-{3,}:?$/.test(c));
 }
 
+function leadingIndentCols(line: string): number {
+  let cols = 0;
+  for (let i = 0; i < line.length; i++) {
+    if (line[i] === " ") cols++;
+    else if (line[i] === "\t") cols += 4;
+    else break;
+  }
+  return cols;
+}
+
+function indentLevelFromCols(cols: number): number {
+  if (cols >= 4) return 2;
+  if (cols >= 2) return 1;
+  return 0;
+}
+
+function formatSectionLabel(el: HTMLElement, fallback: string): string {
+  const raw = (el.textContent ?? "").replace(/\s+/g, " ").trim() || fallback.replace(/\s+/g, " ").trim();
+  const chars = Array.from(raw);
+  if (chars.length <= 72) return raw;
+  return `${chars.slice(0, 71).join("").trimEnd()}…`;
+}
+
 export function renderReviewMarkdown(markdown: string, opts: RenderOptions): RenderedSection[] {
   const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
   const sections: RenderedSection[] = [];
   let idx = 0;
 
-  const pushSection = (el: HTMLElement, label: string) => {
+  const pushSection = (el: HTMLElement, label: string, indentLevel = 0) => {
     const key = `sec-${sections.length + 1}`;
-    sections.push({ sectionKey: key, element: el, label: label.slice(0, 80) });
+    sections.push({
+      sectionKey: key,
+      element: el,
+      label: formatSectionLabel(el, label),
+      ...(indentLevel > 0 ? { indentLevel } : {}),
+    });
   };
 
   while (idx < lines.length) {
@@ -252,6 +281,7 @@ export function renderReviewMarkdown(markdown: string, opts: RenderOptions): Ren
     }
 
     // Fenced code block
+    const blockIndent = indentLevelFromCols(leadingIndentCols(line));
     const fenceMatch = /^(`{3,}|~{3,})\s*([^\s`]*)/.exec(trimmed);
     if (fenceMatch) {
       const fence = fenceMatch[1];
@@ -272,7 +302,7 @@ export function renderReviewMarkdown(markdown: string, opts: RenderOptions): Ren
       if (lang) code.dataset.lang = lang;
       code.textContent = buf.join("\n");
       pre.appendChild(code);
-      pushSection(pre, lang ? `code (${lang})` : "code");
+      pushSection(pre, lang ? `code (${lang})` : "code", blockIndent);
       continue;
     }
 
@@ -345,7 +375,7 @@ export function renderReviewMarkdown(markdown: string, opts: RenderOptions): Ren
         idx++;
       }
       table.appendChild(tbody);
-      pushSection(table, headers.join(" | "));
+      pushSection(table, headers.join(" | "), blockIndent);
       continue;
     }
 
@@ -360,29 +390,47 @@ export function renderReviewMarkdown(markdown: string, opts: RenderOptions): Ren
       const p = document.createElement("p");
       appendInline(p, qLines.join("\n"), opts);
       bq.appendChild(p);
-      pushSection(bq, qLines[0] ?? "quote");
+      pushSection(bq, qLines[0] ?? "quote", blockIndent);
       continue;
     }
 
-    // Unordered or ordered list
+    // Unordered or ordered list (nested list lines stay in the same section block to preserve sec-N keys)
     const ulMatch = /^\s*[-*+]\s+(.*)$/.exec(line);
     const olMatch = /^\s*\d{1,9}[.)]\s+(.*)$/.exec(line);
     if (ulMatch || olMatch) {
       const ordered = Boolean(olMatch);
       const list = document.createElement(ordered ? "ol" : "ul");
+      const stack: { indent: number; list: HTMLElement; lastLi: HTMLLIElement | null }[] = [
+        { indent: leadingIndentCols(line), list, lastLi: null },
+      ];
       let firstText = "";
       while (idx < lines.length) {
-        const m = ordered
-          ? /^\s*\d{1,9}[.)]\s+(.*)$/.exec(lines[idx])
-          : /^\s*[-*+]\s+(.*)$/.exec(lines[idx]);
+        const curLine = lines[idx];
+        const mUl = /^\s*[-*+]\s+(.*)$/.exec(curLine);
+        const mOl = /^\s*\d{1,9}[.)]\s+(.*)$/.exec(curLine);
+        const curOrdered = Boolean(mOl);
+        const m = ordered ? (mOl || mUl) : (mUl || mOl);
         if (!m) break;
+        const cols = leadingIndentCols(curLine);
+        if (stack.length === 1 && cols <= stack[0].indent && curOrdered !== ordered) break;
         if (!firstText) firstText = m[1];
+        while (stack.length > 1 && cols < stack[stack.length - 1].indent) {
+          stack.pop();
+        }
+        let frame = stack[stack.length - 1];
+        if (cols >= frame.indent + 2 && frame.lastLi) {
+          const nested = document.createElement(curOrdered ? "ol" : "ul");
+          frame.lastLi.appendChild(nested);
+          frame = { indent: cols, list: nested, lastLi: null };
+          stack.push(frame);
+        }
         const li = document.createElement("li");
         appendInline(li, m[1], opts);
-        list.appendChild(li);
+        frame.list.appendChild(li);
+        frame.lastLi = li;
         idx++;
       }
-      pushSection(list, firstText || "list");
+      pushSection(list, firstText || "list", blockIndent);
       continue;
     }
 
@@ -409,7 +457,7 @@ export function renderReviewMarkdown(markdown: string, opts: RenderOptions): Ren
     }
     const p = document.createElement("p");
     appendInline(p, pLines.join(" "), opts);
-    pushSection(p, pLines.join(" "));
+    pushSection(p, pLines.join(" "), blockIndent);
   }
 
   return sections;

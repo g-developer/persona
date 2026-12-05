@@ -83,6 +83,7 @@ func (m *memReviewStore) ListReviewSnapshots(_ context.Context, sourceMachine, s
 		}
 		cp := *s
 		cp.CommentCount = len(m.comments[s.ID])
+		cp.UnreadCommentCount = m.unreadLocked(s)
 		cp.AssetCount = len(m.assets[s.ID])
 		out = append(out, cp)
 	}
@@ -114,7 +115,18 @@ func (m *memReviewStore) ReviewSnapshotByID(_ context.Context, id string) (*db.R
 	comments := append([]db.ReviewComment(nil), m.comments[id]...)
 	cp.AssetCount = len(assets)
 	cp.CommentCount = len(comments)
+	cp.UnreadCommentCount = m.unreadLocked(s)
 	return &cp, assets, comments, nil
+}
+
+func (m *memReviewStore) unreadLocked(s *db.ReviewSnapshot) int {
+	n := 0
+	for _, c := range m.comments[s.ID] {
+		if s.OwnerSeenAt == nil || c.CreatedAt.After(*s.OwnerSeenAt) {
+			n++
+		}
+	}
+	return n
 }
 
 func (m *memReviewStore) ReviewSnapshotByTokenHash(_ context.Context, tokenHash string) (*db.ReviewSnapshot, error) {
@@ -430,6 +442,27 @@ func (m *memReviewStore) MarkReviewCommentsDigested(_ context.Context, commentID
 		}
 	}
 	return nil
+}
+
+func (m *memReviewStore) MarkReviewSnapshotSeen(_ context.Context, id string, at time.Time) (*db.ReviewSnapshot, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.snapshots[id]
+	if !ok {
+		return nil, db.ErrReviewNotFound
+	}
+	if at.IsZero() {
+		at = time.Now().UTC()
+	}
+	u := at.UTC()
+	if s.OwnerSeenAt == nil || u.After(*s.OwnerSeenAt) {
+		s.OwnerSeenAt = &u
+	}
+	cp := *s
+	cp.CommentCount = len(m.comments[id])
+	cp.UnreadCommentCount = m.unreadLocked(s)
+	cp.AssetCount = len(m.assets[id])
+	return &cp, nil
 }
 
 type fakeReviewHubStore struct {
@@ -1505,5 +1538,161 @@ func TestAssistantAppReviewsBridge(t *testing.T) {
 		if strings.Contains(string(rawGetSec), forbidden) {
 			t.Fatalf("reviews.get leaked %q in JSON: %s", forbidden, string(rawGetSec))
 		}
+	}
+}
+
+func TestReviewSectionLabelsSeenAndPersistentEcho(t *testing.T) {
+	md := strings.Join([]string{
+		"# Title Header",
+		"",
+		"Only approved **Core ETF** & `Public Fund` assets allowed here.",
+		"",
+		"- Outer bullet",
+		"  - Inner bullet",
+		"",
+		"| Range | Rule |",
+		"| --- | --- |",
+		"| a | b |",
+	}, "\n")
+
+	labels := reviewSectionLabels(md)
+	if labels["sec-1"] != "Title Header" {
+		t.Fatalf("sec-1 = %q, want Title Header", labels["sec-1"])
+	}
+	if strings.Contains(labels["sec-2"], "**") || strings.Contains(labels["sec-2"], "`") || !strings.Contains(labels["sec-2"], "Core ETF") {
+		t.Fatalf("sec-2 label leaked markdown or missed text: %q", labels["sec-2"])
+	}
+	if labels["sec-3"] != "Outer bullet" {
+		t.Fatalf("sec-3 = %q, want Outer bullet", labels["sec-3"])
+	}
+	if labels["sec-4"] != "Range | Rule" {
+		t.Fatalf("sec-4 = %q, want Range | Rule", labels["sec-4"])
+	}
+
+	h, mem, handler := newTestReviewHub(t)
+	h.store = &fakeReviewHubStore{Store: newPairStore(), memReviewStore: mem}
+	h.push = newPusher(t.TempDir(), nil, t.Logf)
+	disablePushGradingForTest(t, h.push)
+	wsClient := &client{device: "phone", out: make(chan []byte, 8), meta: clientMeta{features: map[string]bool{"ws_notify": true}}}
+	h.clients = map[*client]struct{}{wsClient: {}}
+
+	mgr, _ := connectInboxManager(t, h)
+	var gotQuiet assistantwire.HTTPRequest
+	mgr.http = func(_ context.Context, r assistantwire.HTTPRequest) (any, error) {
+		gotQuiet = r
+		return assistantwire.HTTPResponse{Status: http.StatusAccepted, Body: json.RawMessage(`{"kept":true}`)}, nil
+	}
+
+	snapID, rawToken := createTestReviewSnapshot(t, h, handler, map[string]any{
+		"title":          "Blueprint v3.1",
+		"markdown":       md,
+		"source_machine": "m-1",
+		"source_session": "conv-blueprint",
+		"confirmed":      true,
+	})
+	h.devices.assign = map[string]string{"m-1": assistantwire.AssistantID}
+
+	commentReqBody, _ := json.Marshal(map[string]any{
+		"section_key":  "sec-2",
+		"display_name": "zyc",
+		"quote_text":   "Core ETF",
+		"body":         "Layout needs work",
+	})
+	cr := httptest.NewRequest(http.MethodPost, "https://hub.example.test/api/public/reviews/"+rawToken+"/comments", bytes.NewReader(commentReqBody))
+	cr.RemoteAddr = "198.51.100.41:1234"
+	cr.Header.Set("Content-Type", "application/json")
+	cw := httptest.NewRecorder()
+	handler.ServeHTTP(cw, cr)
+	if cw.Code != http.StatusCreated {
+		t.Fatalf("comment failed: %d %s", cw.Code, cw.Body.String())
+	}
+
+	// Unread count should reflect 1 unseen comment
+	listReq := httptest.NewRequest(http.MethodGet, "https://hub.example.test/api/v1/review-shares", nil)
+	listReq.RemoteAddr = "127.0.0.1:1234"
+	listReq.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+	lw := httptest.NewRecorder()
+	handler.ServeHTTP(lw, listReq)
+	var listResp struct {
+		Reviews []struct {
+			ID                 string `json:"id"`
+			UnreadCommentCount int    `json:"unread_comment_count"`
+		} `json:"reviews"`
+	}
+	_ = json.Unmarshal(lw.Body.Bytes(), &listResp)
+	if len(listResp.Reviews) != 1 || listResp.Reviews[0].UnreadCommentCount != 1 {
+		t.Fatalf("expected unread_comment_count=1, got %+v", listResp.Reviews)
+	}
+
+	// Owner detail returns section_titles map
+	detailReq := httptest.NewRequest(http.MethodGet, "https://hub.example.test/api/v1/review-shares/"+snapID, nil)
+	detailReq.RemoteAddr = "127.0.0.1:1234"
+	detailReq.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+	dw := httptest.NewRecorder()
+	handler.ServeHTTP(dw, detailReq)
+	var detailResp struct {
+		SectionTitles map[string]string `json:"section_titles"`
+	}
+	_ = json.Unmarshal(dw.Body.Bytes(), &detailResp)
+	if !strings.Contains(detailResp.SectionTitles["sec-2"], "Core ETF") {
+		t.Fatalf("missing section_titles[sec-2]: %+v", detailResp.SectionTitles)
+	}
+
+	// Digest flush carries link, mapped section label (not raw sec-2), Inbox echo & quiet message
+	mem.mu.Lock()
+	mem.comments[snapID][0].CreatedAt = time.Now().UTC().Add(-time.Minute)
+	mem.mu.Unlock()
+	if n, err := h.flushReviewDigests(context.Background(), 15*time.Second); err != nil || n != 1 {
+		t.Fatalf("expected 1 digested, got %d, %v", n, err)
+	}
+
+	select {
+	case raw := <-wsClient.out:
+		var msg map[string]any
+		_ = json.Unmarshal(raw, &msg)
+		if msg["link"] != "/reviews/"+snapID {
+			t.Fatalf("expected ws_notify link=/reviews/%s, got %v", snapID, msg["link"])
+		}
+		if bodyStr, _ := msg["body"].(string); !strings.Contains(bodyStr, "Core ETF") || strings.Contains(bodyStr, "sec-2") {
+			t.Fatalf("expected readable section label in digest body, got %q", bodyStr)
+		}
+	default:
+		t.Fatal("expected ws_notify message")
+	}
+
+	mgr.mu.Lock()
+	var gotInbox assistantwire.InboxRound
+	if len(mgr.rounds) == 1 {
+		gotInbox = mgr.rounds[0]
+	}
+	mgr.mu.Unlock()
+	if !gotInbox.Replay || len(gotInbox.Sources) != 1 || gotInbox.Sources[0].ID != "review" || len(gotInbox.Sources[0].Things) != 1 {
+		t.Fatalf("expected replay InboxCollected for review, got %+v", gotInbox)
+	}
+	thing := gotInbox.Sources[0].Things[0]
+	if thing.URL != "/reviews/"+snapID || !strings.Contains(thing.Context, "Layout needs work") || !strings.Contains(thing.Context, "Core ETF") {
+		t.Fatalf("unexpected inbox thing: %+v", thing)
+	}
+	if gotQuiet.Method != http.MethodPost || !strings.Contains(gotQuiet.Path, "/api/v1/assistant/conversations/conv-blueprint/quiet-messages") {
+		t.Fatalf("expected quiet-messages post to originating session, got %+v", gotQuiet)
+	}
+
+	// Mark seen resets unread_comment_count to 0
+	seenReq := httptest.NewRequest(http.MethodPost, "https://hub.example.test/api/v1/review-shares/"+snapID+"/seen", nil)
+	seenReq.RemoteAddr = "127.0.0.1:1234"
+	seenReq.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+	sw := httptest.NewRecorder()
+	handler.ServeHTTP(sw, seenReq)
+	if sw.Code != http.StatusOK {
+		t.Fatalf("mark seen failed: %d %s", sw.Code, sw.Body.String())
+	}
+	var seenResp struct {
+		Review struct {
+			UnreadCommentCount int `json:"unread_comment_count"`
+		} `json:"review"`
+	}
+	_ = json.Unmarshal(sw.Body.Bytes(), &seenResp)
+	if seenResp.Review.UnreadCommentCount != 0 {
+		t.Fatalf("expected unread_comment_count=0 after seen, got %+v", seenResp.Review)
 	}
 }

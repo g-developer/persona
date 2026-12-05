@@ -72,5 +72,10 @@
   "send_digest": "Send digest now",
   "digest_sending": "Sending digest…",
   "digest_sent": "Digest notified: {digested} new comment(s) summarized ({total} total).",
-  "digest_prepared": "Digest summary updated ({digested} new / {total} total); notification not pushed."
+  "digest_prepared": "Digest summary updated ({digested} new / {total} total); notification not pushed.",
+  "nav_title": "External Reviews",
+  "unread_comments": "{count} unread",
+  "unread_badge_title": "{count} unread external review comment(s)",
+  "section_label": "Section: {section}",
+  "assistant_entry_desc": "View all published review snapshots, unread feedback, and invites."
 }

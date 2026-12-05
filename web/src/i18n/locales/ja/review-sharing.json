@@ -72,5 +72,10 @@
   "send_digest": "今すぐダイジェスト通知を送信",
   "digest_sending": "ダイジェストを送信中…",
   "digest_sent": "ダイジェスト通知を送信しました：新規 {digested} 件を集約（合計 {total} 件）。",
-  "digest_prepared": "ダイジェストを生成しました（新規 {digested} 件 / 合計 {total} 件・通知未送信）。"
+  "digest_prepared": "ダイジェストを生成しました（新規 {digested} 件 / 合計 {total} 件・通知未送信）。",
+  "nav_title": "外部レビュー",
+  "unread_comments": "{count} 件未読",
+  "unread_badge_title": "未読の外部レビューコメント {count} 件",
+  "section_label": "セクション：{section}",
+  "assistant_entry_desc": "公開中の静的スナップショット・未読コメント・招待リンクを管理します。"
 }

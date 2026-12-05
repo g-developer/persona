@@ -966,6 +966,7 @@ push.grading         POST /api/v1/push/grading/preview
 -                    POST /api/v1/review-shares
 -                    POST /api/v1/review-shares/{id}/digest
 -                    POST /api/v1/review-shares/{id}/invites
+-                    POST /api/v1/review-shares/{id}/seen
 -                    POST /api/v1/saved-agent-searches
 agents.control       POST /api/v1/sessions
 -                    POST /api/v1/sessions/{mid}/{sid}/agent-messages
