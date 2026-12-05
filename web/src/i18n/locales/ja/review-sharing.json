@@ -77,5 +77,12 @@
   "unread_comments": "{count} 件未読",
   "unread_badge_title": "未読の外部レビューコメント {count} 件",
   "section_label": "セクション：{section}",
-  "assistant_entry_desc": "公開中の静的スナップショット・未読コメント・招待リンクを管理します。"
+  "assistant_entry_desc": "公開中の静的スナップショット・未読コメント・招待リンクを管理します。",
+  "file_comments_action": "外部コメント ({count})",
+  "file_banner_title": "外部スナップショットコメント",
+  "file_banner_summary": "外部コメント {count} 件",
+  "file_banner_unread": "{count} 件未読",
+  "file_banner_expand": "コメントを見る",
+  "file_banner_collapse": "閉じる",
+  "file_banner_manage": "管理・招待"
 }

@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n, t } from "../../i18n";
 import { setToken } from "../../lib/api";
+import { resetReviewsUnreadForTest } from "../../sharing/review-unread";
 import type { FileContent } from "../../lib/files";
 import { FileView } from "./files/FileView";
 
@@ -69,6 +70,7 @@ afterEach(async () => {
   host.remove();
   document.body.innerHTML = "";
   setToken("");
+  resetReviewsUnreadForTest();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   await initI18n("zh-Hans");
@@ -192,6 +194,7 @@ describe("FileView external review snapshot button", () => {
       markdown: mdText,
       source_machine: "m1",
       source_session: "s1",
+      source_item_id: mdPath,
       confirmed: true,
     });
     expect(postedBodies[0].assets).toEqual([
@@ -291,5 +294,126 @@ describe("FileView external review snapshot button", () => {
       await flush();
       expect(publishButton(host), c.path).toBeUndefined();
     }
+  });
+
+  it("surfaces matching external review comments in FileView toolbar and inline banner", async () => {
+    const mdPath = "/Users/g_developer/.persona/assistant/meridian-design/product/functional_blueprint_v3_1.md";
+    const mdText = "# 功能蓝图 v3.1\n\n核心内容。\n";
+    let seenCalls = 0;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async (input, init) => {
+        const u = new URL(String(input), "https://hub.invalid");
+        if (u.pathname === "/api/v1/machines/m1/file") {
+          return jsonResp({
+            path: mdPath,
+            name: "functional_blueprint_v3_1.md",
+            size: mdText.length,
+            mime: "text/markdown",
+            text: mdText,
+            next: 0,
+            revision: "r1",
+            truncated: false,
+            is_dir: false,
+          } satisfies FileContent);
+        }
+        if (u.pathname === "/api/v1/review-shares" && (!init?.method || init.method === "GET")) {
+          return jsonResp({
+            reviews: [
+              {
+                id: "f835",
+                token_preview: "ZYE…NcQ",
+                title: "功能蓝图 v3.1",
+                source_machine: "m1",
+                source_session: "",
+                source_item_id: "",
+                has_passcode: false,
+                locked: false,
+                status: "active",
+                expires_at: null,
+                revoked_at: null,
+                created_at: "2026-12-05T02:23:02Z",
+                updated_at: "2026-12-05T02:23:02Z",
+                comment_count: 1,
+                unread_comment_count: 1,
+                asset_count: 0,
+              },
+            ],
+          });
+        }
+        if (u.pathname === "/api/v1/review-shares/f835" && (!init?.method || init.method === "GET")) {
+          return jsonResp({
+            review: {
+              id: "f835",
+              token_preview: "ZYE…NcQ",
+              title: "功能蓝图 v3.1",
+              markdown: mdText,
+              source_machine: "m1",
+              has_passcode: false,
+              locked: false,
+              status: "active",
+              expires_at: null,
+              revoked_at: null,
+              created_at: "2026-12-05T02:23:02Z",
+              updated_at: "2026-12-05T02:23:02Z",
+              comment_count: 1,
+              unread_comment_count: 1,
+              asset_count: 0,
+            },
+            assets: [],
+            invites: [],
+            section_titles: {
+              "sec-2": "核心内容",
+            },
+            comments: [
+              {
+                id: "c-1",
+                parent_id: null,
+                section_key: "sec-2",
+                author_name: "zyc",
+                body: "排版需要优化",
+                quote_text: "核心内容",
+                created_at: "2026-12-05T10:25:00Z",
+              },
+            ],
+          });
+        }
+        if (u.pathname === "/api/v1/review-shares/f835/seen" && init?.method === "POST") {
+          seenCalls++;
+          return jsonResp({ review: { id: "f835", unread_comment_count: 0 } });
+        }
+        return jsonResp({});
+      }),
+    );
+
+    await act(async () =>
+      root.render(
+        <FileView mid="m1" sid="s1" path={mdPath} cwd="/work" onClose={() => {}} onOpenPath={() => {}} />,
+      ),
+    );
+    await waitFor(() => Boolean(host.querySelector("[data-file-external-reviews]")));
+
+    expect(host.querySelector("[data-file-external-unread]")?.textContent).toContain("1 unread");
+    const toolbarBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
+      b.textContent?.includes(t("review-sharing.file_comments_action", { count: 1 })),
+    );
+    expect(toolbarBtn).toBeTruthy();
+
+    const expandBtn = [...host.querySelectorAll<HTMLButtonElement>("[data-file-external-reviews] button")].find(
+      (b) => b.textContent?.trim() === t("review-sharing.file_banner_expand"),
+    )!;
+    await act(async () => expandBtn.click());
+    await waitFor(() => Boolean(host.querySelector("[data-file-external-comment]")));
+
+    const commentCard = host.querySelector("[data-file-external-comment]")!;
+    expect(commentCard.textContent).toContain("zyc");
+    expect(commentCard.textContent).toContain("核心内容");
+    expect(commentCard.textContent).toContain("排版需要优化");
+    expect(seenCalls).toBe(1);
+
+    await act(async () => toolbarBtn!.click());
+    await waitFor(() => Boolean(document.body.querySelector('[role="dialog"]')));
+    expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain("排版需要优化");
   });
 });

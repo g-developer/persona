@@ -5,6 +5,7 @@ import { listReviewShares, type ReviewSnapshotSummary } from "./review-client";
 const POLL_MS = 45_000;
 
 let unreadTotal = 0;
+let cachedReviews: ReviewSnapshotSummary[] = [];
 let listeners = new Set<() => void>();
 let inFlight: Promise<void> | null = null;
 let mountCount = 0;
@@ -31,22 +32,33 @@ export function setReviewsUnreadCount(next: number) {
   notifyListeners();
 }
 
+export function setReviewSnapshotsCache(reviews: ReviewSnapshotSummary[]) {
+  cachedReviews = reviews;
+  unreadTotal = sumUnreadReviewComments(reviews);
+  notifyListeners();
+}
+
 export function resetReviewsUnreadForTest() {
   unreadTotal = 0;
+  cachedReviews = [];
   inFlight = null;
   notifyListeners();
 }
 
 export async function refreshReviewsUnread(): Promise<void> {
   if (!getToken()) {
-    setReviewsUnreadCount(0);
+    if (unreadTotal !== 0 || cachedReviews.length > 0) {
+      cachedReviews = [];
+      unreadTotal = 0;
+      notifyListeners();
+    }
     return;
   }
   if (inFlight) return inFlight;
   inFlight = listReviewShares()
     .then((res) => {
       if (Array.isArray(res?.reviews)) {
-        setReviewsUnreadCount(sumUnreadReviewComments(res.reviews));
+        setReviewSnapshotsCache(res.reviews);
       }
     })
     .catch(() => {
@@ -58,24 +70,54 @@ export async function refreshReviewsUnread(): Promise<void> {
   return inFlight;
 }
 
+export function matchReviewSnapshotForFile(
+  reviews: readonly ReviewSnapshotSummary[],
+  opts: { mid?: string; path?: string; markdownTitle?: string },
+): ReviewSnapshotSummary | null {
+  if (!Array.isArray(reviews) || reviews.length === 0) return null;
+  const path = opts.path?.trim() ?? "";
+  const mid = opts.mid?.trim() ?? "";
+  const title = opts.markdownTitle?.trim() ?? "";
+  let best: { item: ReviewSnapshotSummary; score: number } | null = null;
+  for (const r of reviews) {
+    if (r.status === "revoked") continue;
+    const sameItem = Boolean(path && r.source_item_id && r.source_item_id === path);
+    const sameTitle = Boolean(title && r.title === title);
+    if (!sameItem && !sameTitle) continue;
+    const sameMachine = Boolean(!mid || !r.source_machine || r.source_machine === mid);
+    const score = (sameItem ? 1000 : 100) + (sameMachine ? 200 : 0);
+    if (!best) {
+      best = { item: r, score };
+      continue;
+    }
+    if (score !== best.score) {
+      if (score > best.score) best = { item: r, score };
+      continue;
+    }
+    const unreadDiff = (Number(r.unread_comment_count) || 0) - (Number(best.item.unread_comment_count) || 0);
+    if (unreadDiff !== 0) {
+      if (unreadDiff > 0) best = { item: r, score };
+      continue;
+    }
+    const countDiff = (r.comment_count || 0) - (best.item.comment_count || 0);
+    if (countDiff !== 0) {
+      if (countDiff > 0) best = { item: r, score };
+      continue;
+    }
+    if (r.created_at > best.item.created_at) {
+      best = { item: r, score };
+    }
+  }
+  return best?.item ?? null;
+}
+
 function handleVisibilityOrFocus() {
   if (typeof document === "undefined" || document.visibilityState !== "hidden") {
     void refreshReviewsUnread();
   }
 }
 
-export function useReviewsUnread(): number {
-  const count = useSyncExternalStore(
-    (cb) => {
-      listeners.add(cb);
-      return () => {
-        listeners.delete(cb);
-      };
-    },
-    () => unreadTotal,
-    () => 0,
-  );
-
+function useReviewLifecycle() {
   useEffect(() => {
     mountCount++;
     if (mountCount === 1) {
@@ -108,6 +150,36 @@ export function useReviewsUnread(): number {
       }
     };
   }, []);
+}
 
+export function useReviewsUnread(): number {
+  const count = useSyncExternalStore(
+    (cb) => {
+      listeners.add(cb);
+      return () => {
+        listeners.delete(cb);
+      };
+    },
+    () => unreadTotal,
+    () => 0,
+  );
+  useReviewLifecycle();
   return count;
+}
+
+const EMPTY_REVIEWS: ReviewSnapshotSummary[] = [];
+
+export function useReviewSnapshots(): ReviewSnapshotSummary[] {
+  const list = useSyncExternalStore(
+    (cb) => {
+      listeners.add(cb);
+      return () => {
+        listeners.delete(cb);
+      };
+    },
+    () => cachedReviews,
+    () => EMPTY_REVIEWS,
+  );
+  useReviewLifecycle();
+  return list;
 }

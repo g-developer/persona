@@ -77,5 +77,12 @@
   "unread_comments": "{count} unread",
   "unread_badge_title": "{count} unread external review comment(s)",
   "section_label": "Section: {section}",
-  "assistant_entry_desc": "View all published review snapshots, unread feedback, and invites."
+  "assistant_entry_desc": "View all published review snapshots, unread feedback, and invites.",
+  "file_comments_action": "External comments ({count})",
+  "file_banner_title": "External Review Comments",
+  "file_banner_summary": "{count} external comment(s)",
+  "file_banner_unread": "{count} unread",
+  "file_banner_expand": "View comments",
+  "file_banner_collapse": "Hide",
+  "file_banner_manage": "Manage & invites"
 }
