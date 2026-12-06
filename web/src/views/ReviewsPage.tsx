@@ -160,6 +160,8 @@ export function ReviewsPage({
   const detailReqRef = useRef(0);
   const selectedIdRef = useRef(selectedId);
   selectedIdRef.current = selectedId;
+  const detailRef = useRef(detail);
+  detailRef.current = detail;
 
   const loadList = useCallback(async () => {
     setListBusy(true);
@@ -324,8 +326,18 @@ export function ReviewsPage({
   }, [detail]);
 
   const handleCommentAdded = (targetId: string, c: ReviewExternalComment) => {
+    const existingDetail = detailRef.current;
+    const dupInDetail =
+      existingDetail?.review.id === targetId &&
+      existingDetail.comments.some((item) => item.id === c.id);
     setDetail((cur) => {
       if (!cur || cur.review.id !== targetId) return cur;
+      if (cur.comments.some((item) => item.id === c.id)) {
+        return {
+          ...cur,
+          comments: cur.comments.map((item) => (item.id === c.id ? { ...item, ...c } : item)),
+        };
+      }
       return {
         ...cur,
         comments: [...cur.comments, c],
@@ -333,7 +345,13 @@ export function ReviewsPage({
       };
     });
     setReviews((prev) =>
-      prev.map((r) => (r.id === targetId ? { ...r, comment_count: r.comment_count + 1 } : r)),
+      prev.map((r) => {
+        if (r.id !== targetId) return r;
+        if (dupInDetail && existingDetail) {
+          return { ...r, comment_count: Math.max(r.comment_count, existingDetail.review.comment_count) };
+        }
+        return { ...r, comment_count: r.comment_count + 1 };
+      }),
     );
   };
 
@@ -351,10 +369,11 @@ export function ReviewsPage({
           else resolvedCnt++;
         }
       }
+      const nextEvents = ev && !cur.events.some((e) => e.id === ev.id) ? [...cur.events, ev] : cur.events;
       return {
         ...cur,
         comments: nextComments,
-        events: ev ? [...cur.events, ev] : cur.events,
+        events: nextEvents,
         review: { ...cur.review, open_comment_count: openCnt, resolved_comment_count: resolvedCnt },
       };
     });

@@ -524,4 +524,127 @@ describe("ReviewsPage Review Center Workspace", () => {
     expect(host.textContent).not.toContain("Doc A");
     expect(seenCalls).toEqual(["/api/v1/review-shares/rev_b/seen"]);
   });
+
+  it("deduplicates same-snapshot comments by ID when a reply resolves after switching back to an already-refetched snapshot", async () => {
+    let resolveReply!: (res: Response) => void;
+    let detailFetchCount = 0;
+
+    const summaryA = {
+      id: "rev_same",
+      token_preview: "SAM…111",
+      title: "Same Snap",
+      source_machine: "m1",
+      source_session: "s1",
+      source_item_id: "/same.md",
+      has_passcode: false,
+      locked: false,
+      status: "active",
+      expires_at: null,
+      revoked_at: null,
+      created_at: "2026-12-05T02:00:00Z",
+      updated_at: "2026-12-05T02:00:00Z",
+      comment_count: 1,
+      unread_comment_count: 0,
+      open_comment_count: 1,
+      resolved_comment_count: 0,
+      asset_count: 0,
+    };
+    const rootComment = {
+      id: "c_root",
+      snapshot_id: "rev_same",
+      section_key: "sec-1",
+      quote_text: "hello",
+      body: "Original comment",
+      author_name: "Alice",
+      author_role: "reviewer",
+      resolution_status: "open",
+      created_at: "2026-12-05T02:01:00Z",
+    };
+    const replyComment = {
+      id: "c_reply_late",
+      snapshot_id: "rev_same",
+      parent_id: "c_root",
+      body: "Persisted reply body",
+      author_name: "Owner",
+      author_role: "owner",
+      created_at: "2026-12-05T02:02:00Z",
+    };
+    const summaryB = { ...summaryA, id: "rev_other", title: "Other Snap", comment_count: 0, open_comment_count: 0 };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async (input, init) => {
+        const u = new URL(String(input), "https://hub.invalid");
+        if (u.pathname === "/api/v1/review-shares" && (!init?.method || init.method === "GET")) {
+          return jsonResp({ reviews: [summaryA, summaryB] });
+        }
+        if (u.pathname === "/api/v1/review-shares/rev_same" && (!init?.method || init.method === "GET")) {
+          detailFetchCount++;
+          const alreadyLoadedReply = detailFetchCount >= 2;
+          return jsonResp({
+            review: { ...summaryA, markdown: "# Doc Same", comment_count: alreadyLoadedReply ? 2 : 1 },
+            assets: [],
+            invites: [],
+            section_titles: { "sec-1": "Sec 1" },
+            comments: alreadyLoadedReply ? [rootComment, replyComment] : [rootComment],
+            events: [],
+          });
+        }
+        if (u.pathname === "/api/v1/review-shares/rev_other" && (!init?.method || init.method === "GET")) {
+          return jsonResp({
+            review: { ...summaryB, markdown: "# Doc Other" },
+            assets: [],
+            invites: [],
+            section_titles: {},
+            comments: [],
+            events: [],
+          });
+        }
+        if (u.pathname === "/api/v1/review-shares/rev_same/comments" && init?.method === "POST") {
+          return new Promise<Response>((r) => {
+            resolveReply = r;
+          });
+        }
+        if (u.pathname.endsWith("/seen") && init?.method === "POST") {
+          return jsonResp({ review: { id: u.pathname.split("/")[4], unread_comment_count: 0 } });
+        }
+        return jsonResp({});
+      }),
+    );
+
+    await act(async () => root.render(<ReviewsPage selectedId="rev_same" onToggleSidebar={() => {}} />));
+    await waitFor(() => host.textContent?.includes("Original comment") ?? false);
+
+    // Start a reply on rev_same without resolving yet
+    const replyBtn = [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === t("review-sharing.reply_action"));
+    expect(replyBtn).toBeTruthy();
+    await act(async () => replyBtn!.click());
+    const ta = host.querySelector("textarea") as HTMLTextAreaElement;
+    expect(ta).toBeTruthy();
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+      setter?.call(ta, "Persisted reply body");
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const sendBtn = [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === t("review-sharing.reply_submit"));
+    expect(sendBtn).toBeTruthy();
+    await act(async () => sendBtn!.click());
+    await waitFor(() => typeof resolveReply === "function");
+
+    // Switch to another snapshot and back; GET rev_same already returns replyComment
+    await act(async () => root.render(<ReviewsPage selectedId="rev_other" onToggleSidebar={() => {}} />));
+    await waitFor(() => host.textContent?.includes("Doc Other") ?? false);
+    await act(async () => root.render(<ReviewsPage selectedId="rev_same" onToggleSidebar={() => {}} />));
+    await waitFor(() => host.textContent?.includes("Persisted reply body") ?? false);
+
+    // Late POST response arrives for the already-fetched reply
+    await act(async () => {
+      resolveReply(jsonResp({ comment: replyComment }));
+      await Promise.resolve();
+    });
+    await flush();
+
+    const matches = host.textContent?.match(/Persisted reply body/g) ?? [];
+    expect(matches).toHaveLength(1);
+  });
 });

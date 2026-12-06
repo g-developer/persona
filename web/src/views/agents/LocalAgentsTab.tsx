@@ -53,7 +53,7 @@ import { FoldScope, useFolded } from "../../lib/use-folded";
 import { useWorkspaceCatalog } from "../../lib/workspace-catalog";
 import { cx, Menu, useMenu, useNow, type MenuItem } from "../../ui/atoms";
 import { Icon, type IconName } from "../../ui/icons";
-import { ListError } from "../../ui/ListError";
+import { ListError, ListLoading } from "../../ui/ListError";
 import type { MenuAt } from "../../ui/menu-model";
 import { StateTally, StatusMark } from "../../ui/StatusMark";
 import { AgentRowMenu, MarkSeenDialog as MarkSeenDialogContent, NodeMenu, SpaceMenu } from "../AgentMenus";
@@ -357,7 +357,7 @@ function HighlightsAgentsBlock({
                 onUnsupported={onUnsupported}
               />
             ) : (
-              <div className="px-2 py-1.5 text-label text-ink-3">{t("sidebar.loading")}</div>
+              <ListLoading className="py-1.5 text-label" />
             )}
           </div>
         </FoldScope.Provider>
@@ -836,7 +836,7 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
         ? <ListError text={t("pageboundary.chunk_title")} action={t("pageboundary.reload")} onRetry={reloadPage} />
         : <ListError text={agentsReadFailed(agentRepos.error.message)} onRetry={agentRepos.retry} />
     )
-    : (shownGrouping === "repo" && !chatList && !agentRepos.mod) || (!loaded && every.length === 0) ? <p className="px-2 py-1 text-[12px] text-ink-3">{t("sidebar.loading")}</p>
+    : (shownGrouping === "repo" && !chatList && !agentRepos.mod) || (!loaded && every.length === 0) ? <ListLoading className="py-1" />
     : null;
   const repoMachines = useMemo(() => {
     if (shownGrouping !== "repo" || !agentRepos.mod) return [];
