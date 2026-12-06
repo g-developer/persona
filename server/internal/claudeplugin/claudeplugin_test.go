@@ -84,12 +84,21 @@ func (f *fakeClaude) run(_ context.Context, exe, dir string, args ...string) ([]
 	case "list":
 		var out []map[string]any
 		for id, p := range d.plugins {
-			out = append(out, map[string]any{"id": id, "version": p.version, "scope": "user", "enabled": p.enabled})
+			_, market, _ := strings.Cut(id, "@")
+			out = append(out, map[string]any{"id": id, "version": p.version, "scope": "user", "enabled": p.enabled,
+				"readFromFolder": d.markets[market]}) // 2.1.337 says where a folder marketplace's plugin is read from
 		}
 		b, _ := json.Marshal(out)
 		return b, nil
 	case "marketplace":
 		switch args[2] {
+		case "list": // 2.1.337: name, source, path, installLocation
+			var out []map[string]any
+			for name, path := range d.markets {
+				out = append(out, map[string]any{"name": name, "source": "directory", "path": path, "installLocation": path})
+			}
+			b, _ := json.Marshal(out)
+			return b, nil
 		case "add":
 			path := args[3]
 			var m struct{ Name string }
@@ -191,6 +200,12 @@ func newFixture(t *testing.T, version string) *fixture {
 	return fx
 }
 
+// anotherProcess is m as a `claude-plugin` command in another process has it: the same settings, its own state.
+func anotherProcess(m *Manager) *Manager {
+	return &Manager{DataDir: m.DataDir, Bundle: m.Bundle, Dirs: m.Dirs, FindClaude: m.FindClaude, Run: m.Run, Logf: m.Logf,
+		Now: m.Now, DefaultAuto: m.DefaultAuto, InUse: m.InUse}
+}
+
 func (fx *fixture) do(t *testing.T, op Op) proto.ClaudePlugin {
 	t.Helper()
 	st, err := fx.m.Do(context.Background(), op)
@@ -261,8 +276,17 @@ func TestChecksInSharedClaudeDirKeepNewerPlugin(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			fx := newFixture(t, "0.1.0")
 			fx.do(t, OpCheck)
-			newer := *fx.m
-			newer.Bundle = bundle(t, "0.3.3")
+			newer := Manager{
+				DataDir:     fx.m.DataDir,
+				Bundle:      bundle(t, "0.3.3"),
+				Dirs:        fx.m.Dirs,
+				FindClaude:  fx.m.FindClaude,
+				Run:         fx.m.Run,
+				Logf:        fx.m.Logf,
+				Now:         fx.m.Now,
+				DefaultAuto: fx.m.DefaultAuto,
+				InUse:       fx.m.InUse,
+			}
 			if name == "separate-data-dirs" {
 				newer.DataDir = t.TempDir()
 			}
@@ -697,7 +721,7 @@ func TestKeeperChecksAndPassesOnCommands(t *testing.T) {
 		t.Fatalf("first check %+v", st)
 	}
 	// A command (another process) uninstalls: the keeper passes its status on.
-	other := *fx.m
+	other := anotherProcess(fx.m)
 	if _, err := other.Do(context.Background(), OpUninstall); err != nil {
 		t.Fatal(err)
 	}
@@ -903,7 +927,7 @@ func TestKeeperAndStoreHardening(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		other := *fx.m
+		other := anotherProcess(fx.m)
 		if _, err := other.Do(context.Background(), OpUninstall); err != nil {
 			t.Fatal(err)
 		}
