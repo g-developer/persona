@@ -34,6 +34,9 @@ func TestMCPLegacyBytes(t *testing.T) {
 	newTools = append(newTools, workspaceProgressTools...)
 	newTools = append(newTools, "expand_event")
 	newTools = append(newTools, reviewShareTools...)
+	// ST2 MCP protocol folding meta-tools (#23568): synthesized by personad mcp, their definitions live under
+	// mcp/fold/ and are loaded like every other MCP prompt.
+	newTools = append(newTools, "persona_tools_search", "persona_tool_call")
 	for _, name := range newTools {
 		if _, exists := expected[name]; exists {
 			t.Fatalf("%s is not a legacy tool", name)
