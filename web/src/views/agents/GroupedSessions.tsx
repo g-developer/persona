@@ -63,6 +63,8 @@ export interface GroupedSource<T> {
   /** Row identities excluded from rendered section rows (e.g. in-flight launches shown under Starting). */
   excludeIdentities?: ReadonlySet<string>;
   sessionOf?: (row: T) => Session;
+  /** The list's own noteRows: hears each page of rows a section reads. */
+  noteRows?: (rows: readonly T[]) => void;
 }
 
 export interface GroupedSessionsProps<T> {
@@ -399,7 +401,7 @@ function GroupRows<T>({ group, dimension, scope, source, renderRow, onExcluded, 
   heldRows: readonly T[]; hideIds?: ReadonlySet<string>; onRows?: (rows: readonly T[]) => void; priority: number;
   atsOnly?: boolean; machine?: string; openAts?: string;
 }) {
-  const { path, identity, compare, removeIdentity, event, summary, roots, crossMachineHierarchy, parentOf, rowOrder, excludeIdentities, sessionOf, hold = false } = source;
+  const { path, identity, compare, removeIdentity, event, summary, roots, crossMachineHierarchy, parentOf, rowOrder, excludeIdentities, sessionOf, hold = false, noteRows } = source;
   // rows only: the section's numbers are the ones its heading already has. A runtime section passes over the hints that
   // name none of its rows (#9176): with several open, each read for every agent's update anywhere.
   const follows = event === "sessions_list" && !atsOnly;
@@ -414,8 +416,10 @@ function GroupRows<T>({ group, dimension, scope, source, renderRow, onExcluded, 
   const filters = useMemo(() => ({ ...scope, ...group.filters }), [selected]); // eslint-disable-line react-hooks/exhaustive-deps
   const page = useSyncExternalStore(list.subscribe, list.getSnapshot, list.getSnapshot);
   useEffect(() => {
-    if (page.rows.length) onRows?.(page.rows);
-  }, [page.rows, onRows]);
+    if (!page.rows.length) return;
+    onRows?.(page.rows);
+    noteRows?.(page.rows);
+  }, [page.rows, onRows, noteRows]);
   const heading = `${group.count}/${group.needs}`;
   const countAtStart = useRef(group.count);
   const headingRead = useRef<string | null>(null);
