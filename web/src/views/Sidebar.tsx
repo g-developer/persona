@@ -22,7 +22,7 @@ import { useTagGroupFolds } from "../lib/use-tag-group-folds";
 import { directionHint, directionLabel, useDirectionNames, useLeaderCounts } from "../lib/direction-names";
 import { sidebarConversations, SidebarMainChatTasks } from "./SidebarDirections";
 import { conversationPage } from "../lib/conversation-page";
-import { href, onLinkClick, showsSession, type Route } from "../lib/router";
+import { href, navigate, onLinkClick, showsSession, type Route } from "../lib/router";
 import { useScrollMemory } from "../lib/scroll-memory";
 import { useAgentSessions, useFullAgentSessions } from "../lib/sessions";
 import { useHubUnreachable, useStore } from "../lib/store";
@@ -521,6 +521,25 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
           {!hideCollapse && (
             <button type="button" onClick={onSearch} aria-label={t("sidebar.search_sessions")} title={`${t("sidebar.search_sessions")} ${searchHint}`} className="touch-hit flex size-7 shrink-0 items-center justify-center rounded-control text-ink-2 transition-[background-color,transform] duration-150 hover:bg-hover hover:text-ink active:scale-[0.96]">
               <Icon name="search" size={16} stroke={1.8} />
+            </button>
+          )}
+          {!hideCollapse && (
+            <button
+              type="button"
+              data-sidebar-split-btn
+              aria-label={t("sidebar.open_split")}
+              aria-current={route.name === "split" ? "page" : undefined}
+              title={t("sidebar.open_split")}
+              onClick={() => {
+                navigate({ name: "split" });
+                onNavigate?.();
+              }}
+              className={cx(
+                "touch-hit flex size-7 shrink-0 items-center justify-center rounded-control transition-[background-color,transform] duration-150 hover:bg-hover hover:text-ink active:scale-[0.96]",
+                route.name === "split" ? "bg-hover text-ink" : "text-ink-2",
+              )}
+            >
+              <Icon name="grid" size={15} stroke={1.8} />
             </button>
           )}
           {!chats && <PersonaRow {...mainChat} />}

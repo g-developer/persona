@@ -112,10 +112,13 @@ session, access scope, JSON write checks and `X-Persona-CSRF` protection.
 | Administrative request | JSON fields / result |
 | --- | --- |
 | `GET /api/v1/admin/owner-subjects` | `{subjects:[{owner_subject,label,revision}]}` |
+| `GET /api/v1/admin/owner-subjects/overview` | `{subjects:[{owner_subject,label,revision,devices,sessions,shares}],inventory_partial?}`; batch overview across Hub DB and connected sharing-capable managers; share entries carry status/expiry metadata only, never tokens or token hashes |
 | `POST /api/v1/admin/owner-subjects` | `{label,reason}` → 201 `{owner_subject,revision,label}` |
+| `PUT /api/v1/admin/owner-subjects/{subject}` | `{label,expected_revision,reason}` → `{owner_subject,label,revision}`; advances revision and records an append-only `subject_renamed` audit entry |
 | `GET /api/v1/admin/devices/{credential_id}/owner` | `{credential_id,owner_subject:null or UUID,binding_revision,revoked}` |
 | `PUT /api/v1/admin/devices/{credential_id}/owner` | `{owner_subject,expected_revision,reason}` → binding |
 | `DELETE /api/v1/admin/devices/{credential_id}/owner` | `{expected_revision,reason}` → retired binding; credential revoked atomically |
+| `GET /api/v1/admin/sessions?machine_id={mid}&q={query}&limit={n}` | `{machine?,sessions:[{machine_id,machine_name,session_id,title,agent?,status?,cwd?,updated_at?,owner_subject,owner_label?,owner_revision,attributed_at?}],total,inventory_partial?}`; single batch ownership lookup per manager |
 | `GET /api/v1/admin/sessions/{mid}/{sid}/ownership-inspection` | `{verification_id,verification_version,incarnation,owner_subject,owner_revision,source_kind,complete,message_count,preview,expires_at}` |
 | `POST /api/v1/admin/sessions/{mid}/{sid}/owner` | `{verification_id,verification_version,owner_subject,expected_owner_revision:0,confirmed:true,reason}` → `{owner_subject,owner_revision,incarnation,audit_id}` |
 
@@ -127,6 +130,44 @@ revision. Every existing SQL credential-revocation path retires its binding.
 Replacement during token exchange never inherits the replaced credential's subject.
 Multiple explicitly enrolled credentials can share a subject; revoking one does
 not revoke the subject's publications or the other credentials.
+
+Owner subjects can be created and renamed (with `expected_revision` and an audit
+reason), but **retirement and merging of owner subjects are intentionally not
+supported**. Every subject UUID is an immutable audit and BOLA isolation anchor
+referenced by `owner_bindings`, `owner_enrollment_audit`, `session_share_ownership`,
+`session_attribution_audit`, and `agent_shares` across independent manager
+databases. Retiring a subject would require cascading revocation semantics across
+distributed managers, and merging subjects would rewrite immutable ownership
+history or violate the non-merging invariant across enrolling authorities. To
+stop a specific device from managing or creating shares, withdraw that device's
+binding on Hub Admin › `Devices` (which atomically revokes its credential).
+
+### Hub Admin sharing management
+
+On the primary hub, Hub Admin provides two coordinated surfaces (member hubs
+refuse mutations with `409 member_hub` and direct administrators to the primary
+hub):
+
+- **Hub Admin › `Devices`** (`web/src/admin/pages/Devices.tsx`): shows per-device
+  sharing enrollment status, enrolls eligible full-access credentials, and
+  withdraws enrollment (revoking the credential).
+- **Hub Admin › `Sharing`** (`web/src/admin/pages/Sharing.tsx`):
+  - **Sharing owners**: lists every owner subject with its bound devices (active
+    and revoked), attributed sessions (computer and title), and tokenless
+    sharing links (status and expiry only), and provides create and audited
+    rename dialogs.
+  - **Claim sessions**: lets administrators browse and search sessions by
+    computer without hand-typing IDs, displays each session's title, recent
+    activity, and current owner status, requires loading `ownership-inspection`
+    (source type, completeness, message count, sanitized preview, and expiry
+    countdown), and requires choosing an owner plus confirming in a dedicated
+    confirmation dialog before calling `POST /api/v1/admin/sessions/{mid}/{sid}/owner`
+    with an automatically populated audit `reason`. Failure responses (`409`
+    for `inspection_changed`, `source_incomplete`, `source_unsupported`,
+    `source_limit`, `source_changed`, `node_outdated`, `mesh_machine_unsupported`,
+    `manager_unsupported`, `ownership_conflict`, and `authority_unavailable`;
+    `503` for `machine_offline` and disconnected `authority_unavailable`) are
+    surfaced in plain language without relaxing preview or immutability checks.
 
 Members refuse local enrollment and attribution. App management travels through
 the existing member-to-center boundary; only the center produces trusted caller
@@ -147,7 +188,11 @@ manager calls are system calls and borrow no human owner.
 Sharing-authority handover follows the hub's trusted roster: its staged entries
 and machines recorded as kept by their manager. Removing a kept machine from
 hub.json does not remove its authority. The keeper/owner filter and live routing
-generation validation still apply; reported-only machines receive no authority.
+generation validation still apply; reported-only machines and mesh-member-carried
+(derived) machines receive no sharing authority on the primary hub. Calling
+sharing routes for a mesh-member-carried machine fails closed with
+`409 mesh_machine_unsupported` (rather than pretending the computer is offline
+or unavailable) without leaking session existence to unauthorized callers.
 This does not change the separate handover of actual machine configuration.
 
 The manager persists a creation intent and sends opaque creation/incarnation IDs
@@ -203,7 +248,24 @@ Supported complete sources:
 Runtime Item-only streams without a complete native source/checkpoint are denied
 as `source_unsupported`; this includes runtimes whose current bridge exports only
 bounded display items. Codex `history_mutation` formats are denied until their
-adapter can prove branch continuity. An unknown user/peer origin is omitted, not
+adapter can prove branch continuity. Any unrecognized non-complete projection
+reason from a node is also normalized to `source_unsupported`.
+
+**Assistant conversations are not shareable through Agent session sharing.**
+Until a dedicated assistant-conversation sharing pipeline exists, sessions
+identified as assistant conversations (`proto.Session.Assistant == true`,
+including main, direction/space, meeting, and ordinary assistant conversations)
+fail closed with `source_unsupported` across every Agent-sharing entry point on
+the hub and manager (`share-catalog`, `share-preview` create/read,
+`POST /api/v1/agent-shares`, `GET /api/v1/agent-shares/{share_id}`,
+`PATCH /api/v1/agent-shares/{share_id}` including `include_future` refresh,
+`ownership-claim`, admin `ownership-inspection`, and admin attribution), without
+revealing more than the existing authorization and not-found rules allow; public
+reads continue to return the uniform 404. As defense in depth, the node's
+`session.share_projection` RPC also refuses identifiable assistant conversations
+with `source_unsupported`.
+
+An unknown user/peer origin is omitted, not
 promoted from `role=user`. Native explicit human provenance and sanitized,
 successfully delivered app-submission receipts are eligible. A receipt is not
 proof of model consumption or an assistant-parent association. An asynchronous
@@ -280,9 +342,30 @@ routes also require that the named manager currently owns the machine.
 | `DELETE /api/v1/agent-shares/{share_id}` | `{expected_revision}` → `{share_id,revision,status:"revoked"}` |
 
 A denied catalog contains only `{can_share:false,reason,can_include_future:false,
-messages:[]}`, no content or handles. Capability reasons include `ownership_unbound`,
-`not_owner`, `owner_enrollment_required`, `source_unsupported`, `source_incomplete`,
-`source_limit`, `authority_unavailable` and `manager_unsupported`.
+messages:[]}`, no content or handles. Capability reasons and sharing failure
+codes distinguish why sharing is blocked so clients can show plain-language
+guidance without collapsing every failure into "unavailable":
+
+| Code | Typical HTTP status | Meaning |
+| --- | --- | --- |
+| `source_unsupported` | 409 (or denied catalog `reason`) | This kind of conversation cannot be shared, regardless of runtime or cause (unsupported source/bridge, assistant conversation, or unrecognized non-complete projection reason). |
+| `source_incomplete` | 409 (or denied catalog `reason`) | Source history is incomplete, malformed, or lacks a complete checkpoint; presented in the same "can't be shared" class as `source_unsupported`. |
+| `source_limit` | 409 (or denied catalog `reason`) | Source exceeds the sharing size or message budget. |
+| `source_changed` | 409 | Source history changed while preparing inspection or projection. |
+| `node_outdated` | 409 (or denied catalog `reason`) | Persona on the target computer is too old to implement `session.share_projection` (missing `share_projection.v1`, legacy protocol, or RPC unknown-method error). |
+| `machine_offline` | 503 (or denied catalog `reason`) | The target computer is offline, disconnected, restarting, or timed out while projecting the session. |
+| `mesh_machine_unsupported` | 409 (or denied catalog `reason`) | The target computer connects through a mesh member hub (derived machine), where sharing authority is not issued yet. |
+| `manager_unsupported` | 409 (or denied catalog `reason`) | The connected manager lacks `agent_sharing.v1` or is too old for the node's sharing projection. |
+| `authority_unavailable` | 409 / 503 (or denied catalog `reason`) | Sharing authority is stale/missing for a non-derived machine, or the responsible manager/store is unreachable. |
+| `ownership_unbound`, `not_owner`, `owner_enrollment_required` | 403 / 409 (or denied catalog `reason`) | Ownership or device-enrollment preconditions are not met. |
+
+Reachability is checked before node capability so an offline computer reports
+`machine_offline` rather than `node_outdated` or `source_unsupported`, and
+missing `share_projection.v1` on a live computer reports `node_outdated`.
+Clients must map structural codes only and never surface arbitrary upstream
+error text. Public anonymous reads (`GET /api/public/agent-shares/{token}`)
+continue to collapse non-rate-limit, non-`share_changed` failures to the
+uniform 404.
 
 Create preview:
 
