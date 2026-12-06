@@ -24,6 +24,7 @@ const NON_INTERACTIVE = 2;
 export interface TranscriptHeadStep {
   type?: unknown;
   source?: unknown;
+  content?: unknown;
 }
 
 export interface RawSummaryRow {
@@ -86,6 +87,26 @@ export function isAgentIntroducedHead(steps: readonly unknown[] | null | undefin
     );
   }
   return false;
+}
+
+const SUBAGENT_SENDER_RE = /\bsender=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/i;
+
+export function subagentParentFromHead(steps: readonly unknown[] | null | undefined): string {
+  if (!Array.isArray(steps)) return "";
+  for (const step of steps) {
+    if (!step || typeof step !== "object") continue;
+    const typed = step as TranscriptHeadStep;
+    const type = String(typed.type || "").trim().toUpperCase();
+    const source = String(typed.source || "").trim().toUpperCase();
+    if (!type && !source) continue;
+    if (type === "SYSTEM_MESSAGE" || type === "CORTEX_STEP_TYPE_SYSTEM_MESSAGE") {
+      const content = typeof typed.content === "string" ? typed.content : "";
+      const match = SUBAGENT_SENDER_RE.exec(content);
+      if (match?.[1]) return match[1].toLowerCase();
+    }
+    return "";
+  }
+  return "";
 }
 
 function varint(buf: Uint8Array, at: number): [value: number, next: number] | undefined {

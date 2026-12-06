@@ -4,13 +4,16 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { createSummaryStateStore, isAgentIntroducedHead } from "../lib/summary-db.js";
+import { createSummaryStateStore, isAgentIntroducedHead, subagentParentFromHead } from "../lib/summary-db.js";
 
 test("isAgentIntroducedHead and summary-db hierarchy columns with legacy fallback", () => {
   assert.equal(isAgentIntroducedHead([{ type: "USER_INPUT", source: "USER_EXPLICIT", content: "hi" }]), false);
   assert.equal(isAgentIntroducedHead([{ type: "USER_INPUT", source: "SYSTEM", content: "wake" }]), false);
   assert.equal(isAgentIntroducedHead([{ type: "SYSTEM_MESSAGE", content: "[Message] sender=11111111-2222-3333-4444-555555555555" }]), true);
   assert.equal(isAgentIntroducedHead([{ type: "USER_INPUT", source: "SUBAGENT", content: "task" }]), true);
+  assert.equal(subagentParentFromHead([{ type: "USER_INPUT", source: "USER_EXPLICIT", content: "hi" }]), "");
+  assert.equal(subagentParentFromHead([{ type: "SYSTEM_MESSAGE", content: "[Message] sender=2F37995F-5557-4AFE-85B1-43F91E3829F1" }]), "2f37995f-5557-4afe-85b1-43f91e3829f1");
+  assert.equal(subagentParentFromHead([{ type: "SYSTEM_MESSAGE", content: "[Message] sender=2f37995f-5557-4afe-85b1-43f91e3829f1/task-1" }]), "2f37995f-5557-4afe-85b1-43f91e3829f1");
   const dir = mkdtempSync(join(tmpdir(), "agy-summary-agent-intro-"));
   try {
     const modern = join(dir, "m.db"), legacy = join(dir, "l.db");

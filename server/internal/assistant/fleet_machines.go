@@ -199,7 +199,7 @@ func isMeetingRoomCwd(cwd string) bool {
 // a shared working directory. Another manager's directory, left on a machine moved away from it, is not
 // this one's (docs/assistant/managers.md "Directories on a computer").
 func isAssistantSession(sess *proto.Session, dir, manager string) bool {
-	if sess.PaneID != "" || sess.Cwd == "" {
+	if sess.PaneID != "" || sess.Cwd == "" || sess.IsAgentIntroduced() {
 		return false
 	}
 	if isMeetingRoomCwd(sess.Cwd) || sess.Origin == OriginMeeting {
