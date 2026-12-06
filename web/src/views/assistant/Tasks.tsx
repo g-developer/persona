@@ -39,6 +39,8 @@ import {} from "../../lib/router";
 import { plainMarkdown } from "../../lib/plain-markdown";
 import { sameManager } from "../../lib/manager-choice";
 import { LiveCard } from "../../ui/AssistantCard";
+import { conversationCards, useCards } from "../../lib/assistant-views";
+import { usePinnedCardShown } from "../chat/PinnedCardSlot";
 import type { AssistantView } from "../../lib/extension-wire";
 import { getState, taskSessionLookup, useStore, type State } from "../../lib/store";
 import type { AgentState, Interaction, Item, Machine, Session } from "../../lib/types";
@@ -346,8 +348,9 @@ export const FeedLineView = memo(function FeedLineView({ item, simplified = fals
       );
     }
     case "view":
-      // a live card: drawn where it was first shown, again at each version (ui/AssistantCard.tsx)
-      return item.ref ? <LiveCard conversation={item.conversation} id={item.ref} first={(item.body as { view?: AssistantView } | undefined)?.view} /> : null;
+      // a live card: drawn where it was first shown, again at each version (ui/AssistantCard.tsx), unless the chat draws
+      // it at its top, pinned (views/chat/PinnedCardSlot.tsx)
+      return item.ref ? <FeedLiveCard conversation={item.conversation} id={item.ref} first={(item.body as { view?: AssistantView } | undefined)?.view} /> : null;
     default:
       return null;
   }
@@ -446,6 +449,13 @@ function FeedNoticeCard({ text, title, onOpenTask }: { text: string; title?: str
       </div>
     </div>
   );
+}
+
+/** A live card in the transcript: none where the conversation draws it at its top, pinned. */
+function FeedLiveCard({ conversation, id, first }: { conversation: string; id: string; first?: AssistantView }) {
+  const pinnedShown = usePinnedCardShown(conversation);
+  const pinned = useCards((s) => conversationCards(conversation, s).views[id]?.pin === "top");
+  return pinnedShown && pinned ? null : <LiveCard conversation={conversation} id={id} first={first} />;
 }
 
 /** Under a message to a task whose Agents had all stopped: the hand-off card of the new Agent it started (#4754, #5096).

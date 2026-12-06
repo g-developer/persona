@@ -302,7 +302,6 @@ function personaChatState(c: Session) {
 const SIDEBAR_PRIMARY_TAB_KEY = "persona.sidebarPrimaryTab";
 type PrimaryTab = "chats" | "dispatched" | "local";
 type ChatSubTab = "mine" | "continuations" | "tasks";
-
 export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActions, active = true, hideCollapse = false }: { route: Route; onSearch: () => void; onNewAgent: () => void; onNavigate?: () => void; workspaceActions?: WorkspaceTreeActions; active?: boolean; hideCollapse?: boolean }) {
   const bindings = useBindings();
   const searchHint = jumpHint(bindings);
