@@ -275,4 +275,18 @@ describe("a conversation made elsewhere comes into Recent (#10190)", () => {
     await settle();
     expect(assistantReads).toBe(1);
   });
+
+  it("evicts reclassified rows in sessions_list updates and skips /assistant re-reads for subagents", async () => {
+    await connectAndSettle();
+    changed = [
+      row("leader", { assistant: true, agent_introduced: true, is_subagent: true, waiting: false }),
+      row("sub-unlisted", { assistant: true, agent_introduced: true, is_subagent: true, waiting: false }),
+    ];
+    Socket.last.push({ type: "sessions_list", revision: "r2" });
+    await settle();
+    await settle();
+    expect(conversation("leader")).toBeUndefined();
+    expect(recent()).toEqual([]);
+    expect(assistantReads).toBe(0);
+  });
 });

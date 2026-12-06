@@ -299,7 +299,7 @@ func trimRunPart(items []proto.Item, standalone bool) []proto.Item {
 		if isContinuationTurnStart(it) {
 			continue
 		}
-		if it.ClientMsgID != "" {
+		if !it.Queued && it.ClientMsgID != "" {
 			if it.ClientMsgID != items[0].ClientMsgID {
 				return items[:i]
 			}

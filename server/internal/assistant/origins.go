@@ -71,7 +71,8 @@ type originBook struct {
 	// checked: the sessions the backfill has seen since the hub started (an origin it could not save is tried again
 	// after a restart, not on every list).
 	checked map[string]bool
-	running bool // a backfill from a list is on (originsChanged): the next list waits for it
+	running bool                       // a backfill from a list is on (originsChanged): concurrent updates wait in pending
+	pending map[string][]proto.Session // latest needing list per machine arrived while a backfill is on
 }
 
 // originsLocked reads the book once; b.mu is held. A failed read leaves it unloaded (nothing is saved over it).
@@ -383,8 +384,14 @@ func (s *Service) backfillOrigins(ctx context.Context, machine string, list []pr
 		b.mu.Unlock()
 		return res, errors.New("conversation origins could not be read")
 	}
+	type prunedOrigin struct {
+		id         string
+		origin     *convOrigin
+		checked    bool
+		hadChecked bool
+	}
 	var todo []proto.Session
-	pruned := false
+	var pruned []prunedOrigin
 	for _, c := range list {
 		if c.SessionID == "" {
 			continue
@@ -396,9 +403,10 @@ func (s *Service) backfillOrigins(ctx context.Context, machine string, list []pr
 		}
 		if !s.isAssistantRow(c) {
 			if o != nil && o.By == originByBackfill && c.IsAgentIntroduced() && (o.MachineID == "" || sessionMachine == "" || o.MachineID == sessionMachine) {
+				prevChecked, hadChecked := b.checked[c.SessionID]
+				pruned = append(pruned, prunedOrigin{id: c.SessionID, origin: o, checked: prevChecked, hadChecked: hadChecked})
 				delete(b.m, c.SessionID)
 				b.checked[c.SessionID] = true
-				pruned = true
 			}
 			continue
 		}
@@ -412,14 +420,24 @@ func (s *Service) backfillOrigins(ctx context.Context, machine string, list []pr
 	}
 	if len(todo) == 0 {
 		var err error
-		if pruned {
+		if len(pruned) > 0 {
 			err = s.saveOriginsLocked(ctx)
+			if err != nil {
+				for _, p := range pruned {
+					b.m[p.id] = p.origin
+					if p.hadChecked {
+						b.checked[p.id] = p.checked
+					} else {
+						delete(b.checked, p.id)
+					}
+				}
+			}
 		}
 		b.mu.Unlock()
 		if err != nil {
 			return res, err
 		}
-		if pruned {
+		if len(pruned) > 0 {
 			s.publish(ctx)
 		}
 		return res, nil
@@ -452,9 +470,26 @@ func (s *Service) backfillOrigins(ctx context.Context, machine string, list []pr
 
 	b.mu.Lock()
 	now := time.Now().UTC()
-	changed := pruned
+	changed := len(pruned) > 0
+	type originUndo struct {
+		id         string
+		hadOrigin  bool
+		origin     *convOrigin
+		hadChecked bool
+		checked    bool
+	}
+	var undos []originUndo
 	for _, g := range guesses {
 		id := g.c.SessionID
+		prevOrigin, hadOrigin := b.m[id]
+		prevChecked, hadChecked := b.checked[id]
+		undos = append(undos, originUndo{
+			id:         id,
+			hadOrigin:  hadOrigin,
+			origin:     prevOrigin,
+			hadChecked: hadChecked,
+			checked:    prevChecked,
+		})
 		b.checked[id] = true
 		res.Checked++
 		if o := b.m[id]; o != nil && (o.By != originByBackfill || !redo) { // the start noted it meanwhile
@@ -474,8 +509,26 @@ func (s *Service) backfillOrigins(ctx context.Context, machine string, list []pr
 	if changed {
 		err = s.saveOriginsLocked(ctx)
 		if err != nil {
-			for _, g := range guesses { // not saved: tried again on the next list
-				delete(b.checked, g.c.SessionID)
+			for i := len(undos) - 1; i >= 0; i-- {
+				u := undos[i]
+				if u.hadOrigin {
+					b.m[u.id] = u.origin
+				} else {
+					delete(b.m, u.id)
+				}
+				if u.hadChecked {
+					b.checked[u.id] = u.checked
+				} else {
+					delete(b.checked, u.id)
+				}
+			}
+			for _, p := range pruned {
+				b.m[p.id] = p.origin
+				if p.hadChecked {
+					b.checked[p.id] = p.checked
+				} else {
+					delete(b.checked, p.id)
+				}
 			}
 		}
 	}
@@ -553,23 +606,57 @@ func (s *Service) originsChanged(machine string, list []proto.Session) {
 			break
 		}
 	}
-	if !need || b.running {
+	if !need {
+		if b.running && b.pending != nil {
+			delete(b.pending, machine)
+		}
+		b.mu.Unlock()
+		return
+	}
+	if b.running {
+		if b.pending == nil {
+			b.pending = map[string][]proto.Session{}
+		}
+		b.pending[machine] = slices.Clone(list)
 		b.mu.Unlock()
 		return
 	}
 	b.running = true
+	curMachine, curList := machine, slices.Clone(list)
 	b.mu.Unlock()
 	go func() {
+		finished := false
 		defer func() {
-			b.mu.Lock()
-			b.running = false
-			b.mu.Unlock()
+			if !finished {
+				b.mu.Lock()
+				b.running = false
+				b.mu.Unlock()
+			}
 		}()
-		// The first run after an upgrade may read the first message of many conversations, one at a time.
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-		defer cancel()
-		if _, err := s.backfillOrigins(ctx, machine, list, false); err != nil {
-			s.logf("conversation origins: backfill on %s: %v", machine, err)
+		for {
+			// The first run after an upgrade may read the first message of many conversations, one at a time.
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+			_, err := s.backfillOrigins(ctx, curMachine, curList, false)
+			cancel()
+			if err != nil {
+				s.logf("conversation origins: backfill on %s: %v", curMachine, err)
+			}
+			b.mu.Lock()
+			var nextMachine string
+			var nextList []proto.Session
+			for m, l := range b.pending {
+				nextMachine, nextList = m, l
+				delete(b.pending, m)
+				break
+			}
+			if nextMachine == "" {
+				b.running = false
+				finished = true
+				b.mu.Unlock()
+				return
+			}
+			b.mu.Unlock()
+			curMachine, curList = nextMachine, nextList
 		}
 	}()
 }

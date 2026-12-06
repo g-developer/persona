@@ -376,12 +376,17 @@ function followConversations(upsert: Session[]) {
   askAboutUnlisted([...changed.values()]);
   const ids = new Set(a.conversations.map((c) => c.session_id));
   let moved = false;
-  const conversations = a.conversations.map((c) => {
+  const conversations: Session[] = [];
+  for (const c of a.conversations) {
     const row = changed.get(c.session_id);
+    if (row && (!row.assistant || row.space || row.agent_introduced || row.is_subagent)) {
+      moved = true;
+      continue;
+    }
     const next = row ? listedOver(c, row) : c;
     if (next !== c) moved = true;
-    return next;
-  });
+    conversations.push(next);
+  }
   // A complete list's rows went to the kept details already (applyCompleteSessions above).
   const kept = state.sessions[a.machine_id];
   let keptMoved = false;

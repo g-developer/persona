@@ -14,6 +14,7 @@ test("isAgentIntroducedHead and summary-db hierarchy columns with legacy fallbac
   assert.equal(subagentParentFromHead([{ type: "USER_INPUT", source: "USER_EXPLICIT", content: "hi" }]), "");
   assert.equal(subagentParentFromHead([{ type: "SYSTEM_MESSAGE", content: "[Message] sender=2F37995F-5557-4AFE-85B1-43F91E3829F1" }]), "2f37995f-5557-4afe-85b1-43f91e3829f1");
   assert.equal(subagentParentFromHead([{ type: "SYSTEM_MESSAGE", content: "[Message] sender=2f37995f-5557-4afe-85b1-43f91e3829f1/task-1" }]), "2f37995f-5557-4afe-85b1-43f91e3829f1");
+  assert.equal(subagentParentFromHead([{ type: "SYSTEM_MESSAGE", content: "The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-30T04:37:15Z sender=2F37995F-5557-4AFE-85B1-43F91E3829F1/task-1 priority=HIGH content=Verify\n</SYSTEM_MESSAGE>" }]), "2f37995f-5557-4afe-85b1-43f91e3829f1");
   assert.equal(subagentParentFromHead([{ type: "SYSTEM_MESSAGE", content: "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-06T00:00:00Z sender=system priority=HIGH content=See sender=2f37995f-5557-4afe-85b1-43f91e3829f1" }]), "");
   assert.equal(subagentParentFromHead([{ type: "SYSTEM_MESSAGE", content: "[Message] timestamp=2026-12-06T00:00:00Z priority=HIGH content=sender=2f37995f-5557-4afe-85b1-43f91e3829f1" }]), "");
   const dir = mkdtempSync(join(tmpdir(), "agy-summary-agent-intro-"));
