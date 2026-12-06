@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_inbox
+
 package assistant
 
 import (
@@ -8,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -75,14 +78,14 @@ func TestScheduledInboxDestination(t *testing.T) {
 	defer cancel()
 	h := postHub(t)
 	attestScheduleOwnerTurn(t, h.Service, h.f, "server", "s1", "Schedule a daily report")
-	if _, err := h.toolScheduleRoutine(ctx, "server", "s1", json.RawMessage(
+	if _, err := h.schedule().ToolScheduleRoutine(ctx, "server", "s1", json.RawMessage(
 		`{"title":"Report","prompt":"Read the report","time":"09:00","inbox":"every","inbox_source":"  Reports ","inbox_folder":" Work / Briefs ","user_requested":true}`)); err != nil {
 		t.Fatal(err)
 	}
-	sc := h.loadSchedule(ctx)
-	sc.mu.Lock()
-	task := sc.tasks[len(sc.tasks)-1]
-	sc.mu.Unlock()
+	sc := h.schedule().LoadSchedule(ctx)
+	sc.Mu.Lock()
+	task := sc.Tasks[len(sc.Tasks)-1]
+	sc.Mu.Unlock()
 	if task.InboxSource != "Reports" || task.InboxFolder != "Work/Briefs" {
 		t.Fatalf("saved destination: %+v", task)
 	}
@@ -95,8 +98,8 @@ func TestScheduledInboxDestination(t *testing.T) {
 	}
 
 	now := time.Now()
-	h.noteRound("server", "s2", task.ID, "", now)
-	h.f.setItems(proto.Item{ID: "request", Role: "user", Kind: proto.KindText, Source: taskMessageSource(task), Text: task.Prompt, TS: now})
+	h.schedule().NoteRound("server", "s2", task.ID, "", now)
+	h.f.setItems(proto.Item{ID: "request", Role: "user", Kind: proto.KindText, Source: schedule.TaskMessageSource(task), Text: task.Prompt, TS: now})
 	args := json.RawMessage(`{"title":"Report","summary":"One result","reason":"Scheduled"}`)
 	if _, err := h.toolInboxPost(ctx, "server", "s2", args); err != nil {
 		t.Fatal(err)
@@ -113,15 +116,15 @@ func TestFollowupInboxDestinationSurvivesAnOlderTaskEdit(t *testing.T) {
 	defer cancel()
 	h := postHub(t)
 	attestScheduleOwnerTurn(t, h.Service, h.f, "server", "s1", "In one hour, remind me to review the report")
-	if _, err := h.toolScheduleFollowup(ctx, "server", "s1", json.RawMessage(
+	if _, err := h.schedule().ToolScheduleFollowup(ctx, "server", "s1", json.RawMessage(
 		`{"at":"1h","title":"Review","prompt":"Review the report","inbox":"every","inbox_source":" Reports ","inbox_folder":" Work / Briefs ","user_requested":true}`)); err != nil {
 		t.Fatal(err)
 	}
-	sc := h.loadSchedule(ctx)
-	sc.mu.Lock()
-	task := sc.tasks[len(sc.tasks)-1]
-	sc.mu.Unlock()
-	if task.Repeat != repeatOnce || task.InboxSource != "Reports" || task.InboxFolder != "Work/Briefs" {
+	sc := h.schedule().LoadSchedule(ctx)
+	sc.Mu.Lock()
+	task := sc.Tasks[len(sc.Tasks)-1]
+	sc.Mu.Unlock()
+	if task.Repeat != schedule.RepeatOnce || task.InboxSource != "Reports" || task.InboxFolder != "Work/Briefs" {
 		t.Fatalf("follow-up destination: %+v", task)
 	}
 	rec := httptest.NewRecorder()
@@ -136,7 +139,7 @@ func TestFollowupInboxDestinationSurvivesAnOlderTaskEdit(t *testing.T) {
 func TestScheduledInboxPostEveryDefaultsToScheduledTasks(t *testing.T) {
 	ctx := t.Context()
 	h := postHub(t)
-	setTasks(h.Service, Task{ID: "fu_report", Title: "Report", Inbox: inboxEvery, RunMachineID: "server", RunSessionID: "s1"})
+	setTasks(h.Service, schedule.Task{ID: "fu_report", Title: "Report", Inbox: schedule.InboxEvery, RunMachineID: "server", RunSessionID: "s1"})
 	h.f.setSessions("server", proto.Session{MachineID: "server", SessionID: "s1", Assistant: true, Status: proto.StatusIdle, LastText: "Result"})
 	h.inboxPostEvery(ctx, "server", "s1")
 	items := postItems(h)
@@ -148,13 +151,13 @@ func TestScheduledInboxPostEveryDefaultsToScheduledTasks(t *testing.T) {
 func TestScheduledInboxPostUsesTheRunInASharedChat(t *testing.T) {
 	ctx := t.Context()
 	h := postHub(t)
-	first := Task{ID: "fu_first", Title: "First", Inbox: inboxEvery, InboxSource: "First label", SessionID: "s1"}
-	second := Task{ID: "fu_second", Title: "Second", Inbox: inboxEvery, InboxSource: "Second label", InboxFolder: "Reports", SessionID: "s1"}
+	first := schedule.Task{ID: "fu_first", Title: "First", Inbox: schedule.InboxEvery, InboxSource: "First label", SessionID: "s1"}
+	second := schedule.Task{ID: "fu_second", Title: "Second", Inbox: schedule.InboxEvery, InboxSource: "Second label", InboxFolder: "Reports", SessionID: "s1"}
 	setTasks(h.Service, first, second)
-	sc := h.loadSchedule(ctx)
-	sc.mu.Lock()
-	sc.runs = []ScheduleRun{{ID: "run_second", RefID: second.ID, SessionID: "s1", MachineID: "server", Status: runOK}}
-	sc.mu.Unlock()
+	sc := h.schedule().LoadSchedule(ctx)
+	sc.Mu.Lock()
+	sc.Runs = []schedule.ScheduleRun{{ID: "run_second", RefID: second.ID, SessionID: "s1", MachineID: "server", Status: schedule.RunOK}}
+	sc.Mu.Unlock()
 	h.f.setSessions("server", proto.Session{MachineID: "server", SessionID: "s1", Assistant: true, Status: proto.StatusIdle, LastText: "Result"})
 	h.inboxPostEvery(ctx, "server", "s1")
 	items := postItems(h)

@@ -9,12 +9,10 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
 
@@ -63,35 +61,11 @@ type InboxFolder struct {
 	Open  int    `json:"open"`
 }
 
-var errBadFolder = i18n.ErrEnglish("inbox-errors.bad_folder")
+var errBadFolder = schedule.ErrBadFolder
 
-// normalizeFolder is a folder path as it is kept: segments trimmed, inner spaces collapsed, control characters and
-// empty / "." / ".." segments dropped, each segment clipped, at most folderMaxDepth levels and folderMaxBytes in all.
-// "" is no folder. Case is kept: the user's names stay as typed.
+// normalizeFolder delegates to schedule.NormalizeFolder so task validation and inbox filing share one rule.
 func normalizeFolder(s string) string {
-	var segs []string
-	size := 0
-	for _, seg := range strings.Split(strings.ReplaceAll(s, "\\", "/"), "/") {
-		seg = strings.Map(func(r rune) rune {
-			if unicode.IsControl(r) {
-				return ' '
-			}
-			return r
-		}, seg)
-		seg = strings.Join(strings.Fields(seg), " ")
-		if seg == "" || seg == "." || seg == ".." {
-			continue
-		}
-		if utf8.RuneCountInString(seg) > folderMaxSegment {
-			seg = strings.TrimSpace(string([]rune(seg)[:folderMaxSegment]))
-		}
-		if len(segs) == folderMaxDepth || size+len(seg)+len(segs) > folderMaxBytes {
-			break
-		}
-		segs = append(segs, seg)
-		size += len(seg)
-	}
-	return strings.Join(segs, "/")
+	return schedule.NormalizeFolder(s)
 }
 
 // loadInboxFolders reads the folder settings; false when the database could not be read.

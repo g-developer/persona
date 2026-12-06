@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -16,7 +17,7 @@ import (
 
 func inboxSourceFilter(q url.Values) (db.InboxSourceFilter, error) {
 	filter := db.InboxSourceFilter{Source: strings.TrimSpace(q.Get("source")), SourceLabel: strings.TrimSpace(q.Get("source_label"))}
-	return filter, checkInboxSourceLabel(filter.SourceLabel)
+	return filter, schedule.CheckInboxSourceLabel(filter.SourceLabel)
 }
 
 func (s *Service) inboxSourceRoutes() {
@@ -86,14 +87,14 @@ func (s *Service) inboxSourceOptions(ctx context.Context, lang i18n.Lang) ([]ass
 			add(label.Source, label.Label)
 		}
 	}
-	sc, err := s.lockedSchedule(ctx)
+	sc, err := s.schedule().LockedSchedule(ctx)
 	if err != nil {
 		return nil, err
 	}
-	for _, task := range sc.tasks {
+	for _, task := range sc.Tasks {
 		add(inboxPostSource, task.InboxSource)
 	}
-	sc.mu.Unlock()
+	sc.Mu.Unlock()
 	return slices.SortedFunc(maps.Values(seen), assistantwire.CompareInboxSourceOptions), nil
 }
 
