@@ -260,11 +260,13 @@ describe("Controlled SidebarDirectionsSection and pure sidebar direction helpers
     expect(merged[0]).toBe(c1);
   });
 
-  it("leaves out a Persona conversation's side chats, listed or pushed: they are in their parent's panel only", () => {
+  it("leaves out a Persona conversation's side chats and reclassified agent-introduced sessions", () => {
     const c1 = conversation("dir-1", "Direction 1", "2026-11-25T09:00:00Z");
     const listedAside = conversation("aside-1", "Side question", "2026-11-25T10:00:00Z", { origin: "aside", folded_as: "side", folded_under: "dir-1" });
     const pushedAside = conversation("aside-2", "Another", "2026-11-25T11:00:00Z", { origin: "aside", folded_as: "side", folded_under: "dir-1" });
-    expect(sidebarConversations([c1, listedAside], [pushedAside], "assistant").map((c) => c.session_id)).toEqual(["dir-1"]);
+    const staleListedSub = conversation("sub-1", "新对话", "2026-11-25T12:00:00Z", { origin: "user", assistant: true });
+    const correctedPushedSub = conversation("sub-1", "新对话", "2026-11-25T12:00:00Z", { assistant: false, agent_introduced: true, is_subagent: true });
+    expect(sidebarConversations([c1, listedAside, staleListedSub], [pushedAside, correctedPushedSub], "assistant").map((c) => c.session_id)).toEqual(["dir-1"]);
   });
 
   it("renders all 9 controlled directions in SidebarDirectionsSection with zero network fetches", async () => {

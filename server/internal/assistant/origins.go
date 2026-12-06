@@ -390,8 +390,12 @@ func (s *Service) backfillOrigins(ctx context.Context, machine string, list []pr
 			continue
 		}
 		o := b.m[c.SessionID]
+		sessionMachine := c.MachineID
+		if sessionMachine == "" {
+			sessionMachine = machine
+		}
 		if !s.isAssistantRow(c) {
-			if o != nil && o.By == originByBackfill && c.IsAgentIntroduced() {
+			if o != nil && o.By == originByBackfill && c.IsAgentIntroduced() && (o.MachineID == "" || sessionMachine == "" || o.MachineID == sessionMachine) {
 				delete(b.m, c.SessionID)
 				b.checked[c.SessionID] = true
 				pruned = true
@@ -539,8 +543,12 @@ func (s *Service) originsChanged(machine string, list []proto.Session) {
 			continue
 		}
 		o := b.m[c.SessionID]
+		sessionMachine := c.MachineID
+		if sessionMachine == "" {
+			sessionMachine = machine
+		}
 		if (o == nil && !b.checked[c.SessionID] && s.isAssistantRow(c)) ||
-			(o != nil && o.By == originByBackfill && c.IsAgentIntroduced()) {
+			(o != nil && o.By == originByBackfill && c.IsAgentIntroduced() && (o.MachineID == "" || sessionMachine == "" || o.MachineID == sessionMachine)) {
 			need = true
 			break
 		}
