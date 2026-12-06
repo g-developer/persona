@@ -882,3 +882,33 @@ describe("a section passes over hints about other sessions (#9176)", () => {
     }
   });
 });
+
+describe("an open group's sub-request renders status once", () => {
+  it("renders a single loading line while reading and a single alert/retry button on failure", async () => {
+    localStorage.setItem("persona.agentBrowseBy", "machine");
+    const baseApi = vi.mocked(api).getMockImplementation()!;
+    let rejectGroup!: (err: Error) => void;
+    vi.mocked(api).mockImplementation((path, init) => {
+      const q = params(path as string);
+      if (q.get("machine_id") === "mac" && !q.has("counts") && !q.has("catalog")) {
+        return new Promise((_, reject) => {
+          rejectGroup = reject;
+        }) as ReturnType<typeof api>;
+      }
+      return baseApi(path, init);
+    });
+    await list.load();
+    await act(async () => root.render(<PagedSessionList root={list} path="/sessions" identity={identity} compare={compare} event="sessions_list"
+      label={(_, id) => NAMES[id] ?? id} renderRow={(r) => <span data-row={r.id}>{r.id}</span>} />));
+    await settle();
+    const mac = sections().find((s) => summary(s).startsWith("MacBook"))!;
+    expect(mac.querySelectorAll('[role="status"]').length).toBe(1);
+
+    await act(async () => rejectGroup(new Error("Group read failed")));
+    await settle();
+    const alerts = [...mac.querySelectorAll('[role="alert"]')].map((el) => el.textContent);
+    expect(alerts).toEqual(["Group read failed"]);
+    const retries = [...mac.querySelectorAll("button")].filter((b) => b.textContent === t("sidebar.retry"));
+    expect(retries).toHaveLength(1);
+  });
+});

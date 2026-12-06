@@ -140,7 +140,7 @@ export function catalogGroups(catalog: SessionCatalog, dimension: "project" | "g
     const normPath = path.trim().replace(/[\\/]+$/, "").toLowerCase();
     const name = s.id ? s.name || s.id : t("paged-agents.no_space");
     const isAts = /^task_\d+(?:-\d+)?$/.test(name) || normPath.includes("/worktrees/task_");
-    const dedupKey = !rest && !isAts && normPath ? `${s.machine_id}\u0000${normPath}` : undefined;
+    const dedupKey = !rest && !isAts && normPath ? `${s.machine_id}\u0000${normPath}\u0000${name.toLowerCase()}` : undefined;
     const existing = dedupKey ? byMachinePath.get(dedupKey) : undefined;
     if (existing) {
       existing.count += s.total;

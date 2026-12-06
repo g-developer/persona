@@ -32,6 +32,7 @@ import { sameManager, useShownManager } from "../lib/manager-choice";
 import type { Session } from "../lib/types";
 import { Collapse, cx, EASE, Menu } from "../ui/atoms";
 import { Icon } from "../ui/icons";
+import { ListLoading } from "../ui/ListError";
 import { StateTally } from "../ui/StatusMark";
 import { HubNoticeLine as HubNoticeLineContent } from "./agents/HubNoticeRow";
 import type { MenuAt } from "../ui/menu-model";
@@ -772,7 +773,7 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
 
             {showWorkTabs && primaryTab === "local" && (
               <div data-sidebar-agents>
-                <Suspense fallback={<p className="px-2 py-2 text-[12px] text-ink-3">{t("sidebar.loading")}</p>}>
+                <Suspense fallback={<ListLoading />}>
                   <LocalAgentsTab
                     workspaceActions={workspaceActions}
                     reg={reg}
@@ -1079,7 +1080,7 @@ function AgentsBlock(props: AgentsBlockProps) {
   return (
     <div data-sidebar-agents>
       {tabSwitcher}
-      <Suspense fallback={<p className="px-2 py-2 text-[12px] text-ink-3">{t("sidebar.loading")}</p>}>
+      <Suspense fallback={<ListLoading />}>
         <LocalAgentsTab
           workspaceActions={props.workspaceActions}
           reg={props.reg}

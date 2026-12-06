@@ -1,6 +1,5 @@
 [
   "features/todos/board-reads.ts",
-  "features/todos/board-sidebar-tree.ts",
   "lib/agent-repos.ts",
   "lib/attention-signals-runtime.ts",
   "lib/extension-logo.ts",
@@ -15,7 +14,6 @@
   "views/SidebarTagGroups.tsx",
   "views/UsageBars.tsx",
   "views/UsageUnconnected.tsx",
-  "views/agents/AgentIntroducedUnreadControl.tsx",
   "views/agents/ClearSeenButton.tsx",
   "views/agents/HerdrNotices.tsx",
   "views/agents/HighlightsList.tsx",
