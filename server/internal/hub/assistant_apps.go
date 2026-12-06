@@ -74,7 +74,7 @@ func (h *Hub) assistantAppCall(ctx context.Context, from string, p assistantwire
 		out, err = h.assistantReviewsList(ctx, from, req)
 	case assistantwire.AppReviews + " " + assistantwire.ReviewsGet:
 		var req assistantwire.ReviewsGetParams
-		if err := json.Unmarshal(p.Params, &req); err != nil || strings.TrimSpace(req.ID) == "" {
+		if err := json.Unmarshal(p.Params, &req); err != nil || strings.TrimSpace(string(req.ID)) == "" {
 			return nil, true, errors.New("reviews.get requires id")
 		}
 		out, err = h.assistantReviewsGet(ctx, from, req)
@@ -132,7 +132,7 @@ func (h *Hub) assistantReviewsGet(ctx context.Context, from string, req assistan
 	if store == nil {
 		return assistantwire.ReviewsGetResult{}, errors.New("review store unavailable")
 	}
-	snap, _, comments, err := store.ReviewSnapshotByID(ctx, strings.TrimSpace(req.ID))
+	snap, _, comments, err := store.ReviewSnapshotByID(ctx, strings.TrimSpace(string(req.ID)))
 	if err != nil {
 		return assistantwire.ReviewsGetResult{}, err
 	}
@@ -150,7 +150,7 @@ func (h *Hub) assistantReviewsGet(ctx context.Context, from string, req assistan
 				continue
 			}
 			wireComments = append(wireComments, assistantwire.ReviewShareComment{
-				ID:                   c.ID,
+				ID:                   assistantwire.ReviewShareCommentID(c.ID),
 				ParentID:             c.ParentID,
 				SectionKey:           c.SectionKey,
 				SectionLabel:         c.SectionLabel,
@@ -165,7 +165,7 @@ func (h *Hub) assistantReviewsGet(ctx context.Context, from string, req assistan
 				ResolutionNote:       c.ResolutionNote,
 				ResolvedBy:           c.ResolvedBy,
 				ResolvedAt:           c.ResolvedAt,
-				ResolvedInSnapshotID: c.ResolvedInSnapshotID,
+				ResolvedInSnapshotID: assistantwire.ReviewShareID(c.ResolvedInSnapshotID),
 				Body:                 c.Body,
 				CreatedAt:            c.CreatedAt,
 			})
@@ -178,16 +178,16 @@ func (h *Hub) assistantReviewsGet(ctx context.Context, from string, req assistan
 	wireEvents := make([]assistantwire.ReviewShareCommentEvent, 0, len(events))
 	for _, ev := range events {
 		wireEvents = append(wireEvents, assistantwire.ReviewShareCommentEvent{
-			ID:            ev.ID,
-			CommentID:     ev.CommentID,
+			ID:            assistantwire.ReviewShareCommentEventID(ev.ID),
+			CommentID:     assistantwire.ReviewShareCommentID(ev.CommentID),
 			ActorRole:     ev.ActorRole,
 			ActorName:     ev.ActorName,
 			EventKind:     ev.EventKind,
 			FromStatus:    ev.FromStatus,
 			ToStatus:      ev.ToStatus,
 			Note:          ev.Note,
-			RefSnapshotID: ev.RefSnapshotID,
-			RefSessionID:  ev.RefSessionID,
+			RefSnapshotID: assistantwire.ReviewShareID(ev.RefSnapshotID),
+			RefSessionID:  assistantwire.ReviewShareSessionID(ev.RefSessionID),
 			CreatedAt:     ev.CreatedAt,
 		})
 	}
@@ -201,7 +201,7 @@ func (h *Hub) assistantReviewsGet(ctx context.Context, from string, req assistan
 
 func reviewShareSummaryWire(s db.ReviewSnapshot, now time.Time) assistantwire.ReviewShareSummary {
 	return assistantwire.ReviewShareSummary{
-		ID:                   s.ID,
+		ID:                   assistantwire.ReviewShareID(s.ID),
 		TokenPreview:         s.TokenPreview,
 		Title:                s.Title,
 		Status:               reviewSnapshotStatus(s, now),
@@ -209,8 +209,8 @@ func reviewShareSummaryWire(s db.ReviewSnapshot, now time.Time) assistantwire.Re
 		HasPasscode:          s.HasPasscode,
 		SourceMachine:        s.SourceMachine,
 		SourceSession:        s.SourceSession,
-		SourceItemID:         s.SourceItemID,
-		SupersedesSnapshotID: s.SupersedesSnapshotID,
+		SourceItemID:         assistantwire.ReviewShareSourceItemID(s.SourceItemID),
+		SupersedesSnapshotID: assistantwire.ReviewShareID(s.SupersedesSnapshotID),
 		CommentCount:         s.CommentCount,
 		UnreadCommentCount:   s.UnreadCommentCount,
 		OpenCommentCount:     s.OpenCommentCount,

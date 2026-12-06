@@ -16,20 +16,17 @@ const ManagerWriterLeaseKey = "assistant.writer_lease"
 // ErrWriterLeaseLost reports that this manager's writer lease was superseded by a newer epoch, expired, or released.
 var ErrWriterLeaseLost = errors.New("manager writer lease lost")
 
-// WriterLeasePhase identifies whether a writer-lease operation failed or stalled
-// while acquiring a connection from the pool or while executing SQL.
-type WriterLeasePhase string
-
+// Writer-lease error phase names distinguishing connection pool acquisition from SQL execution.
 const (
-	WriterLeasePhasePoolAcquire WriterLeasePhase = "pool_acquire"
-	WriterLeasePhaseSQLExec     WriterLeasePhase = "sql_exec"
+	WriterLeasePhasePoolAcquire = "pool_acquire"
+	WriterLeasePhaseSQLExec     = "sql_exec"
 )
 
 // WriterLeaseError tags a writer-lease failure with the phase where it occurred (pool acquisition vs SQL execution),
 // the selected pool role, and per-phase durations while preserving Unwrap for errors.Is / errors.As.
 type WriterLeaseError struct {
 	Op         string
-	Phase      WriterLeasePhase
+	Phase      string
 	PoolRole   PoolRole
 	AcquireDur time.Duration
 	ExecDur    time.Duration

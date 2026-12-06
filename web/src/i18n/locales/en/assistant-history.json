@@ -56,7 +56,6 @@
   "derived_section_workers": "Workers",
   "derived_current_batch": "Current batch",
   "derived_status_needs": "Needs you",
-  "derived_status_working": "Working",
   "derived_active_empty": "No active work",
   "derived_view_task": "View task",
   "derived_view_todos": "View to-do",

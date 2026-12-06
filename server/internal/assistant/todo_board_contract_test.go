@@ -18,15 +18,6 @@ import (
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
-func readTodoBoardForTest(t *testing.T, e *todoEnv) todosList {
-	t.Helper()
-	var list todosList
-	if err := json.Unmarshal(e.must(http.MethodGet, "/api/v1/todos", "").Body.Bytes(), &list); err != nil {
-		t.Fatal(err)
-	}
-	return list
-}
-
 func TestTodoBoardProjectGroupsAndExactPRWaitPostgres(t *testing.T) {
 	e, st := topologyPostgres(t)
 	e.s.repositoryCheck = func(context.Context, repository.Identity) error { return nil }

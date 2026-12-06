@@ -974,6 +974,7 @@ func (s *Service) sanitizeConversationTopicProposals(
 	now time.Time,
 ) ([]db.AssistantConversationTopicRow, assistantwire.ConversationTopicFailure, error) {
 	proposed := make([]db.AssistantConversationTopicRow, 0, len(rawTopics))
+	seenIndex := make(map[string]int, len(rawTopics))
 	var (
 		droppedInvalidSource  int
 		firstInvalidSourceErr error
@@ -1060,6 +1061,23 @@ func (s *Service) sanitizeConversationTopicProposals(
 				short(resolved.key.LogicalConversationID), candidate.ID, err)
 			continue
 		}
+		if idx, dup := seenIndex[row.ID]; dup {
+			existing := proposed[idx]
+			if existing.Resolution == "" && row.Resolution != "" {
+				existing.Resolution = row.Resolution
+			}
+			if existing.TodoID == "" && row.TodoID != "" {
+				existing.TodoID = row.TodoID
+			}
+			if existing.TargetConversationID == "" && row.TargetConversationID != "" {
+				existing.TargetConversationID = row.TargetConversationID
+			}
+			proposed[idx] = existing
+			s.logf("conversation topics: deduplicated duplicate proposed topic for %s: id=%q",
+				short(resolved.key.LogicalConversationID), row.ID)
+			continue
+		}
+		seenIndex[row.ID] = len(proposed)
 		proposed = append(proposed, row)
 	}
 	dropped := droppedInvalidSource + droppedInvalidItem

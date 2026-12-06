@@ -5,6 +5,7 @@ import { storeDraft } from "../lib/drafts";
 import { mainConversationMachine } from "../lib/feed-cache";
 import { addContext, newContext, whenComposer } from "../lib/links";
 import { openPanel } from "../lib/panel";
+import { scrollBehavior } from "../ui/stream/motion";
 import { navigate } from "../lib/router";
 import { getState, useStore } from "../lib/store";
 import { rewriteReviewMarkdownAssets } from "../sharing/review-assets";
@@ -547,7 +548,7 @@ export function ReviewsPage({
           target = Array.from(headings).find((el) => (el.textContent ?? "").trim().includes(secLabel));
         }
       }
-      target?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+      target?.scrollIntoView?.({ behavior: scrollBehavior(), block: "center" });
     },
     [detail],
   );

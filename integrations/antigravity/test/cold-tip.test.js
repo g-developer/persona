@@ -37,6 +37,16 @@ function settle(file, agoMs) {
   utimesSync(file, past, past)
 }
 
+function installFakeClock(t) {
+  const realNow = Date.now
+  let offsetMs = 0
+  Date.now = () => realNow() + offsetMs
+  t.after(() => { Date.now = realNow })
+  return {
+    advance(ms) { offsetMs += ms },
+  }
+}
+
 function writeTranscript(agyDir, rawId, steps) {
   const brainDir = join(agyDir, 'brain', rawId)
   const logs = join(brainDir, '.system_generated', 'logs')
@@ -133,11 +143,13 @@ async function startRuntime(t, prefix) {
 const probe = (sid, after) => ({ session_id: sid, after_seq: after, limit: 500, lazy_images: true })
 
 test('the tail probe of an unchanged small transcript reads nothing from disk', async (t) => {
+  const clock = installFakeClock(t)
   const env = await startRuntime(t, 'agy-cold-tip-')
   const rawId = '55555555-5555-4555-8555-000000000001'
   const sid = `agy-${rawId}`
   const steps = makeSteps(0, 30, 'x'.repeat(64))
   const { brainDir, file } = writeTranscript(env.agyDir, rawId, steps)
+  clock.advance(2_000)
   writeSummary(env.agyDir, rawId, steps.length)
   assert.ok(statSync(file).size < 1024 * 1024, 'well under the 8 MiB floor of the tail cache')
   await env.start()
@@ -169,12 +181,14 @@ test('the tail probe of an unchanged small transcript reads nothing from disk', 
 })
 
 test('a changed transcript is read again once, and its new tip is then answered without reads', async (t) => {
+  const clock = installFakeClock(t)
   const env = await startRuntime(t, 'agy-cold-tip-grow-')
   const rawId = '55555555-5555-4555-8555-000000000002'
   const sid = `agy-${rawId}`
   const pad = 'y'.repeat(2048)
   const steps = makeSteps(0, 90, pad)
   const { brainDir, file } = writeTranscript(env.agyDir, rawId, steps)
+  clock.advance(2_000)
   writeSummary(env.agyDir, rawId, steps.length)
   await env.start()
 
@@ -187,6 +201,7 @@ test('a changed transcript is read again once, and its new tip is then answered 
   const more = makeSteps(steps.length, 3, pad)
   appendFileSync(file, more.map((s) => JSON.stringify(s)).join('\n') + '\n')
   settle(file, 5_000)
+  clock.advance(2_000)
   writeSummary(env.agyDir, rawId, steps.length + more.length, '2026-12-01T00:05:00Z')
   const size = statSync(file).size
 

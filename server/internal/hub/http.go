@@ -232,6 +232,7 @@ func (h *Hub) auth(next http.Handler) http.Handler {
 			var err error
 			if p, ok, err = h.lookupToken(r.Context(), tok); err != nil {
 				// A store failure must not cause paired apps to forget valid credentials.
+				h.logf("auth: token store lookup failed on %s %s: %v", r.Method, r.URL.Path, err)
 				retryAfter(w, 5*time.Second)
 				h.securityError(w, r, http.StatusServiceUnavailable, codeTokenStoreUnavailable, 0)
 				return

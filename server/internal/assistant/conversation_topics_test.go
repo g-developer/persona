@@ -1614,17 +1614,28 @@ func TestConversationTopicsSanitizePartialInvalidItemsVsFailClosed(t *testing.T)
 		}
 	})
 
-	t.Run("duplicate valid topic IDs still fail reconcile", func(t *testing.T) {
+	t.Run("duplicate proposed topic IDs are deduplicated by sanitize while raw duplicates still fail reconcile", func(t *testing.T) {
 		raw := []conversationTopicModelTopic{
+			{ID: "dup", Title: "First", Status: "needs_action", SourceItemID: "m1"},
+			{ID: "dup", Title: "Second", Status: "needs_action", Resolution: "Follow-up noted", TodoID: "todo-dup", SourceItemID: "m2"},
+		}
+		proposed, failCode, err := s.sanitizeConversationTopicProposals(ctx, resolved, sourceIdx, history, raw, now)
+		if err != nil || failCode != "" || len(proposed) != 1 {
+			t.Fatalf("sanitize duplicate IDs = (%+v, %q, %v), want 1 deduplicated row", proposed, failCode, err)
+		}
+		if proposed[0].Title != "First" || proposed[0].Resolution != "Follow-up noted" || proposed[0].TodoID != "todo-dup" {
+			t.Fatalf("deduplicated topic row = %+v, want first title with merged optional fields", proposed[0])
+		}
+		res, err := reconcileConversationTopicsWithRemovals(current, proposed, nil, map[string]string{"dup": "none"})
+		if err != nil || len(res.topics) == 0 {
+			t.Fatalf("reconcile after deduplication failed: res=%+v err=%v", res, err)
+		}
+		unsanitized := []db.AssistantConversationTopicRow{
 			{ID: "dup", Title: "First", Status: "needs_action", SourceItemID: "m1"},
 			{ID: "dup", Title: "Second", Status: "needs_action", SourceItemID: "m2"},
 		}
-		proposed, failCode, err := s.sanitizeConversationTopicProposals(ctx, resolved, sourceIdx, history, raw, now)
-		if err != nil || failCode != "" || len(proposed) != 2 {
-			t.Fatalf("sanitize duplicate IDs = (%+v, %q, %v)", proposed, failCode, err)
-		}
-		if _, err := reconcileConversationTopicsWithRemovals(current, proposed, nil, map[string]string{"dup": "none"}); err == nil {
-			t.Fatal("duplicate valid topic IDs must still fail reconcile")
+		if _, err := reconcileConversationTopicsWithRemovals(current, unsanitized, nil, map[string]string{"dup": "none"}); err == nil {
+			t.Fatal("unsanitized duplicate topic IDs must still fail reconcile")
 		}
 	})
 }
