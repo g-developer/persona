@@ -36,6 +36,7 @@ import { ListLoading } from "../ui/ListError";
 import { StateTally } from "../ui/StatusMark";
 import { HubNoticeLine as HubNoticeLineContent } from "./agents/HubNoticeRow";
 import type { MenuAt } from "../ui/menu-model";
+import { useShellEntry } from "../lib/shell-entry";
 import { lazyDialog } from "./LazyOverlay";
 import { lazyPage, type LazyPageComponent } from "../lib/lazy-page";
 import { useFolded } from "../lib/use-folded";
@@ -332,6 +333,7 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
   const routeKey = useActiveKey(route);
   const activeKey = route.name === "history" ? "history" : routeKey;
   const workBrowserReady = useStore((s) => s.features.includes("sessions_dimensions"));
+  const shellEntry = useShellEntry();
   const background = assistant?.background_supervisor;
   const mainline = useMemo(() => allConversations.filter((c) => !autoOrigin(c, background) && !isContinuation(c)), [allConversations, background]);
   const { continuations, tasks } = useMemo(() => {
@@ -458,6 +460,7 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
   }, [listedChats]);
   const { nav, track, reg, hover, hoverOver, highlight } = useGlide(activeKey);
   const go = useGo(onNavigate);
+  const goShell = useGoShell(go, route);
   const [savedPrimaryTab, setSavedPrimaryTab] = useState<PrimaryTab>(() => {
     if (hasDimFilter) return "local";
     const raw = storedValue(SIDEBAR_PRIMARY_TAB_KEY);
@@ -825,6 +828,8 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
 
         {active && workBrowserReady && <PendingAgents route={route} reg={reg} hover={hover} go={go} onNewAgent={onNewAgent} onNavigate={onNavigate} />}
         {!workBrowserReady && <NavRow k="terminal" reg={reg} hover={hover} active={activeKey === "terminal"} to={{ name: "terminal" }} go={go} label={t("work-entry.title")} icon={HISTORY_ICON} />}
+        {/* Terminal (/shell) beside History: in the Pending section when that is drawn, else here (lib/shell-entry.ts) */}
+        {shellEntry && !(active && workBrowserReady) && <NavRow k="shell" reg={reg} hover={hover} active={route.name === "shell"} to={{ name: "shell" }} go={goShell} label={t("sidebar.nav_shell")} icon="terminal" />}
         </div>
       </div>
       </div>
@@ -856,6 +861,19 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
   );
 }
 
+/** The Terminal row's way there (lib/shell-entry.ts): from the Terminal page itself it takes the place of the shell on
+ *  screen, which the page then puts back, so Back does not land on the same shell again. It is lit on any of the page's
+ *  addresses; a shell of the opt-in listing is lit too (lib/persona-nav.ts sidebarActiveKey). */
+function useGoShell(go: GoFn, route: Route): GoFn {
+  const onShell = route.name === "shell";
+  return useCallback<GoFn>((to, open) => go(to, () => {
+    if (open?.()) return true;
+    if (!onShell) return false;
+    navigate(to, true);
+    return true;
+  }), [go, onShell]);
+}
+
 function PendingAgents({ route, reg, hover, go, onNewAgent, onNavigate, onShowAgents, onCodeProjects }: {
   route: Route; reg: RegFn; hover: (key: string | null) => void; go: GoFn; onNewAgent: () => void; onNavigate?: () => void; onShowAgents?: () => void; onCodeProjects?: () => void;
 }) {
@@ -865,6 +883,8 @@ function PendingAgents({ route, reg, hover, go, onNewAgent, onNavigate, onShowAg
   const answered = useStore((s) => s.answered);
   const machines = useScopedMachines();
   const rows = useMemo(() => sidebarPending(sessions, interactions, answered), [sessions, interactions, answered]);
+  const shellEntry = useShellEntry();
+  const goShell = useGoShell(go, route);
   const [folded, toggle] = useFolded("work-pending", false, { all: false });
   return (
     <Section top title={t("work-entry.pending")} folded={folded} onToggle={toggle} right={<>{onCodeProjects && <SectionAdd icon="folder" label={t("lib-agent-groups.by_code_projects")} onClick={onCodeProjects} />}{onShowAgents && <SectionAdd icon="agent" label={t("work-entry.all")} onClick={onShowAgents} />}<AgentsAdd onNewAgent={onNewAgent} onNavigate={onNavigate} /></>}>
@@ -880,6 +900,7 @@ function PendingAgents({ route, reg, hover, go, onNewAgent, onNavigate, onShowAg
           badge={row.cards.length > 1 ? row.cards.length : undefined} badgeTone="attention" badgeLabel={row.cards.length > 1 ? t("sidebar.pending_requests_badge_title", { count: row.cards.length }) : undefined} />;
       })}
       <NavRow k="work:all" reg={reg} hover={hover} active={false} to={{ name: "terminal" }} go={go} label={t("work-entry.all")} icon={HISTORY_ICON} />
+      {shellEntry && <NavRow k="shell" reg={reg} hover={hover} active={route.name === "shell"} to={{ name: "shell" }} go={goShell} label={t("sidebar.nav_shell")} icon="terminal" />}
     </Section>
   );
 }

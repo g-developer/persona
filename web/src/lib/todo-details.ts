@@ -7,6 +7,7 @@ import { timeMs } from "./times";
 import type { TriageSection } from "./todo-triage";
 import { findTodoForSpace, isCancelled, type SessionLookup, type Todo, type TodoAgent, type TodoSpace } from "./todos";
 import type { Session } from "./types";
+import { spaceLabel } from "./space-name";
 
 /** The hub can put an unread delivery outside Just finished. Older rows can still use their Just finished placement. */
 export function isFinishedUnseen(todo: Todo, section?: TriageSection): boolean {
@@ -120,7 +121,7 @@ export function formatAgentSource(
     }
     if (!spaceName && lookup) {
       const s = lookup(agent.machine_id, agent.session_id);
-      if (s?.space_name) spaceName = s.space_name;
+      if (s?.space_name) spaceName = spaceLabel(s) ?? s.space_name;
     }
     return spaceName ? t("lib-todos.with_project_named", { name: spaceName }) : t("lib-todos.with_project");
   }
