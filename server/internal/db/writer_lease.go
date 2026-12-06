@@ -195,6 +195,7 @@ func (d *DB) acquireManagerWriterLease(ctx context.Context, holder string, ttl t
 		return nil, errors.New("writer lease holder is required")
 	}
 	ttl = clampWriterLeaseTTL(ttl)
+	ctx = Control(ctx)
 	token := leaseRandom()
 	op := "acquire"
 	where := `WHERE COALESCE((s.value->>'released')::boolean, false) = true
@@ -268,6 +269,7 @@ func (d *DB) extendManagerWriterLease(ctx context.Context, l *ManagerWriterLease
 		return ErrWriterLeaseLost
 	}
 	ttl = clampWriterLeaseTTL(ttl)
+	ctx = Control(ctx)
 	op := "renew"
 	if allowExpired {
 		op = "reclaim"
@@ -312,6 +314,7 @@ func (d *DB) ReleaseManagerWriterLease(ctx context.Context, l *ManagerWriterLeas
 	if d.sets == HubSet || l == nil {
 		return nil
 	}
+	ctx = Control(ctx)
 	return d.withWriterLeaseConn(ctx, "release", func(ctlCtx context.Context, conn *pgxpool.Conn) error {
 		_, err := conn.Exec(ctlCtx, `UPDATE `+d.settingsTable()+`
 		SET value = jsonb_set(value, '{released}', 'true'::jsonb),
