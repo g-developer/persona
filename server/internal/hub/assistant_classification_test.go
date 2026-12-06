@@ -20,12 +20,13 @@ func TestAssistantClassificationAcrossSessionLists(t *testing.T) {
 	n.m.setSessions([]proto.Session{
 		{SessionID: "pane", Cwd: convDir, PaneID: "w1:p1", Status: proto.StatusIdle, Title: "terminal title"},
 		{SessionID: "symlink-pane", Cwd: "/data/home/me/.persona/assistant", PaneID: "w1:p2", Status: proto.StatusIdle},
+		{SessionID: "subagent-in-assistant-dir", Cwd: convDir, IsSubagent: true, ParentSessionID: "headless", Status: proto.StatusWorking},
 		{SessionID: "headless", Cwd: convDir, Status: proto.StatusWorking},
 		{SessionID: "runtime", Cwd: convDir, SourceKind: "runtime", Status: proto.StatusWorking},
 		{SessionID: "offline-assistant", Cwd: convDir, Status: proto.StatusOffline},
 		{SessionID: "ordinary", Cwd: "/code/app", PaneID: "w1:p3", Status: proto.StatusIdle},
 	})
-	want := map[string]bool{"pane": false, "symlink-pane": false, "headless": true, "runtime": true, "offline-assistant": true, "ordinary": false}
+	want := map[string]bool{"pane": false, "symlink-pane": false, "subagent-in-assistant-dir": false, "headless": true, "runtime": true, "offline-assistant": true, "ordinary": false}
 	check := func(label string, rows []proto.Session) {
 		t.Helper()
 		if len(rows) != len(want) {

@@ -457,3 +457,59 @@ func TestOpenedByIsTheExtensionThatAsked(t *testing.T) {
 		t.Fatalf("noted before opened_by was: %q", got)
 	}
 }
+
+func TestOriginsSkipAndPruneAgentIntroducedSessionsInAssistantDir(t *testing.T) {
+	ctx := context.Background()
+	f := newFakeHub().withMachine()
+	f.settings = &Settings{MachineID: "server", Timezone: "Asia/Shanghai"}
+	s := newTestService(t, f)
+
+	assistantDir := "/home/me/.persona/assistant"
+	sub := proto.Session{
+		MachineID: "server",
+		SessionID: "agy-subagent-1",
+		Cwd:       assistantDir + "/meridian-design",
+		Status:    proto.StatusDone,
+	}
+	sub.SetAgentIntroduced(true)
+	real := proto.Session{
+		MachineID: "server",
+		SessionID: "agy-real-1",
+		Cwd:       assistantDir,
+		Assistant: true,
+		Status:    proto.StatusIdle,
+	}
+	if isAssistantSession(&sub, assistantDir, s.id) {
+		t.Fatal("agent-introduced session in assistant dir must not classify as assistant")
+	}
+	if s.isAssistantRow(sub) {
+		t.Fatal("isAssistantRow must exclude agent-introduced sessions")
+	}
+	if s.assistantsConversation(ctx, "server", sub) {
+		t.Fatal("assistantsConversation must exclude agent-introduced sessions")
+	}
+
+	// Simulate an older backfilled origin entry mistakenly written for the subagent before the fix.
+	s.origins.mu.Lock()
+	if !s.originsLocked(ctx) {
+		s.origins.mu.Unlock()
+		t.Fatal("originsLocked failed")
+	}
+	s.origins.m[sub.SessionID] = &convOrigin{
+		MachineID: "server",
+		Origin:    OriginUser,
+		By:        originByBackfill,
+		At:        time.Now().UTC(),
+	}
+	s.origins.mu.Unlock()
+
+	if _, err := s.backfillOrigins(ctx, "server", []proto.Session{sub, real}, false); err != nil {
+		t.Fatalf("backfillOrigins failed: %v", err)
+	}
+	if origin, _ := originOf(f, sub.SessionID); origin != "" {
+		t.Fatalf("stale backfilled origin for agent-introduced subagent was not pruned: origin=%q", origin)
+	}
+	if origin, _ := originOf(f, real.SessionID); origin != OriginUser {
+		t.Fatalf("real assistant conversation origin = %q, want %q", origin, OriginUser)
+	}
+}

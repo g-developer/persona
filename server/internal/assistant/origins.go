@@ -361,6 +361,9 @@ func (s *Service) firstMessage(ctx context.Context, machine, id string) (string,
 // isAssistantRow: c runs in one of this manager's assistant directories (the hub's Assistant flag on a
 // decorated list; the node's own lists only have the directory), or a meeting room (#6048).
 func (s *Service) isAssistantRow(c proto.Session) bool {
+	if c.IsAgentIntroduced() {
+		return false
+	}
 	return c.Assistant || c.PaneID == "" && c.Cwd != "" && (identity.IsAssistantDirOf(c.Cwd, s.id) || isMeetingRoomCwd(c.Cwd) || c.Origin == OriginMeeting)
 }
 
@@ -381,11 +384,20 @@ func (s *Service) backfillOrigins(ctx context.Context, machine string, list []pr
 		return res, errors.New("conversation origins could not be read")
 	}
 	var todo []proto.Session
+	pruned := false
 	for _, c := range list {
-		if c.SessionID == "" || !s.isAssistantRow(c) {
+		if c.SessionID == "" {
 			continue
 		}
 		o := b.m[c.SessionID]
+		if !s.isAssistantRow(c) {
+			if o != nil && o.By == originByBackfill && c.IsAgentIntroduced() {
+				delete(b.m, c.SessionID)
+				b.checked[c.SessionID] = true
+				pruned = true
+			}
+			continue
+		}
 		if o != nil && (o.By != originByBackfill || !redo) {
 			continue
 		}
@@ -394,10 +406,21 @@ func (s *Service) backfillOrigins(ctx context.Context, machine string, list []pr
 		}
 		todo = append(todo, c)
 	}
-	b.mu.Unlock()
 	if len(todo) == 0 {
+		var err error
+		if pruned {
+			err = s.saveOriginsLocked(ctx)
+		}
+		b.mu.Unlock()
+		if err != nil {
+			return res, err
+		}
+		if pruned {
+			s.publish(ctx)
+		}
 		return res, nil
 	}
+	b.mu.Unlock()
 
 	ev := s.gatherOriginEvidence(ctx)
 	main := s.settings(ctx).Main
@@ -425,7 +448,7 @@ func (s *Service) backfillOrigins(ctx context.Context, machine string, list []pr
 
 	b.mu.Lock()
 	now := time.Now().UTC()
-	changed := false
+	changed := pruned
 	for _, g := range guesses {
 		id := g.c.SessionID
 		b.checked[id] = true
@@ -512,7 +535,12 @@ func (s *Service) originsChanged(machine string, list []proto.Session) {
 	}
 	need := false
 	for _, c := range list {
-		if c.SessionID != "" && b.m[c.SessionID] == nil && !b.checked[c.SessionID] && s.isAssistantRow(c) {
+		if c.SessionID == "" {
+			continue
+		}
+		o := b.m[c.SessionID]
+		if (o == nil && !b.checked[c.SessionID] && s.isAssistantRow(c)) ||
+			(o != nil && o.By == originByBackfill && c.IsAgentIntroduced()) {
 			need = true
 			break
 		}
