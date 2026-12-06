@@ -1091,6 +1091,7 @@ test('desktop backfills missing cwd and untitled stand-in titles from transcript
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const rootId = '11111111-aaaa-4bbb-8ccc-111111111111'
   const subId = '22222222-aaaa-4bbb-8ccc-222222222222'
+  const convSubId = '22222222-bbbb-4bbb-8ccc-222222222222'
   const orphanId = '33333333-aaaa-4bbb-8ccc-333333333333'
   const spoofId = '44444444-aaaa-4bbb-8ccc-444444444444'
   const titledId = '55555555-aaaa-4bbb-8ccc-555555555555'
@@ -1113,6 +1114,14 @@ test('desktop backfills missing cwd and untitled stand-in titles from transcript
       type: 'SYSTEM_MESSAGE',
       source: 'SYSTEM',
       content: `The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-30T04:37:15Z sender=${rootId}/task-1 priority=HIGH content=Verify PR #42 unit tests\n</SYSTEM_MESSAGE>`,
+    },
+  ])
+  writeSteps(convSubId, [
+    {
+      step_index: 0,
+      type: 'SYSTEM_MESSAGE',
+      source: 'SYSTEM',
+      content: `The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-30T04:37:15Z sender=${rootId}/task-2 priority=HIGH content=Check conv metadata parent\n</SYSTEM_MESSAGE>`,
     },
   ])
   writeSteps(orphanId, [
@@ -1138,12 +1147,13 @@ test('desktop backfills missing cwd and untitled stand-in titles from transcript
     socketPath: node.path,
     workingPollMs: 0,
     discover: async () => ({ httpPort: 12345, csrfToken: 'tok' }),
-    conversationCall: async () => ({ conversations: [] }),
+    conversationCall: async () => ({ conversations: [{ id: convSubId, metadata: { parentConversationId: rootId }, state: { runState: 'RUN_STATE_IDLE', updateTime: nowIso } }] }),
     call: async (_, method) => {
       if (method === 'GetAllCascadeTrajectories') {
         return {
           trajectorySummaries: {
             [subId]: { lastModifiedTime: nowIso, stepCount: 1, trajectoryMetadata: { parentConversationId: rootId } },
+            [convSubId]: { lastModifiedTime: nowIso, stepCount: 1 },
             [rootId]: { lastModifiedTime: nowIso, stepCount: 1 },
             [orphanId]: { lastModifiedTime: nowIso, stepCount: 1 },
             [spoofId]: { lastModifiedTime: nowIso, stepCount: 1 },
@@ -1158,7 +1168,7 @@ test('desktop backfills missing cwd and untitled stand-in titles from transcript
   await runtime.start()
   await node.ready
 
-  await waitUntil('enriched desktop sessions pushed', () => node.last('runtime.sessions')?.sessions?.length === 5)
+  await waitUntil('enriched desktop sessions pushed', () => node.last('runtime.sessions')?.sessions?.length === 6)
   const byId = new Map(node.last('runtime.sessions').sessions.map(s => [s.session_id, s]))
 
   const root = byId.get('desktop-agy-' + rootId)
@@ -1176,6 +1186,11 @@ test('desktop backfills missing cwd and untitled stand-in titles from transcript
   assert.equal(sub.agent_introduced, true)
   assert.equal(sub.is_subagent, true)
   assert.equal(sub.parent_session_id, 'desktop-agy-' + rootId)
+
+  const convSub = byId.get('desktop-agy-' + convSubId)
+  assert.equal(convSub.agent_introduced, true)
+  assert.equal(convSub.is_subagent, true)
+  assert.equal(convSub.parent_session_id, 'desktop-agy-' + rootId)
 
   const orphan = byId.get('desktop-agy-' + orphanId)
   assert.equal(orphan.cwd, '/workspace/home')

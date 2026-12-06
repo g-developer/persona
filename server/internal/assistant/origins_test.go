@@ -5,9 +5,11 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -542,4 +544,156 @@ func TestOriginsSkipAndPruneAgentIntroducedSessionsInAssistantDir(t *testing.T) 
 	if origin, _ := originOf(f, real.SessionID); origin != OriginUser {
 		t.Fatalf("real assistant conversation origin = %q, want %q", origin, OriginUser)
 	}
+}
+
+type failPutSettingStore struct {
+	*memStore
+	mu   sync.Mutex
+	fail map[string]error
+}
+
+func (f *failPutSettingStore) PutSetting(ctx context.Context, key string, val any) error {
+	f.mu.Lock()
+	err := f.fail[key]
+	f.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return f.memStore.PutSetting(ctx, key, val)
+}
+
+func TestBackfillOriginsRollsBackOnSaveError(t *testing.T) {
+	ctx := context.Background()
+	f := newFakeHub().withMachine()
+	f.settings = &Settings{MachineID: "server", Timezone: "Asia/Shanghai"}
+	st := &failPutSettingStore{memStore: &memStore{}, fail: map[string]error{}}
+	s := withSettings(t, f, New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t)}))
+
+	const assistantDir = "/tmp/persona-assistant-rollback"
+	sub := proto.Session{
+		MachineID: "server",
+		SessionID: "sub-1",
+		Cwd:       assistantDir,
+		Status:    proto.StatusDone,
+	}
+	sub.SetAgentIntroduced(true)
+	real := proto.Session{
+		MachineID: "server",
+		SessionID: "real-1",
+		Title:     "Real Chat",
+		Cwd:       assistantDir,
+		Assistant: true,
+		Status:    proto.StatusDone,
+	}
+
+	s.origins.mu.Lock()
+	if !s.originsLocked(ctx) {
+		s.origins.mu.Unlock()
+		t.Fatal("originsLocked failed")
+	}
+	s.origins.m[sub.SessionID] = &convOrigin{
+		MachineID: "server",
+		Origin:    OriginUser,
+		By:        originByBackfill,
+		At:        time.Now().UTC(),
+	}
+	if err := s.saveOriginsLocked(ctx); err != nil {
+		s.origins.mu.Unlock()
+		t.Fatalf("saveOriginsLocked: %v", err)
+	}
+	s.origins.mu.Unlock()
+
+	saveErr := errors.New("db write failed")
+	st.mu.Lock()
+	st.fail[originsKey] = saveErr
+	st.mu.Unlock()
+
+	// Prune-only branch (todo == 0): must restore pruned entry and checked state on error.
+	if _, err := s.backfillOrigins(ctx, "server", []proto.Session{sub}, false); !errors.Is(err, saveErr) {
+		t.Fatalf("prune-only error = %v, want %v", err, saveErr)
+	}
+	s.origins.mu.Lock()
+	if s.origins.m[sub.SessionID] == nil || s.origins.checked[sub.SessionID] {
+		s.origins.mu.Unlock()
+		t.Fatalf("prune-only failure mutated memory: m=%+v checked=%v", s.origins.m[sub.SessionID], s.origins.checked[sub.SessionID])
+	}
+	s.origins.mu.Unlock()
+
+	// Todo > 0 + prune branch: must restore both added and pruned entries on error, then succeed once cleared.
+	if _, err := s.backfillOrigins(ctx, "server", []proto.Session{sub, real}, false); !errors.Is(err, saveErr) {
+		t.Fatalf("todo+prune error = %v, want %v", err, saveErr)
+	}
+	s.origins.mu.Lock()
+	if s.origins.m[sub.SessionID] == nil || s.origins.m[real.SessionID] != nil || s.origins.checked[real.SessionID] {
+		s.origins.mu.Unlock()
+		t.Fatalf("todo+prune failure mutated memory: sub=%+v real=%+v checkedReal=%v", s.origins.m[sub.SessionID], s.origins.m[real.SessionID], s.origins.checked[real.SessionID])
+	}
+	s.origins.mu.Unlock()
+
+	st.mu.Lock()
+	delete(st.fail, originsKey)
+	st.mu.Unlock()
+	if _, err := s.backfillOrigins(ctx, "server", []proto.Session{sub, real}, false); err != nil {
+		t.Fatalf("retry after db recovery failed: %v", err)
+	}
+	s.origins.mu.Lock()
+	subAfter := s.origins.m[sub.SessionID]
+	realAfter := s.origins.m[real.SessionID]
+	s.origins.mu.Unlock()
+	if subAfter != nil || realAfter == nil || realAfter.Origin != OriginUser {
+		t.Fatalf("retry state mismatch: sub=%+v real=%+v", subAfter, realAfter)
+	}
+}
+
+func TestOriginsChangedQueuesConcurrentMachines(t *testing.T) {
+	ctx := context.Background()
+	f := newFakeHub()
+	f.sessions["mac1"] = nil
+	f.sessions["mac2"] = nil
+	f.hello.Assistant.MachineID = "mac1"
+	f.settings = &Settings{MachineID: "mac1", Timezone: "Asia/Shanghai"}
+	s := newTestService(t, f)
+
+	started := make(chan string, 2)
+	release := make(chan struct{})
+	f.readHooks.beforeCall = func(p DeviceCall) {
+		if p.Device == "mac1" {
+			started <- p.Device
+			<-release
+		}
+	}
+
+	s.origins.mu.Lock()
+	if !s.originsLocked(ctx) {
+		s.origins.mu.Unlock()
+		t.Fatal("originsLocked failed")
+	}
+	s.origins.mu.Unlock()
+
+	c1 := proto.Session{MachineID: "mac1", SessionID: "c1", Title: "hub msg", Cwd: "/a", Assistant: true, Status: proto.StatusDone}
+	s.titleNew("mac1", "c1", time.Now())
+	c2 := proto.Session{MachineID: "mac2", SessionID: "c2", Title: "mac2 chat", Cwd: "/a", Assistant: true, Status: proto.StatusDone}
+
+	s.originsChanged("mac1", []proto.Session{c1})
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for mac1 backfill to start")
+	}
+
+	// Arriving while mac1 backfill is running must queue mac2 instead of dropping it.
+	s.originsChanged("mac2", []proto.Session{c2})
+	close(release)
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		s.origins.mu.Lock()
+		done := s.origins.m["c2"] != nil && !s.origins.running
+		s.origins.mu.Unlock()
+		if done {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("queued mac2 backfill did not complete after mac1 finished")
 }

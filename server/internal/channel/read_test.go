@@ -535,6 +535,16 @@ func TestFoldedRunAnswer(t *testing.T) {
 	if got, all := RunAnswer(&Run{MsgIDs: []string{"wechat-1"}}, []proto.Item{userSays("wechat-1", "一"), agentSays("答一"), userSays("x", "y"), agentSays("答y")}); !all || texts(got) != "答一" {
 		t.Errorf("one message: %q, %v; want the first answer, true", texts(got), all)
 	}
+	// Single-message run interrupted mid-turn by a queued message with its own ClientMsgID must not truncate before the answer.
+	if got, all := RunAnswer(&Run{MsgIDs: []string{"wechat-1"}}, []proto.Item{
+		userSays("wechat-1", "一"),
+		toolUse,
+		{Role: "user", Kind: proto.KindText, Text: "二", ClientMsgID: "wechat-2", Queued: true},
+		toolResult,
+		agentSays("一起答"),
+	}); !all || texts(got) != "一起答" {
+		t.Errorf("single message with queued mid-turn: %q, %v; want 一起答, true", texts(got), all)
+	}
 }
 
 // A supervision turn injected after a channel message's answer in the same main conversation must not overwrite the

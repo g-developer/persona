@@ -465,3 +465,31 @@ func TestNativeArchiveDoneMarksSessionRead(t *testing.T) {
 		t.Fatalf("native archive done seen_at = %v (err %v), want >= %v", seenTimes[[2]string{"mac", "codex-native"}], err, turnAt)
 	}
 }
+
+func TestNativeUnarchiveMissingRolloutStopsRetrying(t *testing.T) {
+	ft := newFleetTest(t)
+	ft.d.setSessions("mac", []proto.Session{{MachineID: "mac", SessionID: "codex-gone", Agent: "codex", Status: proto.StatusDone}})
+	nn := playNativeNode(ft, "mac")
+	nn.set(func(string) (any, error) {
+		return nil, &rpc.Error{Message: "Codex did not unarchive it: codex: no archived rollout found for thread id 123 (-32600)", Code: "native_archive_failed"}
+	})
+	key := runtimeListID("mac", "codex-gone")
+	ft.s.agentNative.mu.Lock()
+	ft.s.agentNative.loaded = true
+	ft.s.agentNative.records = map[string]agentNativeArchive{
+		key: {MachineID: "mac", SessionID: "codex-gone", Archived: false, State: nativeArchivePending, Tries: 12, wish: 1},
+	}
+	ft.s.agentNative.mu.Unlock()
+	if ft.s.nativeArchiveOnce(context.Background(), key) {
+		t.Fatal("expected missing rollout unarchive failure not to schedule another retry")
+	}
+	if v := ft.s.nativeArchiveView("mac", "codex-gone"); v == nil || v.State != nativeArchiveUnsupported || v.Error == "" {
+		t.Fatalf("got nativeArchiveView = %+v, want unsupported", v)
+	}
+	ft.s.agentNative.mu.Lock()
+	tries := ft.s.agentNative.records[key].Tries
+	ft.s.agentNative.mu.Unlock()
+	if tries != 0 {
+		t.Fatalf("got Tries = %d, want 0", tries)
+	}
+}
