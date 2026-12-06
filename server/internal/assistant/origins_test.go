@@ -509,6 +509,36 @@ func TestOriginsSkipAndPruneAgentIntroducedSessionsInAssistantDir(t *testing.T) 
 	if origin, _ := originOf(f, sub.SessionID); origin != "" {
 		t.Fatalf("stale backfilled origin for agent-introduced subagent was not pruned: origin=%q", origin)
 	}
+	// Different machine with a colliding session ID must not prune server's backfilled origin.
+	s.origins.mu.Lock()
+	s.origins.m["shared-id"] = &convOrigin{
+		MachineID: "server",
+		Origin:    OriginUser,
+		By:        originByBackfill,
+		At:        time.Now().UTC(),
+	}
+	if err := s.saveOriginsLocked(ctx); err != nil {
+		s.origins.mu.Unlock()
+		t.Fatalf("saveOriginsLocked failed: %v", err)
+	}
+	s.origins.mu.Unlock()
+	otherMachineSub := proto.Session{
+		MachineID: "other-box",
+		SessionID: "shared-id",
+		Cwd:       assistantDir,
+		Status:    proto.StatusDone,
+	}
+	otherMachineSub.SetAgentIntroduced(true)
+	if _, err := s.backfillOrigins(ctx, "other-box", []proto.Session{otherMachineSub}, false); err != nil {
+		t.Fatalf("backfillOrigins other-box failed: %v", err)
+	}
+	s.origins.mu.Lock()
+	kept := s.origins.m["shared-id"]
+	s.origins.mu.Unlock()
+	if kept == nil || kept.Origin != OriginUser || kept.MachineID != "server" {
+		t.Fatalf("colliding session id on other machine pruned server origin: got %+v", kept)
+	}
+
 	if origin, _ := originOf(f, real.SessionID); origin != OriginUser {
 		t.Fatalf("real assistant conversation origin = %q, want %q", origin, OriginUser)
 	}

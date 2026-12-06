@@ -89,8 +89,6 @@ export function isAgentIntroducedHead(steps: readonly unknown[] | null | undefin
   return false;
 }
 
-const SUBAGENT_SENDER_RE = /\bsender=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/i;
-
 export function subagentParentFromHead(steps: readonly unknown[] | null | undefined): string {
   if (!Array.isArray(steps)) return "";
   for (const step of steps) {
@@ -101,7 +99,11 @@ export function subagentParentFromHead(steps: readonly unknown[] | null | undefi
     if (!type && !source) continue;
     if (type === "SYSTEM_MESSAGE" || type === "CORTEX_STEP_TYPE_SYSTEM_MESSAGE") {
       const content = typeof typed.content === "string" ? typed.content : "";
-      const match = SUBAGENT_SENDER_RE.exec(content);
+      const firstLine = content.replace(/^\s*<SYSTEM_MESSAGE>\s*\r?\n/i, "").split(/\r?\n/, 1)[0] || "";
+      if (!/^\s*\[Message\](?:\s|$)/i.test(firstLine)) return "";
+      const bodyStart = firstLine.search(/\bcontent=/i);
+      const header = bodyStart >= 0 ? firstLine.slice(0, bodyStart) : firstLine;
+      const match = /\bsender=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\/|\b)/i.exec(header);
       if (match?.[1]) return match[1].toLowerCase();
     }
     return "";

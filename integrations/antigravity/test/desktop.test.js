@@ -1173,6 +1173,9 @@ test('desktop backfills missing cwd and untitled stand-in titles from transcript
   assert.equal(sub.space_name, 'repo-x')
   assert.equal(sub.title, 'Verify PR #42 unit tests')
   assert.equal(sub.title_source, 'prompt')
+  assert.equal(sub.agent_introduced, true)
+  assert.equal(sub.is_subagent, true)
+  assert.equal(sub.parent_session_id, 'desktop-agy-' + rootId)
 
   const orphan = byId.get('desktop-agy-' + orphanId)
   assert.equal(orphan.cwd, '/workspace/home')

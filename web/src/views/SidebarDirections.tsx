@@ -39,8 +39,13 @@ export function sidebarConversations(
   manager?: string,
 ): Session[] {
   const liveById = new Map<string, Session>();
+  const excludedIds = new Set<string>();
   for (const s of live) {
-    if (!s.assistant || s.space || !sameManager(s.manager, manager)) continue;
+    if (!sameManager(s.manager, manager)) continue;
+    if (!s.assistant || s.space || s.agent_introduced || s.is_subagent) {
+      excludedIds.add(s.session_id);
+      continue;
+    }
     liveById.set(s.session_id, s);
   }
   const out: Session[] = [];
@@ -48,7 +53,7 @@ export function sidebarConversations(
   for (const c of listed) {
     seen.add(c.session_id);
     // a side chat is only in its parent's Side sessions panel (lib/side-chat.ts)
-    if (!availableConversation(c) || isAside(c)) continue;
+    if (!availableConversation(c) || isAside(c) || excludedIds.has(c.session_id)) continue;
     const pushed = liveById.get(c.session_id);
     if (pushed) {
       if (!availableConversation(pushed) || pushed.archived === true) continue;

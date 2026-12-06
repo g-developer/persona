@@ -134,7 +134,10 @@ export function mergeConversations(fetched: Conversation[], listed: Session[], l
     by.set(s.session_id, { ...prev, ...s, ...(topic_summary ? { topic_summary } : {}) });
   }
   for (const s of live) {
-    if (!s.assistant || s.space || !sameManager(s.manager, manager)) continue;
+    if (!s.assistant || s.space || s.agent_introduced || s.is_subagent || !sameManager(s.manager, manager)) {
+      if (sameManager(s.manager, manager)) by.delete(s.session_id);
+      continue;
+    }
     const prev = by.get(s.session_id);
     const topic_summary = newerTopicSummary(prev?.topic_summary, s.topic_summary);
     by.set(s.session_id, { ...prev, ...s, archived: s.archived === true, ...(topic_summary ? { topic_summary } : {}) });

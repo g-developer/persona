@@ -1705,9 +1705,18 @@ function syncAssistant(mid: string, list: Session[]): Partial<State> {
   if (!a || a.machine_id !== mid) return {};
   askAboutUnlisted(list);
   let changed = false;
-  const convs = a.conversations.map((c) => {
-    const s = list.find((x) => x.session_id === c.session_id);
-    if (!s) return c;
+  const byId = new Map(list.map((x) => [x.session_id, x]));
+  const convs: Session[] = [];
+  for (const c of a.conversations) {
+    const s = byId.get(c.session_id);
+    if (!s) {
+      convs.push(c);
+      continue;
+    }
+    if (!s.assistant || s.space || s.agent_introduced || s.is_subagent) {
+      changed = true;
+      continue;
+    }
     // a push carries its machine's whole list, parsed anew in a full snapshot: a conversation it leaves as it was keeps
     // its object (the sidebar's memoized rows compare by identity)
     const next = { ...c, ...s };
@@ -1717,10 +1726,13 @@ function syncAssistant(mid: string, list: Session[]): Partial<State> {
       if (s.queued_relayed === undefined) delete next.queued_relayed;
       else next.queued_relayed = s.queued_relayed;
     }
-    if (sameValue(next, c)) return c;
-    changed = true;
-    return next;
-  });
+    if (sameValue(next, c)) {
+      convs.push(c);
+    } else {
+      changed = true;
+      convs.push(next);
+    }
+  }
   return changed ? { assistant: { ...a, conversations: convs } } : {};
 }
 
