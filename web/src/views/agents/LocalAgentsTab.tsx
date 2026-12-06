@@ -668,7 +668,6 @@ function BoundedAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate,
             catalog={catalog}
             justFinished={justFinished}
             placeOf={runtimePlace}
-            failureText={agentsReadFailed}
             holdCounts={holdCounts}
             machineOrder={machineOrder}
             label={(dimension, id) => (dimension === "machine" ? machineWithHub(id, machines) : id)}
