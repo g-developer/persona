@@ -1677,7 +1677,7 @@ func TestAssistantAppReviewsBridge(t *testing.T) {
 	if err := json.Unmarshal(rawList, &listRes); err != nil {
 		t.Fatal(err)
 	}
-	if len(listRes.Reviews) != 1 || listRes.Reviews[0].ID != s1 || listRes.Reviews[0].CommentCount != 2 {
+	if len(listRes.Reviews) != 1 || listRes.Reviews[0].ID != assistantwire.ReviewShareID(s1) || listRes.Reviews[0].CommentCount != 2 {
 		t.Fatalf("unexpected reviews.list result: %+v", listRes.Reviews)
 	}
 	if strings.Contains(string(rawList), tok1) || strings.Contains(string(rawList), mem.snapshots[s1].TokenHash) {
@@ -1706,24 +1706,24 @@ func TestAssistantAppReviewsBridge(t *testing.T) {
 	}
 
 	// 2. reviews.get enforces owner scoping
-	if _, err := callReviews(assistantwire.AssistantID, assistantwire.ReviewsGet, assistantwire.ReviewsGetParams{ID: s2}); !errors.Is(err, db.ErrReviewNotFound) {
+	if _, err := callReviews(assistantwire.AssistantID, assistantwire.ReviewsGet, assistantwire.ReviewsGetParams{ID: assistantwire.ReviewShareID(s2)}); !errors.Is(err, db.ErrReviewNotFound) {
 		t.Fatalf("expected ErrReviewNotFound for other manager's snapshot, got %v", err)
 	}
 
 	// reviews.get without IncludeComments returns empty comments
-	rawGetNoComments, err := callReviews(assistantwire.AssistantID, assistantwire.ReviewsGet, assistantwire.ReviewsGetParams{ID: s1})
+	rawGetNoComments, err := callReviews(assistantwire.AssistantID, assistantwire.ReviewsGet, assistantwire.ReviewsGetParams{ID: assistantwire.ReviewShareID(s1)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var getNoComments assistantwire.ReviewsGetResult
 	_ = json.Unmarshal(rawGetNoComments, &getNoComments)
-	if getNoComments.Review.ID != s1 || len(getNoComments.Comments) != 0 {
+	if getNoComments.Review.ID != assistantwire.ReviewShareID(s1) || len(getNoComments.Comments) != 0 {
 		t.Fatalf("unexpected reviews.get without comments: %+v", getNoComments)
 	}
 
 	// reviews.get with IncludeComments and SectionKey filters and redacts sensitive fields
 	rawGetSec, err := callReviews(assistantwire.AssistantID, assistantwire.ReviewsGet, assistantwire.ReviewsGetParams{
-		ID:              s1,
+		ID:              assistantwire.ReviewShareID(s1),
 		IncludeComments: true,
 		SectionKey:      "sec-1",
 	})
@@ -2257,7 +2257,7 @@ func TestAssistantAppReviewsSecondaryManagerIsolationAndPreLimitScope(t *testing
 	}
 
 	// Secondary manager must NOT see unattached snapshots
-	if _, err := callReviews("mgr-b", assistantwire.ReviewsGet, assistantwire.ReviewsGetParams{ID: sUnattached}); !errors.Is(err, db.ErrReviewNotFound) {
+	if _, err := callReviews("mgr-b", assistantwire.ReviewsGet, assistantwire.ReviewsGetParams{ID: assistantwire.ReviewShareID(sUnattached)}); !errors.Is(err, db.ErrReviewNotFound) {
 		t.Fatalf("expected ErrReviewNotFound for unattached snapshot from mgr-b, got %v", err)
 	}
 	// Secondary manager MUST still receive its older sB despite >200 newer primary snapshots
@@ -2267,7 +2267,7 @@ func TestAssistantAppReviewsSecondaryManagerIsolationAndPreLimitScope(t *testing
 	}
 	var listB assistantwire.ReviewsListResult
 	_ = json.Unmarshal(rawListB, &listB)
-	if len(listB.Reviews) != 1 || listB.Reviews[0].ID != sB {
+	if len(listB.Reviews) != 1 || listB.Reviews[0].ID != assistantwire.ReviewShareID(sB) {
 		t.Fatalf("expected mgr-b to see sB (%s), got %+v", sB, listB.Reviews)
 	}
 }

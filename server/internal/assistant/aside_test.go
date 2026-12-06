@@ -10,25 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/nwverse/persona/server/internal/proto"
 )
-
-func asideService(t *testing.T) (*Service, *fakeHub) {
-	t.Helper()
-	f := newFakeHub().withMachine()
-	f.setSessions("server",
-		proto.Session{SessionID: "main1", Assistant: true, Title: "Main chat", Status: proto.StatusIdle},
-		proto.Session{SessionID: "ord1", Assistant: true, Title: "Trip", Status: proto.StatusIdle},
-		proto.Session{SessionID: "side1", Assistant: true, Title: "Who is blocked?", Status: proto.StatusIdle},
-		proto.Session{SessionID: "inbox1", Assistant: true, Title: "Inbox", Status: proto.StatusIdle},
-		proto.Session{SessionID: "health1", Assistant: true, Space: SpaceHealth, Title: "Sleep", Status: proto.StatusIdle})
-	s := newServiceOn(t, f, &memStore{})
-	setSettings(t, s, func(v *Settings) { v.MachineID, v.Main = "server", "main1" })
-	s.originSet(t.Context(), "server", "side1", OriginAside, "main1", "")
-	s.originSet(t.Context(), "server", "inbox1", OriginInbox, "lark:f1:1", "")
-	return s, f
-}
 
 // The tools a side chat must never call: everything that sends, starts, steers, plans, reviews, asks through a card,
 // schedules or changes Persona's state; and a tool nobody has written into the list yet.

@@ -28,9 +28,9 @@ type deployPoolRoleStore struct {
 	fgHeld  bool
 	release chan struct{}
 
-	mu      sync.Mutex
-	roles   []db.PoolRole
-	failOn  func(record nodeDeployRecord) error
+	mu     sync.Mutex
+	roles  []db.PoolRole
+	failOn func(record nodeDeployRecord) error
 }
 
 func (s *deployPoolRoleStore) Setting(ctx context.Context, key string, out any) (bool, error) {

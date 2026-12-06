@@ -4190,3 +4190,12 @@ func (st *planStartInfoStore) RemoveInfoCategories(ctx context.Context, kind, re
 func (st *planStartInfoStore) InfoCategories(ctx context.Context, kind string, refs []string) (map[string][]db.InfoCategory, error) {
 	return st.info.InfoCategories(ctx, kind, refs)
 }
+
+func readTodoBoardForTest(t *testing.T, e *todoEnv) todosList {
+	t.Helper()
+	var list todosList
+	if err := json.Unmarshal(e.must(http.MethodGet, "/api/v1/todos", "").Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	return list
+}

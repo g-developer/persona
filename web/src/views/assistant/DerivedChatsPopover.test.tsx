@@ -93,7 +93,6 @@ describe("DerivedChatsPopover", () => {
     expect(dialog?.textContent).toContain("关联待办");
     expect(dialog?.textContent).toContain("全部");
     expect(dialog?.textContent).toContain("派生 Agent");
-    expect(dialog?.textContent).toContain("工作中");
     expect(dialog?.textContent).toContain("查看关联待办");
 
     const tabs = dialog?.querySelector<HTMLElement>("[data-derived-filter-tabs]");

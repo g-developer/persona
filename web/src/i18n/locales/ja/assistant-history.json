@@ -56,7 +56,6 @@
   "derived_section_workers": "ワーカー",
   "derived_current_batch": "現在のバッチ",
   "derived_status_needs": "要対応",
-  "derived_status_working": "作業中",
   "derived_active_empty": "実行中の派生タスクはありません",
   "derived_view_task": "タスクを見る",
   "derived_view_todos": "タスクを見る",

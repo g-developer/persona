@@ -360,6 +360,9 @@ type execer interface {
 // TakeSetting is Setting that also removes the key, in one statement: a value meant to be read once (the event log a
 // stopping hub hands to the next one, docs/operations/hub-restart.md) is never read twice.
 func (d *DB) TakeSetting(ctx context.Context, key string, out any) (bool, error) {
+	if !isHubKey(key) && key == ManagerWriterLeaseKey && d.writerLease.Load() != nil && d.sets != HubSet {
+		return false, ErrWriterLeaseLost
+	}
 	var raw []byte
 	shared := false
 	if isHubKey(key) {
@@ -373,6 +376,13 @@ func (d *DB) TakeSetting(ctx context.Context, key string, out any) (bool, error)
 			if shared { // taken: not there for an older build either (the shared table first: one lock order)
 				if err := d.keepForOlderHub(ctx, tx, key, nil); err != nil {
 					return err
+				}
+			}
+			if !isHubKey(key) {
+				if l := d.writerLease.Load(); l != nil && d.sets != HubSet {
+					if err := d.checkWriterLeaseTx(ctx, tx, l); err != nil {
+						return err
+					}
 				}
 			}
 			return tx.QueryRow(ctx, `DELETE FROM `+d.settingsTable()+` WHERE key = $1 RETURNING value`, key).Scan(&raw)
@@ -563,7 +573,23 @@ func (d *DB) PutSettingIfUnset(ctx context.Context, key string, value any) error
 	if err != nil {
 		return err
 	}
-	_, err = d.pool.Exec(ctx, `INSERT INTO `+d.settingsTable()+` (key, value, updated_at)
+	put := func(q execer) error {
+		_, err := q.Exec(ctx, `INSERT INTO `+d.settingsTable()+` (key, value, updated_at)
  VALUES ($1, $2, now()) ON CONFLICT (key) DO NOTHING`, key, raw)
-	return err
+		return err
+	}
+	if !isHubKey(key) {
+		if l := d.writerLease.Load(); l != nil && d.sets != HubSet {
+			if key == ManagerWriterLeaseKey {
+				return ErrWriterLeaseLost
+			}
+			return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+				if err := d.checkWriterLeaseTx(ctx, tx, l); err != nil {
+					return err
+				}
+				return put(tx)
+			})
+		}
+	}
+	return put(d.pool)
 }

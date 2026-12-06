@@ -56,7 +56,6 @@
   "derived_section_workers": "派生 Agent",
   "derived_current_batch": "当前批次",
   "derived_status_needs": "待处理",
-  "derived_status_working": "工作中",
   "derived_active_empty": "暂无运行中的派生工作",
   "derived_view_task": "查看任务详情",
   "derived_view_todos": "查看关联待办",

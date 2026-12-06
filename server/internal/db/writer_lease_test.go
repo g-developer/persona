@@ -149,6 +149,13 @@ func TestManagerWriterLeaseEpochAndFencing(t *testing.T) {
 	if _, err := p1.CompareSetting(ctx, "assistant.obj.lease", 0, map[string]int{"revision": 1}); !errors.Is(err, ErrWriterLeaseLost) {
 		t.Fatalf("stale CompareSetting err = %v, want ErrWriterLeaseLost", err)
 	}
+	if err := p1.PutSettingIfUnset(ctx, "assistant.unset.lease", []string{"stale-unset"}); !errors.Is(err, ErrWriterLeaseLost) {
+		t.Fatalf("stale PutSettingIfUnset err = %v, want ErrWriterLeaseLost", err)
+	}
+	var taken []string
+	if _, err := p1.TakeSetting(ctx, "assistant.tasks.lease", &taken); !errors.Is(err, ErrWriterLeaseLost) {
+		t.Fatalf("stale TakeSetting err = %v, want ErrWriterLeaseLost", err)
+	}
 	rev2, _, err := p2.SettingWithRevision(ctx, "assistant.tasks.lease", &[]string{})
 	if err != nil {
 		t.Fatal(err)

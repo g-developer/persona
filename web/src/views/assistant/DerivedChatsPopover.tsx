@@ -16,6 +16,7 @@ import {
   type SessionRelationLink,
 } from "../../lib/session-relations";
 import { useStore } from "../../lib/store";
+import { stateName } from "../../lib/state-labels";
 import type { Todo } from "../../lib/todos";
 import type { Session } from "../../lib/types";
 import { useChildSessions } from "../../lib/use-child-sessions";
@@ -217,7 +218,7 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
     const statusText = item.state === "needs_you"
       ? t("assistant-history.derived_status_needs")
       : item.state === "working"
-        ? t("assistant-history.derived_status_working")
+        ? stateName("working")
         : shortTime(item.updatedAt);
     return (
       <a
