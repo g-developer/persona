@@ -8,7 +8,6 @@
   "ui/Markdown.tsx",
   "ui/OpenerTile.tsx",
   "ui/toast-lift.tsx",
-  "views/BotmuxModeChip.tsx",
   "views/PhoneTabBar.tsx",
   "views/SidebarSpaces.tsx",
   "views/SidebarTagGroups.tsx",
