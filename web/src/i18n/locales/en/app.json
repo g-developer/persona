@@ -42,5 +42,8 @@
   "title_new_space": "New space",
   "title_weekly_review": "Weekly review",
   "title_reviews": "External reviews",
-  "title_authorize_browser": "Authorize browser extension"
+  "title_authorize_browser": "Authorize browser extension",
+  "title_split": "Split stage",
+  "split_drop_right": "Drop here to split side by side",
+  "split_drop_bottom": "Drop here to split top and bottom"
 }
