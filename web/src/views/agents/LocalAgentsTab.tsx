@@ -9,9 +9,8 @@ import { AGENT_FILTERS, applyFilter, arrangeSpaces, extendKept, filterCounts, is
 import { agentGrouping, AGENT_GROUPINGS, buildAgentGroups, buildSpaces, heldPlace, HIGHLIGHTS_GROUPING, isAtsTaskSession, isHeldSeen, isQuiet, needsSeenOf, sessionHost, splitAgentSessions, type AgentGroup, type AgentGrouping, type OrdinaryAgentGrouping, type Space } from "../../lib/agent-groups";
 import { pagedFilterOf, setAgentListFilters, useAgentListFilters } from "../../lib/agent-list-filters";
 import { activityOrder, priorityOrder, priorityTrees, useActivityDates, useActivityRanks } from "../../lib/agent-sort";
-import { chooseAgentRowStyle, chooseAgentSort, shareGrouping, useAgentRowStyle, useAgentsDisplay, useAgentsDisplayEditable, useAgentSort, useBotmuxHidden, useBotmuxShown, useHubGrouping, type AgentRowStyle, type AgentsDisplay, type AgentSort } from "../../lib/agents-display";
+import { chooseAgentRowStyle, chooseAgentSort, shareGrouping, useAgentRowStyle, useAgentsDisplay, useAgentSort, useBotmuxHidden, useHubGrouping, type AgentRowStyle, type AgentsDisplay, type AgentSort } from "../../lib/agents-display";
 import { keepAgentsSnapshot, useAgentsSnapshot, type AgentsSnapshot } from "../../lib/agents-snapshot";
-import { useBotmuxMode } from "../../lib/botmux-mode";
 import { SPACE_CLOSE_FEATURE } from "../../lib/close-space-request";
 import { storedValue, storeValue } from "../../lib/compatibility";
 import { scoped, useScope, useScoped, useScopedTodos } from "../../lib/current-assistant";
@@ -102,7 +101,6 @@ type InternalBlockProps = LocalAgentsTabProps & { chooseGrouping: (g: AgentGroup
 
 const LinkTodoDialog = memo(lazyDialog(() => import("../LinkTodoDialog").then((m) => m.LinkTodoDialog)));
 const MoveToDirectionDialog = memo(lazyDialog(() => import("../MoveToDirectionDialog").then((m) => m.MoveToDirectionDialog)));
-const BotmuxModeChip = lazy(() => import("../BotmuxModeChip"));
 const PinnedQuickChip = lazy(() => import("./PinnedQuickChip"));
 const ClearSeenButton = lazy(() => import("./ClearSeenButton"));
 const MarkSeenDialog = memo(MarkSeenDialogContent);
@@ -564,7 +562,6 @@ function BoundedAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate,
         <div className="flex shrink-0 items-center gap-0">
           {folded && <StateTally counts={tallyCounts} />}
           {!folded && <GroupingBar groupings={groupings} selection={grouping} onChoose={chooseGrouping} />}
-          {!folded && (quickFilters || botmuxHidden) && <BotmuxInlineChip count={quickCounts.feishu} />}
           {!folded && quickFilters && unreadRows.length > 0 && (
             <MarkSeenButton unreadCount={quickCounts.unread || unreadRows.length} onMarkAllSeen={() => setConfirmSeen({ list: unreadRows })} />
           )}
@@ -961,7 +958,6 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
             </div>
             <div className="flex shrink-0 items-center gap-0">
               <GroupingBar groupings={availableGroupings} selection={shownGrouping} onChoose={chooseGroupingOutOfChatList} />
-              <BotmuxInlineChip count={filterTotals.feishu} />
               {!snapshot && (filter === "unread" ? unreadShown.length : unreadLive.length) > 0 && (
                 <MarkSeenButton
                   unreadCount={filterTotals.unread}
@@ -1209,15 +1205,6 @@ const InlineStatusTabs = memo(function InlineStatusTabs({
       })}
     </div>
   );
-});
-
-const BotmuxInlineChip = memo(function BotmuxInlineChip({ count }: { count: number }) {
-  const format = useBotmuxMode();
-  const shown = useBotmuxShown();
-  const editable = useAgentsDisplayEditable();
-  if (!(count > 0 || shown === false)) return null;
-  const botmuxMode = shown !== true ? "hide" : format;
-  return <Suspense fallback={null}><BotmuxModeChip mode={botmuxMode} disabled={!editable} /></Suspense>;
 });
 
 const MarkSeenButton = memo(function MarkSeenButton({ unreadCount, onMarkAllSeen }: { unreadCount: number; onMarkAllSeen: () => void }) {
