@@ -89,6 +89,26 @@ func TestFoldSessionsTwoLevels(t *testing.T) {
 	}
 }
 
+// Hidden reviewers are excluded from folds and parent rollups.
+func TestFoldLeavesReviewersOut(t *testing.T) {
+	list := []proto.Session{
+		foldRow("lead", proto.StateIdle, nil),
+		foldRow("kid", proto.StateWorking, func(s *proto.Session) { s.IsSubagent, s.ParentSessionID = true, "lead" }),
+		foldRow("reviewer", proto.StateNeedsYou, func(s *proto.Session) { s.IsSubagent, s.ParentSessionID = true, "lead" }),
+		foldRow("under-reviewer", proto.StateWorking, func(s *proto.Session) { s.IsSubagent, s.ParentSessionID = true, "reviewer" }),
+	}
+	FoldSessions(list, map[string]bool{"reviewer": true}).Apply(list)
+	if got := rowNamed(list, "lead").Children(); got != (proto.SessionChildren{Total: 1, Working: 1}) {
+		t.Fatalf("rollup %+v", got)
+	}
+	if lead := rowNamed(list, "lead"); lead.FoldedState() != proto.StateWorking {
+		t.Fatalf("the parent shows %s", lead.FoldedState())
+	}
+	if r, u := rowNamed(list, "reviewer"), rowNamed(list, "under-reviewer"); r.Hierarchy != nil || u.FoldedUnder() != "" {
+		t.Fatalf("reviewer %+v, its child under %q", r.Hierarchy, u.FoldedUnder())
+	}
+}
+
 // A child whose parent is not listed (archived, never listed) is an orphan: it stays a row of its own, unless its
 // root is listed. Rows that go round in a cycle fold under nothing; an archived row is in no fold.
 func TestFoldSessionsOrphansCyclesArchived(t *testing.T) {

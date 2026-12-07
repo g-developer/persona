@@ -461,15 +461,18 @@ func TestRedactedContent(t *testing.T) {
 	}
 }
 
-// The snapshot says which conversations are the AI twin's (no finished push for them), which agents work for a quiet
-// task or a task (its cards name it), and which turns a channel answers; a snapshot that could not read a part keeps
-// the last of it.
+// A partial snapshot keeps the last session views and any unread reports, while still applying available reports.
 func TestSnapshotPartsTheFleetReads(t *testing.T) {
 	ft := newFleetTestNoStore(t)
 	s := ft.s
+	ft.d.setSessions("mac", []proto.Session{{SessionID: "t1", Cwd: "/home/me/.persona/assistant", Status: proto.StatusIdle}})
+	view := SessionView{MachineID: "mac", SessionID: "t1", Title: "Saved title", Queued: []string{"relay"}, Supervising: true,
+		Undelivered: []proto.UndeliveredMessage{{ID: "msg-1", State: proto.UndeliveredWaiting}}}
+	omitted := SessionView{MachineID: "mac", SessionID: "q1", Origin: OriginUser}
 	ref := func(sid string) SessionRef { return SessionRef{MachineID: "mac", SessionID: sid} }
 	s.fleetTakeSnapshot(Snapshot{
-		Inbox: &assistantwire.InboxReport{Agents: []SessionRef{ref("in1")}},
+		Sessions: []SessionView{view, omitted},
+		Inbox:    &assistantwire.InboxReport{Agents: []SessionRef{ref("in1")}},
 		Todos: &TodoReport{Links: []TodoLink{{MachineID: "mac", SessionID: "t1", TodoID: "td1", Title: "发版", Task: true}},
 			Quiet: []SessionRef{ref("q1")}},
 		Channels: &ChannelsReport{Turns: []ChannelTurn{{MachineID: "mac", SessionID: "c1"}}},
@@ -486,13 +489,29 @@ func TestSnapshotPartsTheFleetReads(t *testing.T) {
 	if !s.channelAnsweredPush("c1") || s.channelAnsweredPush("t1") {
 		t.Fatal("channelAnsweredPush")
 	}
-	s.fleetTakeSnapshot(Snapshot{})
+	n := len(ft.toldOf(assistantwire.EventFleetSessions))
+	s.fleetTakeSnapshot(Snapshot{Partial: true, Sessions: []SessionView{{MachineID: "mac", SessionID: "t1"}}})
+	if !s.fleet.rep.got || !reflect.DeepEqual(s.fleet.rep.sessions, map[string]SessionView{"t1": view, "q1": omitted}) {
+		t.Errorf("partial snapshot lost existing views: %+v", s.fleet.rep.sessions)
+	}
+	if got := len(ft.toldOf(assistantwire.EventFleetSessions)); got != n {
+		t.Errorf("partial session views sent %d extra lists", got-n)
+	}
 	if !s.isInboxAgent("in1") || !s.quietSession("mac", "q1") {
 		t.Fatal("a snapshot without the parts forgot them")
 	}
+	s.fleetTakeSnapshot(Snapshot{Partial: true, Channels: &ChannelsReport{
+		Marks: []assistantwire.ChannelMark{{MachineID: "mac", SessionID: "t1", Channels: []string{"channel"}}}}})
+	if row := ft.lastList("mac"); len(row) != 1 || !slices.Equal(row[0].Channels, []string{"channel"}) ||
+		row[0].Title != view.Title || !slices.Equal(row[0].Queued, view.Queued) || !reflect.DeepEqual(row[0].Undelivered, &view.Undelivered) {
+		t.Errorf("channel update did not publish the preserved view: %+v", row)
+	}
 	s.fleetTakeSnapshot(Snapshot{Inbox: &assistantwire.InboxReport{}, Todos: &TodoReport{}})
-	if s.isInboxAgent("in1") || s.quietSession("mac", "q1") {
-		t.Fatal("what the snapshot no longer has")
+	if s.isInboxAgent("in1") || s.quietSession("mac", "q1") || len(s.fleet.rep.sessions) != 0 {
+		t.Fatal("a complete snapshot kept entries it no longer reports")
+	}
+	if row := ft.lastList("mac"); len(row) != 1 || row[0].Title == view.Title || len(row[0].Queued) != 0 || row[0].Undelivered != nil {
+		t.Fatalf("complete snapshot did not publish the cleared view: %+v", row)
 	}
 }
 

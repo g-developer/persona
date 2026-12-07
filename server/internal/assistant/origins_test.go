@@ -694,17 +694,18 @@ func TestBackfillPrunesInternalSubagentNotice(t *testing.T) {
 func TestFleetTakeSnapshotPartialDoesNotSkipSeed(t *testing.T) {
 	ctx, ft := context.Background(), newFleetTest(t)
 	ft.s.originSet(ctx, "mac", "conv-1", OriginUser, "", "")
-	// Restart a fresh Service on the persisted store before the first full snapshot arrives.
 	restarted := New(Options{Hub: ft.f, Store: func() Store { return ft.st }, Logf: testLogf(t), Devices: ft.d})
-	restarted.fleetTakeSnapshot(Snapshot{Partial: true, Sessions: []SessionView{{MachineID: "mac", SessionID: "stale"}}})
-	if restarted.fleet.rep.got {
-		t.Fatal("partial snapshot set rep.got=true")
+	r := &restarted.fleet.rep
+	partial := Snapshot{Partial: true, Sessions: []SessionView{{MachineID: "mac", SessionID: "provisional"}}}
+	restarted.fleetTakeSnapshot(partial)
+	if _, ok := r.sessions["provisional"]; r.got || !ok {
+		t.Fatalf("first partial snapshot: complete=%v provisional view present=%v", r.got, ok)
 	}
 	restarted.seedFleetSessionViews(ctx)
-	restarted.fleet.rep.mu.RLock()
-	v, ok, complete := restarted.fleet.rep.sessions["conv-1"], restarted.fleet.rep.sessions["conv-1"].SessionID != "", restarted.fleet.rep.seedComplete
-	restarted.fleet.rep.mu.RUnlock()
-	if !complete || !ok || v.Origin != OriginUser {
-		t.Fatalf("seed after partial snapshot = complete=%v ok=%v v=%+v", complete, ok, v)
+	restarted.fleetTakeSnapshot(partial) // a partial publish during startup must keep durable metadata
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if v := r.sessions["conv-1"]; !r.seedComplete || v.Origin != OriginUser {
+		t.Fatalf("seed after partial snapshots: complete=%v view=%+v", r.seedComplete, v)
 	}
 }

@@ -9,8 +9,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// ---- the snapshot's parts the lists show ----
-
 // seedFleetSessionViews seeds r.sessions from durable store metadata before the first full publish finishes.
 func (s *Service) seedFleetSessionViews(ctx context.Context) {
 	if !s.fleetOn() {
@@ -55,15 +53,17 @@ func (s *Service) fleetTakeSnapshot(snap Snapshot) {
 		}
 		r.seq = snap.Seq
 	}
-	oldSessions, oldWork, oldOn, oldLinks, oldQuiet, oldMarks := r.sessions, r.work, r.workOn, r.links, r.quiet, r.marks
-	oldCompleted := r.completed
+	oldWork, oldOn, oldLinks, oldCompleted, oldQuiet, oldMarks := r.work, r.workOn, r.links, r.completed, r.quiet, r.marks
 	oldSupervisedQuiet := r.profile != nil && r.profile.SupervisedTasksQuietUnread
-	views := make(map[string]SessionView, len(snap.Sessions))
-	for _, v := range snap.Sessions {
-		views[v.SessionID] = v
-	}
-	if r.sessions = views; !snap.Partial {
-		r.got = true
+	var changed []string
+	// Until the first complete snapshot, an empty view cache can use provisional data.
+	if !snap.Partial || !r.got && len(r.sessions) == 0 {
+		views := make(map[string]SessionView, len(snap.Sessions))
+		for _, v := range snap.Sessions {
+			views[v.SessionID] = v
+		}
+		changed = changedMachines(r.sessions, views)
+		r.sessions, r.got = views, !snap.Partial
 	}
 	if w := snap.Work; w != nil {
 		r.work = make(map[[2]string]proto.WorkState, len(w.Sessions))
@@ -108,7 +108,6 @@ func (s *Service) fleetTakeSnapshot(snap Snapshot) {
 			r.inbox[a.SessionID] = true
 		}
 	}
-	changed := changedMachines(oldSessions, r.sessions)
 	add := func(mid string) {
 		if !slices.Contains(changed, mid) {
 			changed = append(changed, mid)
