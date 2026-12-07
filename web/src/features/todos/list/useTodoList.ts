@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../../i18n";
 import { directionTitle, groupsByDirection } from "../../../lib/direction-tree";
-import { sameManager } from "../../../lib/manager-choice";
 import { hasRequestPieces } from "../../../lib/request-pieces";
 import { refreshTodos, useStore } from "../../../lib/store";
 import { orderWaitGroups } from "../../../lib/task-wait";
@@ -44,7 +43,7 @@ import { scrollBehavior } from "../../../ui/stream/motion";
 import { consumeBoardDirectionGroups, consumeBoardStatusGroups, isBoardOpen } from "../board-consumer";
 import { consumeBoardDue, useDueBoundary, type TodoDueSection } from "../due-groups";
 import { categoryLabel, groupTodoCategories, type TodoCategory, type TodoCategorySettings } from "../categories/todo-categories";
-import { loadOlderClosed } from "../closed-history";
+import { closedHistoryError, loadOlderClosed } from "../closed-history";
 import { drawnFromView, openAsDrawn } from "../model/view-triage";
 import { pref, setPref, useTodoPreference } from "../preferences";
 import { consumeBoardProjectGroups, groupTodosByProject, type TodoProjectGroup } from "../project-groups";
@@ -159,13 +158,10 @@ export function useTodoList({
     () => (todosV2 ? parseSharedBlockers(rawSharedBlockers, visibleTodoIds, todosById, needsYouIdSet) : []),
     [todosV2, rawSharedBlockers, visibleTodoIds, todosById, needsYouIdSet],
   );
-  const closedCursors = useStore((s) => s.closedCursors);
+  const closedCursor = useStore((s) => s.closedCursors[repositoryManager]);
   const closedLoading = useStore((s) => s.closedLoading);
-  const closedError = useStore((s) => s.closedError);
-  const hasOlderClosed = useMemo(
-    () => Object.entries(closedCursors).some(([manager, cursor]) => cursor.has_more && sameManager(manager, repositoryManager)),
-    [closedCursors, repositoryManager],
-  );
+  const closedError = useStore((s) => closedHistoryError(s, repositoryManager));
+  const hasOlderClosed = Boolean(closedCursor?.has_more && closedCursor.next_cursor);
   const closedHistory = useMemo<ClosedHistory>(() => ({
     hasMore: hasOlderClosed,
     loading: closedLoading,
