@@ -22,7 +22,7 @@ import (
 
 // ---- recording ----
 
-var individualQuotaReset = lazyre.New(`(?i)\bresets in ([0-9]+(?:\.[0-9]+)?h(?:[0-9]+m)?|[0-9]+m(?:[0-9]+s)?|[0-9]+s)\b`)
+var individualQuotaReset = lazyre.New(`(?i)\bresets in ([0-9]+(?:\.[0-9]+)?h(?:[0-9]+(?:\.[0-9]+)?m)?(?:[0-9]+(?:\.[0-9]+)?s)?|[0-9]+(?:\.[0-9]+)?m(?:[0-9]+(?:\.[0-9]+)?s)?|[0-9]+(?:\.[0-9]+)?s)\b`)
 
 var usageLimitModel = lazyre.New(`(?i)\b(opus|sonnet|haiku) limit\b`)
 

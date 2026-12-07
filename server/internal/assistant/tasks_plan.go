@@ -122,6 +122,7 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 	if err != nil {
 		return "", err
 	}
+	policyWarnings = append(policyWarnings, s.partOfChurnWarnings(a.Tasks)...)
 	var origin *briefRecord
 	for i := range a.Tasks {
 		task := &a.Tasks[i]

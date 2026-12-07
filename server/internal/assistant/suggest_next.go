@@ -187,7 +187,7 @@ func (s *Service) makeSuggestion(ctx context.Context, machine, sid string, model
 	if model {
 		count = suggestTurns
 	}
-	if err := s.call(ctx, machine, DeviceSessionItems, map[string]any{"session_id": sid, "turns": count, "lazy_images": true}, &res); err != nil {
+	if err := s.call(ctx, machine, DeviceSessionItems, map[string]any{"session_id": sid, "turns": count, "limit": 80, "lazy_images": true}, &res); err != nil {
 		s.logf("suggest %s: %v", short(sid), err)
 		return suggestedReply{}
 	}

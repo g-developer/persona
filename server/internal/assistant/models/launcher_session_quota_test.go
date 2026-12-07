@@ -14,6 +14,8 @@ func TestUsageLimitResetTextStates(t *testing.T) {
 		ok     bool
 	}{
 		{name: "CLI quota line", text: "⚠ RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 2h30m.", offset: 2*time.Hour + 30*time.Minute, ok: true},
+		{name: "CLI quota line with hours minutes seconds", text: "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 139h44m9s.", offset: 139*time.Hour + 44*time.Minute + 9*time.Second, ok: true},
+		{name: "CLI quota line with minutes seconds", text: "⚠ Individual quota reached. Resets in 44m9s.", offset: 44*time.Minute + 9*time.Second, ok: true},
 		{name: "CLI quota line without the word quota", text: "⚠ RESOURCE_EXHAUSTED (code 429): Account budget exhausted. Resets in 30m.", offset: 30 * time.Minute, ok: true},
 		{name: "non-CLI individual quota line", text: "API Error: Individual quota reached. Resets in 72h.", offset: 72 * time.Hour, ok: true},
 		{name: "ordinary text with resets in is not a limit", text: "The test environment resets in 15m while it restarts.", ok: false},

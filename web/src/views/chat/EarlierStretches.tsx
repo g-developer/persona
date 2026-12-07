@@ -25,7 +25,7 @@ import { dayRowKey, withDayDividers } from "./day-dividers";
 import type { EarlierStretch, LiveTranscript, StretchesHost } from "./useEarlierStretches";
 import { waitForEarlierRetry } from "./useTranscript";
 
-const PAGE = "turns=2&fold_work=1&lazy_images=1";
+const PAGE = "turns=2&limit=80&fold_work=1&lazy_images=1";
 /** After a page fails, loading waits this long before asking again (scrolling at the top asks on every tick), doubling up
  *  to the cap; once the wait is over the chat asks again by itself (`due`) while its top is in view. */
 const RETRY_MS = 3000;

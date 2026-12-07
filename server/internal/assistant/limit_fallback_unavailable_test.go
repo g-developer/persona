@@ -27,6 +27,14 @@ func TestLimitFallbackAgyQuota(t *testing.T) {
 			t.Fatalf("agy quota was not decorated: %+v", got)
 		}
 	})
+	t.Run("classification and hms reset without HTTP code", func(t *testing.T) {
+		hms := "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 139h44m9s."
+		got := limitOfTurn(proto.Session{TurnError: hms, UpdatedAt: at})
+		want := at.Add(139*time.Hour + 44*time.Minute + 9*time.Second)
+		if got.TurnErrorKind != proto.TurnErrorUsageLimit || got.TurnErrorResetsAt == nil || !got.TurnErrorResetsAt.Equal(want) {
+			t.Fatalf("agy hms quota was not decorated: %+v (want %s)", got, want)
+		}
+	})
 
 	t.Run("configured order and continuation", func(t *testing.T) {
 		r, sends := newLimitFallbackRig(t)

@@ -1230,7 +1230,7 @@ func (s *Service) briefOrigin(ctx context.Context, machine, conversation string)
 	}
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if err := s.call(cctx, machine, DeviceSessionItems, map[string]any{"session_id": conversation, "turns": briefOriginTurns, "lazy_images": true}, &res); err != nil {
+	if err := s.call(cctx, machine, DeviceSessionItems, map[string]any{"session_id": conversation, "turns": briefOriginTurns, "limit": 80, "lazy_images": true}, &res); err != nil {
 		s.logf("brief: read %s on %s: %v", short(conversation), machine, err)
 		return rec
 	}

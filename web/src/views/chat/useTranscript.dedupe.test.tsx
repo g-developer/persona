@@ -38,7 +38,7 @@ vi.mock("../../lib/store", async (original) => ({
 
 const item = (id: string, seq: number): Item => ({ id, seq, role: "assistant", kind: "text", text: id });
 const response = (page: ItemsPage) => new Response(JSON.stringify(page), { status: 200, headers: { "Content-Type": "application/json" } });
-const pagePath = (sid: string) => `${sessionPath("m", sid)}/items?turns=2&fold_work=1&lazy_images=1`;
+const pagePath = (sid: string) => `${sessionPath("m", sid)}/items?turns=2&limit=80&fold_work=1&lazy_images=1`;
 const pullPath = (sid: string) => `${sessionPath("m", sid)}/items?after_seq=1&lazy_images=1`;
 const matching = (path: string) => calls.filter((call) => {
   const url = new URL(call.url, "http://hub.example.com");

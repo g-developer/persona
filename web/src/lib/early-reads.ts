@@ -5,7 +5,7 @@ import { isMainConversationAddress } from "./first-screen-gate";
 import { chosenManager, defaultKnown, defaultManager, MANAGER_HEADER, managerHeaderFor } from "./manager-choice";
 import type { AssistantInfo, ItemsPage } from "./types";
 
-export const PAGE = "turns=2&fold_work=1&lazy_images=1";
+export const PAGE = "turns=2&limit=80&fold_work=1&lazy_images=1";
 const MAX_AGE_MS = 15_000;
 type AssistantContext = { owner: string; token: string; page: string; route: string };
 type AssistantAnswer = { body: AssistantInfo; etag: string | null | undefined };

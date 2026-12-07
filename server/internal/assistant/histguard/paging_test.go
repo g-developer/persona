@@ -16,7 +16,9 @@ func TestLogicalPageLimit(t *testing.T) {
 	}{
 		{"through wins", true, true, 5, 20, 1000},
 		{"after wins over turns", false, true, 5, 20, 500},
-		{"turns cap", false, false, 3, 20, 2000},
+		{"turns cap when limit unset", false, false, 3, 0, 2000},
+		{"turns cap when limit oversized", false, false, 3, 999, 2000},
+		{"turns honors explicit limit", false, false, 3, 80, 80},
 		{"explicit valid limit", false, false, 0, 120, 120},
 		{"default when zero", false, false, 0, 0, 80},
 		{"default when oversized", false, false, 0, 999, 80},

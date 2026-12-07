@@ -254,7 +254,10 @@ export function coldTailPage(
     return result.has_more ? result : undefined;
   }
   const want = Math.min(params.turns, 10);
-  if (result.has_more && countPagePrompts(result.items) >= want) return result;
+  if (result.has_more && (countPagePrompts(result.items) >= want ||
+    (typeof params.limit === "number" && params.limit > 0 && result.items.length >= Math.min(params.limit, 500)))) {
+    return result;
+  }
   return undefined;
 }
 

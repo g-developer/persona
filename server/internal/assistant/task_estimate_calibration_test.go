@@ -59,3 +59,15 @@ func TestCalibratedEstimateUsesTheMostSpecificSupportedMedian(t *testing.T) {
 		t.Fatalf("bounded median = %+v (%t)", got, learned)
 	}
 }
+
+func TestTaskEstimateCohortSeparatesHeavyVerification(t *testing.T) {
+	s, _ := newQuietService(t)
+	light := s.taskEstimateCohort(PlanTask{Title: "Review diff", Goal: "Read-only diff review", Readonly: true, Machine: "m1"})
+	heavy := s.taskEstimateCohort(PlanTask{Title: "Run full verify_strict sanitization", Goal: "Full repo sanitization check_repository_sanitization", Readonly: true, Machine: "m1"})
+	if light.Kind != "general" {
+		t.Fatalf("light cohort kind = %q, want general", light.Kind)
+	}
+	if heavy.Kind != "general:heavy" {
+		t.Fatalf("heavy cohort kind = %q, want general:heavy", heavy.Kind)
+	}
+}

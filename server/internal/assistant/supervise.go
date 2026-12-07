@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
@@ -455,6 +456,75 @@ func (v *Supervision) stalledReworkRounds() int {
 // (maxTotalReworkRounds) or the strict stalled/low-ROI circuit breaker (maxReworkRounds).
 func (v *Supervision) reworkBlocked(kind string) (blocked, safetyCap bool, count int) {
 	return v.reworkBlockedForPolicy(kind, false)
+}
+
+func (s *Service) parentReworkRoundsLocked(t Todo) int {
+	if t.PartOf == "" || s == nil {
+		return 0
+	}
+	total := 0
+	for _, other := range s.todos.todos {
+		if other == nil || other.ID == t.ID || other.PartOf != t.PartOf {
+			continue
+		}
+		if other.Supervision != nil {
+			total += other.Supervision.Round
+			if other.Cancelled() && other.Supervision.State == reviewCancelled {
+				total++
+			}
+		}
+	}
+	return total
+}
+
+func (s *Service) parentReworkRounds(ctx context.Context, t Todo) int {
+	if t.PartOf == "" || s == nil {
+		return 0
+	}
+	_ = ctx
+	s.todos.mu.RLock()
+	defer s.todos.mu.RUnlock()
+	return s.parentReworkRoundsLocked(t)
+}
+
+func (s *Service) partOfChurnWarnings(tasks []PlanTask) []string {
+	if s == nil {
+		return nil
+	}
+	cutoff := time.Now().UTC().Add(-24 * time.Hour)
+	s.todos.mu.RLock()
+	defer s.todos.mu.RUnlock()
+	seen := map[string]bool{}
+	var warnings []string
+	for _, task := range tasks {
+		partOf := strings.TrimSpace(task.PartOf)
+		if partOf == "" || seen[partOf] {
+			continue
+		}
+		seen[partOf] = true
+		recent := 0
+		churn := 0
+		for _, todo := range s.todos.todos {
+			if todo == nil || todo.PartOf != partOf {
+				continue
+			}
+			if !todo.CreatedAt.IsZero() && todo.CreatedAt.After(cutoff) && todo.DoneAt != nil {
+				recent++
+			}
+			if todo.Supervision != nil {
+				churn += todo.Supervision.Round
+				if todo.Cancelled() && todo.Supervision.State == reviewCancelled {
+					churn++
+				}
+			}
+		}
+		if churn >= maxTotalReworkRounds || recent >= 12 {
+			warnings = append(warnings, fmt.Sprintf(
+				"Advisory: parent to-do %s already has %d closed tasks in 24h and %d rework/cancel cycles across child tasks; evaluate ROI or confirm direction with the owner via ask_user before dispatching more rounds.",
+				partOf, recent, churn))
+		}
+	}
+	return warnings
 }
 
 func (v *Supervision) reworkBlockedForPolicy(kind string, modelLed bool) (blocked, safetyCap bool, count int) {

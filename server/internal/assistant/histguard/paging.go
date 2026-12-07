@@ -12,6 +12,9 @@ func LogicalPageLimit(hasThrough, hasAfter bool, turns, limit int) int {
 	case hasAfter:
 		return 500
 	case turns > 0:
+		if limit > 0 && limit <= 500 {
+			return limit
+		}
 		return 2000
 	}
 	if limit > 0 && limit <= 500 {

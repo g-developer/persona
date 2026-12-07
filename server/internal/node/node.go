@@ -3368,7 +3368,11 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			return withSpan(map[string]any{"items": items(page), "has_more": false, "more_after": more}, span, true), nil
 		}
 		if p.Turns > 0 { // the phone pages by exchanges (user prompt + answer), not by rows
-			page, more, span := f.PageTurns(p.BeforeSeq, min(p.Turns, 10), 2000)
+			maxItems := 2000
+			if p.Limit > 0 {
+				maxItems = min(p.Limit, 500)
+			}
+			page, more, span := f.PageTurns(p.BeforeSeq, min(p.Turns, 10), maxItems)
 			return withSpan(map[string]any{"items": items(fold(page)), "has_more": more}, span, false), nil
 		}
 		page, more, span := f.Page(p.BeforeSeq, limit)

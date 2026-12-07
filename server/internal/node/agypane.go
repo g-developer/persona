@@ -948,7 +948,11 @@ func (h agyHistory) pageWithRoot(root *os.Root, p agyPageParams, id string, tv *
 	start := max(0, len(items)-min(limit, 500))
 	if p.Turns > 0 {
 		turns := min(p.Turns, 10)
-		start = max(0, len(items)-2000)
+		maxItems := 2000
+		if p.Limit > 0 {
+			maxItems = min(p.Limit, 500)
+		}
+		start = max(0, len(items)-maxItems)
 		lastSeq := -1
 		for i := len(items) - 1; i >= start; i-- {
 			if agyUserInput(items[i]) && items[i].Seq != lastSeq {

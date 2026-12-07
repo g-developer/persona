@@ -901,7 +901,7 @@ type sentFrame struct {
 
 const (
 	windowInit     = 32 << 10
-	windowMin      = 8 << 10
+	windowMin      = 16 << 10
 	windowMax      = 4 << 20
 	bulkFrameMin   = 4 << 10
 	queueTarget    = 100 * time.Millisecond

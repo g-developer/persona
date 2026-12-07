@@ -5,10 +5,12 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -348,5 +350,50 @@ func TestTaskLeaderReworkKindTwoTrackCap(t *testing.T) {
 	}
 	if v := todoNow(s, w.ID).Supervision; v.State != reviewNeedsUser || v.Round != 5 {
 		t.Fatalf("leader after 3rd stalled rework: %+v", v)
+	}
+}
+
+func TestParentPartOfReworkRoundsCountTowardSafetyCap(t *testing.T) {
+	s, f, todo := newSupervisedService(t)
+	ctx := context.Background()
+
+	s.todos.mu.Lock()
+	s.todos.todos["todo_parent"] = &Todo{
+		ID:        "todo_parent",
+		Title:     "Parent task",
+		Origin:    "conv1",
+		CreatedAt: time.Now().UTC(),
+		UpdatedAt: time.Now().UTC(),
+	}
+	for i := range 9 {
+		sibID := fmt.Sprintf("todo_sib_%d", i)
+		now := time.Now().UTC()
+		s.todos.todos[sibID] = &Todo{
+			ID:          sibID,
+			Title:       fmt.Sprintf("Sib %d", i),
+			Origin:      "conv1",
+			PartOf:      "todo_parent",
+			CreatedAt:   now,
+			UpdatedAt:   now,
+			DoneAt:      &now,
+			DoneBy:      db.DoneByCancelled,
+			CancelledAt: &now,
+			Supervision: &Supervision{
+				Supervisor: "conv1",
+				State:      reviewCancelled,
+			},
+		}
+	}
+	s.todos.todos[todo.ID].PartOf = "todo_parent"
+	s.todos.todos[todo.ID].Supervision.Round = 1
+	s.todos.mu.Unlock()
+
+	waitsForReview(t, s, f, todo.ID, "done")
+	raw, _ := json.Marshal(map[string]any{"todo_id": todo.ID, "verdict": "rework", "rework_kind": reworkExternalInput, "note": "another sibling round"})
+	if _, err := s.runTool(ctx, "server", "conv1", "task_review", raw); err == nil || !strings.Contains(err.Error(), "overall rework safety cap 10") {
+		t.Fatalf("expected parent PartOf safety cap refusal, got %v", err)
+	}
+	if warnings := s.partOfChurnWarnings([]PlanTask{{PartOf: "todo_parent"}}); len(warnings) != 1 || !strings.Contains(warnings[0], "todo_parent") {
+		t.Fatalf("expected partOfChurnWarnings for todo_parent, got %+v", warnings)
 	}
 }
