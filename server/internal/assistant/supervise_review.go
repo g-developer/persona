@@ -426,13 +426,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			return "", ownerWaitError(t.ID, &w)
 		}
 		if a.Outcome != outcomeCannot && t.Supervision != nil {
-			var err error
-			if modelLed {
-				err = taskapp.ModelLedReviewCriteriaError(t.Supervision.DoneWhen, note, a.Checks)
-			} else {
-				err = taskapp.CompleteReviewCriteriaError(t.Supervision.DoneWhen, a.Checks)
-			}
-			if err != nil {
+			if err := taskapp.ReviewCriteriaError(t.Supervision.DoneWhen, note, a.Checks, modelLed); err != nil {
 				return "", err
 			}
 		}
@@ -455,13 +449,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	}
 	if verdict == reviewAccepted && a.UserCheck && t.DoneAt != nil {
 		if t.Supervision != nil && a.Outcome != outcomeCannot {
-			var err error
-			if modelLed {
-				err = taskapp.ModelLedReviewCriteriaError(t.Supervision.DoneWhen, note, a.Checks)
-			} else {
-				err = taskapp.CompleteReviewCriteriaError(t.Supervision.DoneWhen, a.Checks)
-			}
-			if err != nil {
+			if err := taskapp.ReviewCriteriaError(t.Supervision.DoneWhen, note, a.Checks, modelLed); err != nil {
 				return "", err
 			}
 		}
@@ -521,42 +509,21 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			return "", err
 		}
 	}
-	var priorReply *decisionAgentReply
-	reworkOverPre, _, _ := t.Supervision.reworkBlockedWithLimit(a.ReworkKind, modelLed, reworkCap)
-	if !reworkOverPre && t.Supervision != nil && t.PartOf != "" {
-		if _, combined := s.combinedPartOfReworkRounds(ctx, t.ID, t.Supervision.Round); combined >= maxTotalReworkRounds {
-			reworkOverPre = true
-		}
+	reworkOverPre := verdict == reviewRework && decided && t.Supervision != nil
+	if reworkOverPre {
+		reworkOverPre, _, _ = s.reworkCapStatus(ctx, t.ID, t.Supervision, a.ReworkKind, modelLed, reworkCap)
 	}
-	mayRaiseDecision := verdict == reviewNeedsUser || verdict == reviewRework && decided && reworkOverPre
+	mayRaiseDecision := verdict == reviewNeedsUser || reworkOverPre
 	_, findingDrop := findingDropID(decision.Reason)
-	if mayRaiseDecision && !findingDrop && scheduledCheckOf(ctx) == "" {
-		priorReply = s.priorDecisionReply(ctx, t, cmp.Or(
-			strings.TrimSpace(a.QuestionQuote),
-			strings.TrimSpace(a.Reason),
-			strings.TrimSpace(a.Headline),
-			decision.Reason,
-			strings.TrimSuffix(decision.Headline, "…"),
-		))
+	decisionDeadline, reversible := deadline, !deadline.IsZero() && *a.Reversible
+	if deadline.IsZero() && !neverDefault(decision.WhyOwner) && !recommendedHasFollowUp {
+		decisionDeadline, reversible = time.Now().Add(decisionDefaultAfter).UTC(), a.Reversible == nil || *a.Reversible
 	}
-	decisionDeadline := deadline
-	reversible := false
-	switch {
-	case !deadline.IsZero():
-		reversible = *a.Reversible
-	case !neverDefault(decision.WhyOwner) && !recommendedHasFollowUp:
-		decisionDeadline = time.Now().Add(decisionDefaultAfter).UTC()
-		reversible = a.Reversible == nil || *a.Reversible
-	}
+	var priorReply *decisionAgentReply
 	held, notHeld := false, ""
-	if a.CanWait && mayRaiseDecision {
-		held, notHeld = s.decisionWaits(ctx, decision.WhyOwner, decisionDeadline, reversible, time.Now())
-	}
-	if priorReply != nil {
-		cur, ok := s.todoNow(t.ID)
-		if !ok || cur.DoneAt != nil || !cur.UpdatedAt.Equal(t.UpdatedAt) ||
-			s.activeTodoOf(priorReply.MachineID, priorReply.SessionID) != t.ID {
-			return "", fmt.Errorf("the task changed while checking the Agent conversation: review it again")
+	if mayRaiseDecision {
+		if priorReply, held, notHeld, err = s.prepareReviewDecision(ctx, t, a, decision, findingDrop, decisionDeadline, reversible); err != nil {
+			return "", err
 		}
 	}
 	over, overSafetyCap, overCount := false, false, 0
@@ -664,130 +631,136 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 				return findingErr == nil
 			}
 		}
-		v, ledgerChanged, err = s.updateSupervisionGuardedWithClose(ctx, t.ID, guard, func(v *Supervision) bool {
-			if !s.canReviewLedger(ctx, self, t, v) {
-				unauthorized = true
-				return false
-			}
-			if withdraw && v.State != reviewNeedsUser && v.Waits == nil {
-				withdrawGone = true
-				return false
-			}
-			if verdict == reviewAccepted && v.AutoReview != nil {
-				if autoReviewErr = codereview.RunningAcceptRefusal(v.AutoReview.viewInput(t.ID, time.Now().UTC()), reviewFallback); autoReviewErr != nil {
+		needDecisionPrecheck := false
+		for range 2 {
+			v, ledgerChanged, err = s.updateSupervisionGuardedWithClose(ctx, t.ID, guard, func(v *Supervision) bool {
+				if !s.canReviewLedger(ctx, self, t, v) {
+					unauthorized = true
 					return false
 				}
-			}
-			if verdict == reviewAccepted && t.DoneAt == nil && v.Waits != nil && !withdraw {
-				w := *v.Waits
-				waiting = &w
-				return false
-			}
-			if verdict == reviewAccepted && a.Outcome != outcomeCannot {
-				if modelLed {
-					criteriaErr = taskapp.ModelLedReviewCriteriaError(v.DoneWhen, note, a.Checks)
-				} else {
-					criteriaErr = taskapp.CompleteReviewCriteriaError(v.DoneWhen, a.Checks)
-				}
-				if criteriaErr != nil {
+				if withdraw && v.State != reviewNeedsUser && v.Waits == nil {
+					withdrawGone = true
 					return false
 				}
-			}
-			judgedDone = v.State == reviewPending
-			wasNeedsUser = v.state(t) == reviewNeedsUser
-			if isMain && (v.Supervisor == "" || isFormerMain(s.settings(ctx), v.Supervisor) ||
-				!v.assigned() && !s.isLeader(ctx, v.Supervisor) && !s.isLeaderRef(v.Supervisor)) {
-				v.Supervisor = self // the main conversation takes over an old main conversation's task, not another conversation's
-			} else if v.Supervisor == "" {
-				v.Supervisor = t.Origin
-			}
-			if verdict == reviewRework {
-				if blocked, safetyCap, count := v.reworkBlockedWithLimit(a.ReworkKind, modelLed, reworkCap); blocked {
-					if !decided {
-						refused, refusedSafetyCap, refusedCount = true, safetyCap, count // another rework took the last round meanwhile: nothing is written
+				if verdict == reviewAccepted && v.AutoReview != nil {
+					if autoReviewErr = codereview.RunningAcceptRefusal(v.AutoReview.viewInput(t.ID, time.Now().UTC()), reviewFallback); autoReviewErr != nil {
 						return false
 					}
-					verdict, over, overSafetyCap, overCount = reviewNeedsUser, true, safetyCap, count
-				} else if partOf, combined := s.combinedPartOfReworkRounds(ctx, t.ID, v.Round); partOf != "" && combined >= maxTotalReworkRounds {
-					if !decided {
-						refused, refusedSafetyCap, refusedCount = true, true, combined
+				}
+				if verdict == reviewAccepted && t.DoneAt == nil && v.Waits != nil && !withdraw {
+					w := *v.Waits
+					waiting = &w
+					return false
+				}
+				if verdict == reviewAccepted && a.Outcome != outcomeCannot {
+					if criteriaErr = taskapp.ReviewCriteriaError(v.DoneWhen, note, a.Checks, modelLed); criteriaErr != nil {
 						return false
 					}
-					verdict, over, overSafetyCap, overCount = reviewNeedsUser, true, true, combined
 				}
-			}
-			if verdict == reviewParked {
-				// An active pre-upgrade park has no comparable reading. Keep its old
-				// budget until it ends; the next park establishes the first fingerprint.
-				if prev := v.parking(); prev != nil && prev.WaitReading == nil && !reminderOnlyPark(park.Evidence) {
-					if prev.Parks > reparkLimitForPolicy(modelLed) {
-						parks = prev.Parks
-						return false
+				judgedDone = v.State == reviewPending
+				wasNeedsUser = v.state(t) == reviewNeedsUser
+				if isMain && (v.Supervisor == "" || isFormerMain(s.settings(ctx), v.Supervisor) ||
+					!v.assigned() && !s.isLeader(ctx, v.Supervisor) && !s.isLeaderRef(v.Supervisor)) {
+					v.Supervisor = self // the main conversation takes over an old main conversation's task, not another conversation's
+				} else if v.Supervisor == "" {
+					v.Supervisor = t.Origin
+				}
+				if verdict == reviewRework {
+					if blocked, safetyCap, count := s.reworkCapStatus(ctx, t.ID, v, a.ReworkKind, modelLed, reworkCap); blocked {
+						if !decided {
+							refused, refusedSafetyCap, refusedCount = true, safetyCap, count // another rework took the last round meanwhile: nothing is written
+							return false
+						}
+						if !mayRaiseDecision {
+							needDecisionPrecheck = true
+							return false
+						}
+						verdict, over, overSafetyCap, overCount = reviewNeedsUser, true, safetyCap, count
 					}
-					park.Count = max(1, prev.Parks) + 1
-				} else {
-					waitReading, waitProgressErr = v.nextParkReading(park, checks)
-					if waitProgressErr != nil {
-						return false
+				}
+				if verdict == reviewParked {
+					// An active pre-upgrade park has no comparable reading. Keep its old
+					// budget until it ends; the next park establishes the first fingerprint.
+					if prev := v.parking(); prev != nil && prev.WaitReading == nil && !reminderOnlyPark(park.Evidence) {
+						if prev.Parks > reparkLimitForPolicy(modelLed) {
+							parks = prev.Parks
+							return false
+						}
+						park.Count = max(1, prev.Parks) + 1
+					} else {
+						waitReading, waitProgressErr = v.nextParkReading(park, checks)
+						if waitProgressErr != nil {
+							return false
+						}
+						park.Count, park.waitReading = waitReading.Count, waitReading
 					}
-					park.Count, park.waitReading = waitReading.Count, waitReading
 				}
-			}
-			r := TaskReview{Link: validWebURL(a.Link), Links: append([]visualLink(nil), a.Links...), At: time.Now().UTC(), Verdict: verdict, Checks: checks, Note: note, UserCheck: a.UserCheck,
-				DeferredScope: a.DeferredScope, FollowUpTodoID: a.FollowUpTodoID, WithdrewNeedsUser: withdraw}
-			if verdict == reviewAccepted && t.DoneAt == nil {
-				r.UnconfirmedOwnerInstructions = v.unconfirmedOwnerInstructions(t.Agents)
-			}
-			if r.UserCheck {
-				r.Reason, r.Link = strings.TrimSpace(a.Reason), validWebURL(a.Link)
-				r.VerifiedDelivery = delivery
-			}
-			reviewedAt = r.At
-			v.applyChecks(checks, r.At, "supervisor:"+self)
-			if verdict == reviewNeedsUser {
-				r.WhyOwner, r.Headline, r.Reason, r.EvidenceDetail, r.Recommend = decision.WhyOwner, decision.Headline, decision.Reason, decision.EvidenceDetail, decision.Recommend
-				r.VisualEvidence = decision.VisualEvidence.Clone()
-				r.Options, r.CostOfWaiting, r.CanWait = decision.Options, decision.CostOfWaiting, held
-				if !deadline.IsZero() {
-					at := deadline.UTC()
-					r.Deadline = &at
+				r := TaskReview{Link: validWebURL(a.Link), Links: append([]visualLink(nil), a.Links...), At: time.Now().UTC(), Verdict: verdict, Checks: checks, Note: note, UserCheck: a.UserCheck,
+					DeferredScope: a.DeferredScope, FollowUpTodoID: a.FollowUpTodoID, WithdrewNeedsUser: withdraw}
+				if verdict == reviewAccepted && t.DoneAt == nil {
+					r.UnconfirmedOwnerInstructions = v.unconfirmedOwnerInstructions(t.Agents)
 				}
-				if a.Reversible != nil { // as the supervisor said it; absent when it did not say
-					rev := *a.Reversible
-					r.Reversible = &rev
+				if r.UserCheck {
+					r.Reason, r.Link = strings.TrimSpace(a.Reason), validWebURL(a.Link)
+					r.VerifiedDelivery = delivery
 				}
-			}
-			if verdict == reviewRework {
-				round, stalled := v.applyReworkAccounting(a.ReworkKind)
-				r.Round, r.ReworkKind, r.StalledReworkRounds = round, a.ReworkKind, stalled
-			}
-			if verdict == reviewParked {
-				r.Reason, r.Until, r.WaitingOn, r.Parks = park.Reason, park.Until, park.WaitingOn, park.Count
-				r.WaitReading = waitReading
-				r.Evidence = park.Evidence.clone()
-				r.Evidence.RecordedBy = self
-				if r.Evidence.WakeOn != nil {
-					r.Evidence.WakeOn.After(v.lastParkWakeOn())
+				reviewedAt = r.At
+				v.applyChecks(checks, r.At, "supervisor:"+self)
+				if verdict == reviewNeedsUser {
+					r.WhyOwner, r.Headline, r.Reason, r.EvidenceDetail, r.Recommend = decision.WhyOwner, decision.Headline, decision.Reason, decision.EvidenceDetail, decision.Recommend
+					r.VisualEvidence = decision.VisualEvidence.Clone()
+					r.Options, r.CostOfWaiting, r.CanWait = decision.Options, decision.CostOfWaiting, held
+					if !deadline.IsZero() {
+						at := deadline.UTC()
+						r.Deadline = &at
+					}
+					if a.Reversible != nil { // as the supervisor said it; absent when it did not say
+						rev := *a.Reversible
+						r.Reversible = &rev
+					}
 				}
+				if verdict == reviewRework {
+					round, stalled := v.applyReworkAccounting(a.ReworkKind)
+					r.Round, r.ReworkKind, r.StalledReworkRounds = round, a.ReworkKind, stalled
+				}
+				if verdict == reviewParked {
+					r.Reason, r.Until, r.WaitingOn, r.Parks = park.Reason, park.Until, park.WaitingOn, park.Count
+					r.WaitReading = waitReading
+					r.Evidence = park.Evidence.clone()
+					r.Evidence.RecordedBy = self
+					if r.Evidence.WakeOn != nil {
+						r.Evidence.WakeOn.After(v.lastParkWakeOn())
+					}
+				}
+				if wasNeedsUser {
+					supersededReason = reviewSupersededReason(verdict, a.Reason, note, decision.Reason, checks)
+					r.SupersededReason = supersededReason
+				}
+				v.State, v.Waits = verdict, nil // reviewed: the supervisor answered what the judge found
+				v.FollowedUpAt = &r.At
+				if verdict == reviewAccepted && a.UserCheck {
+					v.State = reviewUserCheck
+				}
+				if priorReply != nil && verdict == reviewNeedsUser {
+					v.State = reviewPending
+				}
+				v.Reviews = append(v.Reviews, r)
+				if len(v.Reviews) > 20 {
+					v.Reviews = v.Reviews[len(v.Reviews)-20:]
+				}
+				return true
+			}, closing, db.TodoSupervisionGuard{Run: run})
+			if !needDecisionPrecheck || err != nil {
+				break
 			}
-			if wasNeedsUser {
-				supersededReason = reviewSupersededReason(verdict, a.Reason, note, decision.Reason, checks)
-				r.SupersededReason = supersededReason
+			needDecisionPrecheck, mayRaiseDecision = false, true
+			if cur, ok := s.todoNow(t.ID); ok {
+				t = cur
 			}
-			v.State, v.Waits = verdict, nil // reviewed: the supervisor answered what the judge found
-			v.FollowedUpAt = &r.At
-			if verdict == reviewAccepted && a.UserCheck {
-				v.State = reviewUserCheck
+			if priorReply, held, notHeld, err = s.prepareReviewDecision(ctx, t, a, decision, findingDrop, decisionDeadline, reversible); err != nil {
+				return "", err
 			}
-			if priorReply != nil && verdict == reviewNeedsUser {
-				v.State = reviewPending
-			}
-			v.Reviews = append(v.Reviews, r)
-			if len(v.Reviews) > 20 {
-				v.Reviews = v.Reviews[len(v.Reviews)-20:]
-			}
-			return true
-		}, closing, db.TodoSupervisionGuard{Run: run})
+		}
 		if followUpInvalid {
 			return "", deferredScopeError(a.FollowUpTodoID)
 		}
@@ -1730,4 +1703,28 @@ func restated(t Todo, verdict string, d reviewDecision) error {
 			"task's agent (agent_send) and say in a line what you assumed. " + decisionElse)
 	}
 	return nil
+}
+
+func (s *Service) reworkCapStatus(ctx context.Context, todoID string, v *Supervision, kind string, modelLed bool, reworkCap int) (blocked, safetyCap bool, count int) {
+	if blocked, safetyCap, count = v.reworkBlockedWithLimit(kind, modelLed, reworkCap); !blocked {
+		if partOf, combined := s.combinedPartOfReworkRounds(ctx, todoID, v.Round); partOf != "" && combined >= maxTotalReworkRounds {
+			return true, true, combined
+		}
+	}
+	return blocked, safetyCap, count
+}
+
+func (s *Service) prepareReviewDecision(ctx context.Context, t Todo, a taskReviewArgs, decision reviewDecision, findingDrop bool, decisionDeadline time.Time, reversible bool) (priorReply *decisionAgentReply, held bool, notHeld string, err error) {
+	if !findingDrop && scheduledCheckOf(ctx) == "" {
+		priorReply = s.priorDecisionReply(ctx, t, cmp.Or(strings.TrimSpace(a.QuestionQuote), strings.TrimSpace(a.Reason), strings.TrimSpace(a.Headline), decision.Reason, strings.TrimSuffix(decision.Headline, "…")))
+	}
+	if a.CanWait {
+		held, notHeld = s.decisionWaits(ctx, decision.WhyOwner, decisionDeadline, reversible, time.Now())
+	}
+	if priorReply != nil {
+		if cur, ok := s.todoNow(t.ID); !ok || cur.DoneAt != nil || !cur.UpdatedAt.Equal(t.UpdatedAt) || s.activeTodoOf(priorReply.MachineID, priorReply.SessionID) != t.ID {
+			return nil, false, "", fmt.Errorf("the task changed while checking the Agent conversation: review it again")
+		}
+	}
+	return priorReply, held, notHeld, nil
 }
