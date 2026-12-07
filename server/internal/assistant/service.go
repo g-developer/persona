@@ -1353,21 +1353,24 @@ func (s *Service) broadcastEvent(ctx context.Context, ev any) {
 
 // publish reports the whole snapshot (manager.snapshot) after a change; the hub shows it.
 func (s *Service) publish(ctx context.Context) {
-	if s.fleetOn() {
-		s.seedFleetSessionViews(ctx)
-	}
+	s.seedFleetSessionViews(ctx)
+	// Keep Fleet's cache and the Hub delivery in sequence before running follow-up work.
 	s.pubMu.Lock()
 	snap := s.snapshot(ctx)
 	s.seq++
 	snap.Epoch, snap.Seq, snap.At = s.epoch, s.seq, time.Now().UTC()
-	s.pubMu.Unlock()
-	if s.fleetOn() {
-		s.fleetTakeSnapshot(snap) // the lists' decoration, its own cards on the phone (fleet_snapshot.go)
+	finishFleet := s.fleetKeepSnapshot(snap)
+	if finishFleet != nil {
 		snap.Interactions = nil
 	}
 	s.directionTreeSoon() // invalidate before the hub can announce the snapshot (direction_tree.go)
-	if _, err := s.currentHub().Snapshot(ctx, snap); err != nil && !errors.Is(err, ErrStaleSnapshot) {
+	_, err := s.currentHub().Snapshot(ctx, snap)
+	s.pubMu.Unlock()
+	if err != nil && !errors.Is(err, ErrStaleSnapshot) {
 		s.logf("assistant: snapshot: %v", err)
+	}
+	if finishFleet != nil {
+		finishFleet()
 	}
 	s.directionsSoon() // a leader, its title or its tasks may have changed (directions.go)
 }
@@ -1475,7 +1478,7 @@ func (s *Service) snapshot(ctx context.Context) Snapshot {
 	for _, id := range s.heldConversations() {
 		view(id, s.directionMachine(ctx, cfg, id)).Supervising = true // a supervision message started its turn: not pushed (supervise_digest.go)
 	}
-	s.kernel.Snapshot(ctx, &snap) // the modules' parts (the Inbox's), before snap.Work: fleetTakeSnapshot reads both
+	s.kernel.Snapshot(ctx, &snap) // the modules' parts (the Inbox's), before snap.Work: fleetKeepSnapshot reads both
 	snap.Work = s.workReport(ctx) // before the cards: they are read back with it
 	snap.Partial = snap.Partial || snap.Work == nil
 	snap.Interactions = append(s.pendingQuestions(), s.workCards()...)

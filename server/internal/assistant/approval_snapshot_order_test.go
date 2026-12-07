@@ -15,35 +15,19 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// startOlderApprovalSnapshotPublisher starts a real publish before the prepared
-// card exists and holds it immediately before askOnPhone. The old snapshot has
-// to remove this seeded task link, so it waits on quiet's leaf mutex. A newer
-// snapshot sees that the link is already gone and can pass this cleanup without
-// taking that mutex. Thus the newer publisher can apply its interactions first,
-// after which release applies the genuinely older interaction list.
+// startOlderApprovalSnapshotPublisher pauses the follow-up for a removed task link before askOnPhone.
+// The next publisher sees the link is already gone and can reconcile its cards first.
 func startOlderApprovalSnapshotPublisher(t *testing.T, ft *fleetTest) (<-chan struct{}, func()) {
 	t.Helper()
 	key := [2]string{"mac", "left_before_approval_snapshot"}
 	r := &ft.s.fleet.rep
 	r.mu.Lock()
-	r.links = map[[2]string]TodoLink{key: {
-		MachineID: key[0],
-		SessionID: key[1],
-		TodoID:    "old_approval_snapshot_link",
-	}}
+	r.links = map[[2]string]TodoLink{key: {MachineID: key[0], SessionID: key[1], TodoID: "old_approval_snapshot_link"}}
 	r.mu.Unlock()
 
 	quiet := &ft.s.tasks.quiet
 	quiet.mu.Lock()
-	var releaseOnce sync.Once
-	release := func() { releaseOnce.Do(quiet.mu.Unlock) }
-	handedOff := false
-	defer func() {
-		if !handedOff {
-			release()
-		}
-	}()
-
+	release := sync.OnceFunc(quiet.mu.Unlock)
 	done := make(chan struct{})
 	go func() {
 		ft.s.publish(context.Background())
@@ -54,15 +38,13 @@ func startOlderApprovalSnapshotPublisher(t *testing.T, ft *fleetTest) (<-chan st
 		reached := r.got && len(r.links) == 0
 		r.mu.RUnlock()
 		if reached {
-			break
+			return done, release
 		}
 		// A mutex-blocked goroutine is not durably blocked for synctest's
 		// virtual clock. Yield instead of using a sleep-based polling helper
 		// until the older publisher has reached this gate.
 		runtime.Gosched()
 	}
-	handedOff = true
-	return done, release
 }
 
 // startPreparedInteractionAtSnapshotGate is startPreparedInteraction with a
@@ -98,7 +80,7 @@ func startPreparedInteractionAtSnapshotGate(t *testing.T, ft *fleetTest, ix prot
 	return done
 }
 
-func TestPreparedSnapshotOutOfOrderDoesNotCancelOriginal(t *testing.T) {
+func TestPublishSnapshotsInSequenceWithPreparedApproval(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ft := newFleetTestNoStore(t)
 		preparedTestConversation(ft)
@@ -116,22 +98,31 @@ func TestPreparedSnapshotOutOfOrderDoesNotCancelOriginal(t *testing.T) {
 			return "setting applied", nil
 		}})
 
+		st := newSettingsFaultStore()
+		st.setFailRead(sessionReviewSetting)
+		ft.s.setStore(func() Store { return st })
 		freshDone := make(chan struct{})
 		go func() {
 			ft.s.publish(context.Background())
 			close(freshDone)
 		}()
 		<-freshDone
+		ft.s.setStore(nil)
 		select {
 		case <-olderDone:
 			t.Fatal("the older publisher passed its application gate before the fresh publisher")
 		default:
 		}
 
-		// Sequence 2 is now fully applied. Releasing sequence 1 makes its empty
-		// interaction list the last one applied, reproducing the publication race.
+		// Sequence 2 is in. Sequence 1 can now attempt to reconcile its older interaction list.
 		releaseOlder()
 		<-olderDone
+		ft.f.mu.Lock()
+		snaps := ft.f.snaps
+		ft.f.mu.Unlock()
+		if len(snaps) != 2 || snaps[0].Seq != 1 || snaps[0].Partial || snaps[1].Seq != 2 || !snaps[1].Partial {
+			t.Fatalf("Hub should accept the complete snapshot before the newer partial snapshot: %+v", snaps)
+		}
 		synctest.Wait()
 
 		select {

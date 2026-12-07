@@ -34,23 +34,18 @@ func (s *Service) seedFleetSessionViews(ctx context.Context) {
 	r.mu.Unlock()
 }
 
-// fleetTakeSnapshot keeps what the session lists are decorated with from the snapshot the assistant just made and tells
-// the hub the lists of the machines whose sessions look different now; the assistant's own questions and cards go on
-// the phone as interactions (askOnPhone).
-func (s *Service) fleetTakeSnapshot(snap Snapshot) {
+// fleetKeepSnapshot updates the cache during publish and returns the follow-up to run after delivery.
+func (s *Service) fleetKeepSnapshot(snap Snapshot) func() {
 	if !s.fleetOn() {
-		return
+		return nil
 	}
 	r := &s.fleet.rep
 	r.mu.Lock()
-	// Sequenced snapshots come from publish(), which releases pubMu before entering here.
-	// Ignore any snapshot superseded by a newer sequence number so an older publisher cannot
-	// revert rep state, falsely drop linked tasks, or trigger stale sessionsChanged/screen syncs.
-	// Unsequenced direct applications (Seq == 0) remain authoritative.
+	defer r.mu.Unlock()
+	// An unsequenced application remains authoritative.
 	if snap.Seq > 0 {
 		if snap.Seq <= r.seq {
-			r.mu.Unlock()
-			return
+			return nil
 		}
 		r.seq = snap.Seq
 	}
@@ -172,21 +167,19 @@ func (s *Service) fleetTakeSnapshot(snap Snapshot) {
 			add(k[0])
 		}
 	}
-	r.mu.Unlock()
-	s.quietTasksLeft(left) // before the lists are told: the rows go without it
-	// Apply interactions in the same order as their snapshot sequence numbers.
-	// A publisher superseded while applying the rest of its snapshot must not
-	// withdraw or restart a card from the current snapshot. Unsequenced direct
-	// applications are authoritative.
-	s.pubMu.Lock()
-	if snap.Seq == 0 || snap.Seq == s.seq {
-		s.askOnPhone(snap.Interactions)
+	return func() {
+		s.quietTasksLeft(left) // before the lists are told: the rows go without it
+		s.pubMu.Lock()
+		// A newer snapshot may have been published while the follow-up was waiting.
+		if snap.Seq == 0 || snap.Seq == s.seq {
+			s.askOnPhone(snap.Interactions)
+		}
+		s.pubMu.Unlock()
+		for _, mid := range changed {
+			s.sessionsChanged(mid)
+		}
+		go s.deliverAnswers() // answers its Action could not take yet
 	}
-	s.pubMu.Unlock()
-	for _, mid := range changed {
-		s.sessionsChanged(mid)
-	}
-	go s.deliverAnswers() // answers its Action could not take yet
 }
 
 // changedMachines are the machines of the conversations whose views differ between two snapshots.
