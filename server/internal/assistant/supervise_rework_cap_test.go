@@ -396,4 +396,34 @@ func TestParentPartOfReworkRoundsCountTowardSafetyCap(t *testing.T) {
 	if warnings := s.partOfChurnWarnings([]PlanTask{{PartOf: "todo_parent"}}); len(warnings) != 1 || !strings.Contains(warnings[0], "todo_parent") {
 		t.Fatalf("expected partOfChurnWarnings for todo_parent, got %+v", warnings)
 	}
+
+	// Task leader path must enforce the same parent PartOf safety cap.
+	ls, lf := newQuietService(t)
+	startTaskLeader(t, ls, lf)
+	lw := planWorker(t, ls, lf, map[string]any{"title": "leader child worker"})
+	ls.todos.mu.Lock()
+	ls.todos.todos["lead_parent"] = &Todo{
+		ID: "lead_parent", Title: "Parent task", Origin: "main",
+		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+	}
+	for i := range 9 {
+		sibID := fmt.Sprintf("lead_sib_%d", i)
+		now := time.Now().UTC()
+		ls.todos.todos[sibID] = &Todo{
+			ID: sibID, Title: fmt.Sprintf("Sib %d", i), Origin: "main", PartOf: "lead_parent",
+			CreatedAt: now, UpdatedAt: now, DoneAt: &now, DoneBy: db.DoneByCancelled, CancelledAt: &now,
+			Supervision: &Supervision{Supervisor: "main", State: reviewCancelled},
+		}
+	}
+	ls.todos.todos[lw.ID].PartOf = "lead_parent"
+	ls.todos.todos[lw.ID].Supervision.Round = 1
+	ls.todos.mu.Unlock()
+	lraw, _ := json.Marshal(map[string]any{"todo_id": lw.ID, "verdict": "rework", "rework_kind": reworkExternalInput, "note": "leader sibling past cap"})
+	lres := ls.mcpCall(ctx, "box", "s1", "task_review", lraw, false)
+	if lres.IsError {
+		t.Fatalf("leader task_review failed unexpectedly: %+v", lres)
+	}
+	if v := todoNow(ls, lw.ID).Supervision; v.State != reviewNeedsUser || v.Round != 1 {
+		t.Fatalf("leaderReview bypassed PartOf cap: %+v", v)
+	}
 }

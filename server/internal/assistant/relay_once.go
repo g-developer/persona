@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -116,69 +117,92 @@ func (s *Service) relayArrived(machine, to string, msg relayMsg) (bool, error) {
 	}
 	ctx, cancel := context.WithTimeout(withLiveHistoryRead(context.Background()), relayCheckWait)
 	defer cancel()
-	var res struct {
-		Items []proto.Item `json:"items"`
-	}
-	if err := s.call(ctx, machine, DeviceSessionItems, map[string]any{"session_id": to, "turns": 3, "limit": 120, "lazy_images": true}, &res); err != nil {
-		return false, err
-	}
 	fromConversation := msg.Tool == "conversation_send" || msg.Tool == "conversation_new"
 	var onceID string
 	if want == "" {
 		onceID = relayMsgID(to, msg)
 	}
-	for _, it := range res.Items {
-		if it.Role != "user" || it.Kind != proto.KindText {
-			continue
+	var nextBefore int
+	const maxPages = 5
+	for page := range maxPages {
+		params := map[string]any{"session_id": to, "limit": 120, "lazy_images": true}
+		if page == 0 {
+			params["turns"] = 3
+		} else {
+			params["before_seq"] = nextBefore
+			params["limit"] = 200
 		}
-		if !it.TS.IsZero() && it.TS.Before(msg.TriedAt.Add(-relayClockSlack)) {
-			continue
+		var res struct {
+			Items   []proto.Item `json:"items"`
+			HasMore bool         `json:"has_more"`
 		}
-		// New supervision sends carry a delivery ID. A different attempt
-		// with the same rendered words cannot confirm this one.
-		// Item.Queued is a Claude Code queued_command absorbed mid-turn: the prompt is already in the
-		// transcript, so a matching relay id is delivery. It is not the RPC queued:true flag, which has
-		// no transcript item yet and never reaches this comparison (#19292).
-		markedSupervision := msg.holdsSupervisionTurn() && prompts.RelayMessageID(it.Text) != ""
-		if msg.TodoDeliveryID != "" || markedSupervision {
-			if prompts.RelayMessageID(it.Text) == relayMsgID(to, msg) {
-				return true, nil
+		if err := s.call(ctx, machine, DeviceSessionItems, params, &res); err != nil {
+			return false, err
+		}
+		sawOlder := false
+		for _, it := range res.Items {
+			if !it.TS.IsZero() && it.TS.Before(msg.TriedAt.Add(-relayClockSlack)) {
+				sawOlder = true
 			}
-			continue
-		}
-		if fromConversation {
-			if src := prompts.ItemSource(it); src == nil || src.Kind != proto.SourceConversation || src.ConversationID != msg.From {
+			if it.Role != "user" || it.Kind != proto.KindText {
 				continue
 			}
-		}
-		if strings.Contains(it.Text, `"expand_event":{"id":"`+eventIDPrefix) &&
-			prompts.RelayMessageID(it.Text) == relayMsgID(to, msg) {
-			return true, nil // An event summary carries the original delivery identity.
-		}
-		if want == "" {
-			if id := prompts.RelayMessageID(it.Text); id != "" {
-				if id == onceID && it.ClientMsgID == "" {
+			if !it.TS.IsZero() && it.TS.Before(msg.TriedAt.Add(-relayClockSlack)) {
+				continue
+			}
+			// New supervision sends carry a delivery ID. A different attempt
+			// with the same rendered words cannot confirm this one.
+			// Item.Queued is a Claude Code queued_command absorbed mid-turn: the prompt is already in the
+			// transcript, so a matching relay id is delivery. It is not the RPC queued:true flag, which has
+			// no transcript item yet and never reaches this comparison (#19292).
+			markedSupervision := msg.holdsSupervisionTurn() && prompts.RelayMessageID(it.Text) != ""
+			if msg.TodoDeliveryID != "" || markedSupervision {
+				if prompts.RelayMessageID(it.Text) == relayMsgID(to, msg) {
 					return true, nil
 				}
 				continue
 			}
-			// A relay sent before ids were kept in the transcript must match its rendered context.
-			if text == "" || !strings.HasSuffix(strings.TrimSpace(it.Text), text) {
+			if fromConversation {
+				if src := prompts.ItemSource(it); src == nil || src.Kind != proto.SourceConversation || src.ConversationID != msg.From {
+					continue
+				}
+			}
+			if strings.Contains(it.Text, `"expand_event":{"id":"`+eventIDPrefix) &&
+				prompts.RelayMessageID(it.Text) == relayMsgID(to, msg) {
+				return true, nil // An event summary carries the original delivery identity.
+			}
+			if want == "" {
+				if id := prompts.RelayMessageID(it.Text); id != "" {
+					if id == onceID && it.ClientMsgID == "" {
+						return true, nil
+					}
+					continue
+				}
+				// A relay sent before ids were kept in the transcript must match its rendered context.
+				if text == "" || !strings.HasSuffix(strings.TrimSpace(it.Text), text) {
+					continue
+				}
+			}
+			got := relayWords(it.Text)
+			if approvalResult {
+				if it.From != "" || prompts.UserAuthoredContext(it.Text) ||
+					it.ClientMsgID != "" && it.ClientMsgID != proto.SegmentOnceIDPrefix+relayMsgID(to, msg) {
+					continue
+				}
+				got = strings.TrimSpace(prompts.ApprovalResultBody(got))
+			}
+			if got != want {
 				continue
 			}
+			return true, nil
 		}
-		got := relayWords(it.Text)
-		if approvalResult {
-			if it.From != "" || prompts.UserAuthoredContext(it.Text) ||
-				it.ClientMsgID != "" && it.ClientMsgID != proto.SegmentOnceIDPrefix+relayMsgID(to, msg) {
-				continue
+		if !res.HasMore || sawOlder || len(res.Items) == 0 || res.Items[0].Seq <= 1 || (nextBefore > 0 && res.Items[0].Seq >= nextBefore) {
+			if res.HasMore && !sawOlder && len(res.Items) > 0 && res.Items[0].Seq > 1 && page == maxPages-1 {
+				return false, fmt.Errorf("transcript verification truncated before %s (has_more)", msg.TriedAt.Format(time.RFC3339))
 			}
-			got = strings.TrimSpace(prompts.ApprovalResultBody(got))
+			return false, nil
 		}
-		if got != want {
-			continue
-		}
-		return true, nil
+		nextBefore = res.Items[0].Seq
 	}
 	return false, nil
 }
