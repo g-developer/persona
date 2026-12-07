@@ -117,7 +117,7 @@ describe("DerivedChatsPopover", () => {
     expect(tabs?.className).toContain("min-w-0");
   });
 
-  it("defaults to all for historical-only derived work and auto-loads older closed todos when empty", async () => {
+  it("defaults to active tab even for historical-only derived work, reveals history on Show all, and auto-loads older closed todos when empty", async () => {
     stateBox.current = {
       ...stateBox.current,
       sessions: {},
@@ -159,10 +159,18 @@ describe("DerivedChatsPopover", () => {
     });
 
     const dialog = document.body.querySelector<HTMLElement>("[data-derived-chats]");
+    expect(dialog?.querySelector('[data-derived-tab="active"]')?.getAttribute("aria-selected")).toBe("true");
+    expect(dialog?.textContent).toContain("暂无运行中的派生工作");
+    expect(loadOlderClosedMock).not.toHaveBeenCalled();
+
+    const showAll = dialog?.querySelector<HTMLButtonElement>("[data-derived-show-all]");
+    expect(showAll).not.toBeNull();
+    await act(async () => {
+      showAll?.click();
+    });
+    expect(dialog?.querySelector('[data-derived-tab="all"]')?.getAttribute("aria-selected")).toBe("true");
     expect(dialog?.textContent).toContain("Track 04 评审官");
     expect(dialog?.textContent).toContain("红队审查投资组合目标");
-    expect(dialog?.querySelector('[data-derived-tab="all"]')?.getAttribute("aria-selected")).toBe("true");
-    expect(loadOlderClosedMock).not.toHaveBeenCalled();
 
     const emptyConv: Session = { ...histConv, session_id: "conv_empty", title: "历史新对话" };
     await act(async () => {
@@ -178,6 +186,7 @@ describe("DerivedChatsPopover", () => {
       );
     });
 
+    expect(document.body.querySelector("[data-derived-chats]")?.textContent).toContain("暂无关联的派生对话或待办");
     expect(loadOlderClosedMock).toHaveBeenCalledTimes(1);
     expect(document.body.querySelector("[data-derived-load-older]")?.textContent).toContain("加载更多历史记录");
   });
