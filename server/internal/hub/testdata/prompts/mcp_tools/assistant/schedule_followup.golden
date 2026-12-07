@@ -58,6 +58,7 @@
           "source": {
             "type": "string",
             "enum": [
+              "lark",
               "larkx",
               "larkcli"
             ]
@@ -67,7 +68,7 @@
           },
           "thread": {
             "type": "string",
-            "description": "larkcli topic"
+            "description": "topic"
           },
           "from": {
             "type": "array",

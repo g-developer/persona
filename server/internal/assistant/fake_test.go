@@ -89,21 +89,22 @@ type fakeHub struct {
 	ownModels          bool // the test sets hello.Models itself: no fake model
 	dispatchSeparation string
 
-	dispatchMatch  string                       // optional response from the dispatch overlap judge
-	infoTagModel   bool                         // the service tags with information categories (Service.noInfoTag off)
-	devices        []Device                     // devices.list answers these when set (else one per machine with sessions)
-	devicesFull    bool                         // devices.list says its list is complete (a machine not in it was removed)
-	devicesOther   []string                     // devices.list's ids kept out of it (pending, leaving, absorbed)
-	sessions       map[string][]proto.Session   // by machine: the machines there are
-	sessionsFail   map[string]int               // by machine: sessions.list fails offline this many more times (then recovers)
-	itemsFail      int                          // session.items fails this many more times (then recovers)
-	itemsFailPlain int                          // one-turn completion reads without lazy_images fail this many times
-	items          []proto.Item                 // session.items answers this
-	sentItems      map[string][]proto.Item      // user transcript items written by successful assistant.send calls, by session_id
-	omitSentItems  bool                         // suppress sentItems writes to simulate RPC success without a transcript item
-	page           func(turns int) []proto.Item // when set, session.items answers with this instead (a real transcript's PageTurns)
-	pageTurns      bool                         // and only the last n turns of it to "turns": n, as the node does (else all of it)
-	itemsPage      int                          // > 0: session.items with after_seq pages them by seq, this many a page
+	dispatchMatch  string                                       // optional response from the dispatch overlap judge
+	infoTagModel   bool                                         // the service tags with information categories (Service.noInfoTag off)
+	devices        []Device                                     // devices.list answers these when set (else one per machine with sessions)
+	devicesFull    bool                                         // devices.list says its list is complete (a machine not in it was removed)
+	devicesOther   []string                                     // devices.list's ids kept out of it (pending, leaving, absorbed)
+	sessions       map[string][]proto.Session                   // by machine: the machines there are
+	sessionsFail   map[string]int                               // by machine: sessions.list fails offline this many more times (then recovers)
+	itemsFail      int                                          // session.items fails this many more times (then recovers)
+	itemsFailPlain int                                          // one-turn completion reads without lazy_images fail this many times
+	items          []proto.Item                                 // session.items answers this
+	sentItems      map[string][]proto.Item                      // user transcript items written by successful assistant.send calls, by session_id
+	omitSentItems  bool                                         // suppress sentItems writes to simulate RPC success without a transcript item
+	page           func(turns int) []proto.Item                 // when set, session.items answers with this instead (a real transcript's PageTurns)
+	pageTurns      bool                                         // and only the last n turns of it to "turns": n, as the node does (else all of it)
+	itemsPage      int                                          // > 0: session.items with after_seq pages them by seq, this many a page
+	itemsHook      func(raw json.RawMessage) (any, bool, error) // optional override for session.items responses
 	calls          []DeviceCall
 	known          map[string]bool  // conversations the nodes have
 	made           int              // conversations started, for the next id
@@ -594,6 +595,14 @@ func (f *fakeHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage
 		}
 		return json.Marshal(map[string]any{"exists": exists})
 	case DeviceSessionItems:
+		if f.itemsHook != nil {
+			if out, handled, err := f.itemsHook(p.Params); handled {
+				if err != nil {
+					return nil, err
+				}
+				return json.Marshal(out)
+			}
+		}
 		if after, ok := a["after_seq"].(float64); ok && f.itemsPage > 0 {
 			page := []proto.Item{}
 			for _, it := range f.items {

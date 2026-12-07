@@ -1241,3 +1241,48 @@ func TestRelayTimeoutDoesNotIncrementConfirmFailsOrDropQueuedDelivery(t *testing
 		t.Fatalf("read timeout retired queue head prematurely: queued=%d", q)
 	}
 }
+
+func TestRelayArrivedPagesBackwardPastTailLimit(t *testing.T) {
+	store := &memStore{}
+	s, f := newQuietServiceOn(t, store)
+
+	msg := relayMsg{
+		From:           "conv1",
+		Tool:           superviseTool,
+		Text:           "hello past 120 items",
+		TriedAt:        time.Now().UTC(),
+		TodoDeliveryID: "deliv_paginated",
+	}
+	deliveryTag := prompts.RelayMessageText(msg.Text, nil, relayMsgID("conv2", msg))
+
+	var calls int
+	f.mu.Lock()
+	f.itemsHook = func(raw json.RawMessage) (any, bool, error) {
+		var params map[string]any
+		_ = json.Unmarshal(raw, &params)
+		calls++
+		if _, hasBefore := params["before_seq"]; !hasBefore {
+			items := make([]proto.Item, 0, 120)
+			for i := 122; i <= 241; i++ {
+				items = append(items, proto.Item{Seq: i, Role: "assistant", Kind: proto.KindText, Text: "step", TS: msg.TriedAt.Add(time.Second)})
+			}
+			return map[string]any{"items": items, "has_more": true}, true, nil
+		}
+		if b, _ := params["before_seq"].(float64); int(b) != 122 {
+			return nil, true, nil
+		}
+		return map[string]any{
+			"items":    []proto.Item{{Seq: 121, Role: "user", Kind: proto.KindText, Text: deliveryTag, TS: msg.TriedAt}},
+			"has_more": false,
+		}, true, nil
+	}
+	f.mu.Unlock()
+
+	ok, err := s.relayArrived("server", "conv2", msg)
+	if err != nil || !ok {
+		t.Fatalf("relayArrived with has_more=true pagination = (%v, %v), want (true, nil)", ok, err)
+	}
+	if calls != 2 {
+		t.Fatalf("calls = %d, want 2", calls)
+	}
+}

@@ -704,7 +704,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 					}
 					verdict, over, overSafetyCap, overCount = reviewNeedsUser, true, safetyCap, count
 				} else if t.PartOf != "" {
-					if combined := v.Round + s.parentReworkRoundsLocked(t); combined >= maxTotalReworkRounds {
+					if combined := v.Round + s.parentReworkRounds(ctx, t); combined >= maxTotalReworkRounds {
 						if !decided {
 							refused, refusedSafetyCap, refusedCount = true, true, combined
 							return false

@@ -592,6 +592,14 @@ test('only agy\'s one-line streamed error shape reads as an error', () => {
       turn_error_code: 'rate_limited',
     },
   )
+  assert.deepEqual(
+    streamedErrorInfo('⚠ Individual quota reached'),
+    {
+      turn_error: 'Individual quota reached',
+      turn_error_kind: 'usage_limit',
+      turn_error_code: 'rate_limited',
+    },
+  )
   for (const text of [`Done.\n⚠ ${STREAMED}`, `⚠ ${STREAMED}\nMore text.`, '⚠ Careful: this deletes files.', STREAMED, '⚠ failed (code 400): x'])
     assert.equal(streamedErrorInfo(text), null, text)
   const fallbackReset = nativeErrorStep({

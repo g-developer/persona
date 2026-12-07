@@ -3,7 +3,7 @@ const INTERRUPTED_ERROR_RE = /^(?:api error:\s*)?the stream was interrupted\.?(?
 const STEP_DESYNC_RE =
   /^agent executor error: expected (?:pending )?tool step at index \d+, got (?:status CORTEX_STEP_STATUS_[A-Z_]+|CORTEX_STEP_TYPE_[A-Z_]+)$/;
 const STREAMED_ERROR_RE = /^⚠ ([A-Z][A-Z_]* \(code (\d{3})\): [^\n]+)$/;
-const STREAMED_INDIVIDUAL_QUOTA_RE = /^⚠ (Individual quota reached\b[^\n]+)$/i;
+const STREAMED_INDIVIDUAL_QUOTA_RE = /^⚠ (Individual quota reached\b[^\n]*)$/i;
 const INDIVIDUAL_QUOTA_TEXT_RE = /^(?:⚠\s*)?Individual quota reached\b/i;
 const QUOTA_RESET_IN_RE = /\bresets in (?:([0-9]+(?:\.[0-9]+)?)h)?(?:([0-9]+(?:\.[0-9]+)?)m)?(?:([0-9]+(?:\.[0-9]+)?)s)?\b/i;
 const CANCELLED_STATUSES = ["CORTEX_STEP_STATUS_CANCELLED", "CORTEX_STEP_STATUS_CANCELED"] as const;
