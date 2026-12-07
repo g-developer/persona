@@ -21,6 +21,8 @@ func TestCLIErrorKind(t *testing.T) {
 		{"⚠ Error: upstream connection reset", CLIErrorOther, "upstream connection reset"},
 		{"⚠ API error: quota exceeded for this model", CLIErrorQuota, "quota exceeded for this model"},
 		{"⚠ API error: unauthenticated (401)", CLIErrorSignedOut, "unauthenticated (401)"},
+		{"⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 139h44m9s.", CLIErrorQuota, "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 139h44m9s."},
+		{"⚠ Individual quota reached.\nResets in 139h44m9s.", CLIErrorQuota, "Individual quota reached.\nResets in 139h44m9s."},
 		// Known agy stream-interrupted and execution-terminated sentinel strings.
 		{"API error: The stream was interrupted", CLIErrorOther, "API error: The stream was interrupted"},
 		{"API error: The stream was interrupted. Please continue.", CLIErrorOther, "API error: The stream was interrupted. Please continue."},
@@ -54,6 +56,12 @@ func TestLauncherCheckFailsOnCLIError(t *testing.T) {
 	c.FailOnCLIError()
 	if c.OK || c.Error != line || c.Answer != "" || c.Agent != "agy" || c.Model != "m" || c.Millis != 204 {
 		t.Fatalf("a quota line passed the check: %+v", c)
+	}
+	const bareQuotaLine = "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 139h44m9s."
+	bare := LauncherCheck{OK: true, Agent: "agy", Model: "gemini-4-neon-xhigh", Answer: bareQuotaLine, Millis: 3826}
+	bare.FailOnCLIError()
+	if bare.OK || bare.Error != bareQuotaLine || bare.Answer != "" || bare.Model != "gemini-4-neon-xhigh" {
+		t.Fatalf("a bare quota warning line passed the check: %+v", bare)
 	}
 	ok := LauncherCheck{OK: true, Answer: "OK"}
 	ok.FailOnCLIError()

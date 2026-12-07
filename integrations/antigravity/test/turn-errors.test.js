@@ -584,8 +584,32 @@ test('only agy\'s one-line streamed error shape reads as an error', () => {
   assert.deepEqual(streamedErrorInfo(`\n⚠ ${STREAMED}\n`), { turn_error: STREAMED, turn_error_kind: 'user' })
   assert.deepEqual(streamedErrorInfo('⚠ RESOURCE_EXHAUSTED (code 429): Slow down.'),
     { turn_error: 'RESOURCE_EXHAUSTED (code 429): Slow down.', turn_error_code: 'rate_limited' })
+  assert.deepEqual(
+    streamedErrorInfo('⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 139h44m9s.'),
+    {
+      turn_error: 'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 139h44m9s.',
+      turn_error_kind: 'usage_limit',
+      turn_error_code: 'rate_limited',
+    },
+  )
   for (const text of [`Done.\n⚠ ${STREAMED}`, `⚠ ${STREAMED}\nMore text.`, '⚠ Careful: this deletes files.', STREAMED, '⚠ failed (code 400): x'])
     assert.equal(streamedErrorInfo(text), null, text)
+  const fallbackReset = nativeErrorStep({
+    type: 'CORTEX_STEP_TYPE_ERROR_MESSAGE',
+    metadata: { createdAt: '2026-12-07T02:09:03.903Z' },
+    errorMessage: {
+      error: {
+        userErrorMessage: '⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 139h44m9s.',
+        errorCode: 429,
+      },
+    },
+  }, 1)
+  assert.deepEqual(fallbackReset?.turn_error, {
+    turn_error: '⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 139h44m9s.',
+    turn_error_kind: 'usage_limit',
+    turn_error_code: 'rate_limited',
+    turn_error_resets_at: new Date(Date.parse('2026-12-07T02:09:03.903Z') + (139 * 3600 + 44 * 60 + 9) * 1000).toISOString(),
+  })
 })
 
 test('an API error agy streams as text is the turn error, settles idle and stays in history', async (t) => {

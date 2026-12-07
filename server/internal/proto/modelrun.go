@@ -95,6 +95,11 @@ var (
 	cliErrorExecTerminated = sync.OnceValue(func() *regexp.Regexp {
 		return regexp.MustCompile(`(?is)^(?:⚠\s+)?(agent execution terminated due to error(?:\.?$|:\s*.+$))`)
 	})
+	// cliErrorIndividualQuota matches agy's bare warning line ("⚠ Individual quota reached...") emitted without a
+	// status-code prefix.
+	cliErrorIndividualQuota = sync.OnceValue(func() *regexp.Regexp {
+		return regexp.MustCompile(`(?is)^⚠\s*(individual quota reached\b.*)$`)
+	})
 )
 
 func classifyCLIError(status, code, words string) (string, string) {
@@ -128,6 +133,9 @@ func CLIErrorKind(text string) (kind, words string) {
 	}
 	if m := cliErrorPrefix().FindStringSubmatch(trimmed); m != nil {
 		return classifyCLIError("", "", m[1])
+	}
+	if m := cliErrorIndividualQuota().FindStringSubmatch(trimmed); m != nil {
+		return CLIErrorQuota, strings.TrimSpace(m[1])
 	}
 	return "", ""
 }
