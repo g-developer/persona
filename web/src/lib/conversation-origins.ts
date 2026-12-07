@@ -165,9 +165,27 @@ export function recentConversations(conversations: readonly Session[], main: str
  *  replaced since (#5082). Not the main conversation or the named background supervisor, and none the answer leaves out
  *  anyway (archived, deleted, another space's). Only reading the answer again brings such a conversation into Recent
  *  and All chats with everything it gives one (lib/store.ts does, once for each). */
-export function unlistedConversations(assistant: Pick<AssistantInfo, "main" | "background_supervisor" | "conversations">, rows: readonly Session[]): string[] {
+export function unlistedConversations(
+  assistant: Pick<AssistantInfo, "main" | "background_supervisor" | "conversations"> & { machine_id?: string },
+  rows: readonly Session[],
+): string[] {
   const candidates = rows.filter((s) => s.assistant && !s.archived && !s.deleted && !s.space && !s.agent_introduced && !s.is_subagent && !isAside(s));
   if (!candidates.length) return [];
-  const listed = new Set([assistant.main, assistant.background_supervisor, ...assistant.conversations.map((c) => c.session_id)]);
-  return candidates.filter((s) => !listed.has(s.session_id)).map((s) => s.session_id);
+  const hostMid = assistant.machine_id?.trim() || "";
+  const key = (mid: string | undefined, sid: string) => {
+    const m = mid?.trim() || hostMid;
+    return m ? `${m}\u0000${sid}` : sid;
+  };
+  const listed = new Set<string>();
+  if (assistant.main) listed.add(key(hostMid, assistant.main));
+  if (assistant.background_supervisor) listed.add(key(hostMid, assistant.background_supervisor));
+  for (const c of assistant.conversations) listed.add(key(c.machine_id, c.session_id));
+  return candidates
+    .filter((s) => {
+      const smid = s.machine_id?.trim() || hostMid;
+      if (hostMid && smid && smid !== hostMid) return false;
+      if (!hostMid && (s.session_id === assistant.main || s.session_id === assistant.background_supervisor)) return false;
+      return !listed.has(key(smid, s.session_id));
+    })
+    .map((s) => s.session_id);
 }

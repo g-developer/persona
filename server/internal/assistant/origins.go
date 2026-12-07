@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
@@ -340,8 +341,8 @@ func hubStarted(by string) bool {
 	return by == titlePending || by == titleAuto || by == titleByAssistant
 }
 
-// firstMessage is the text of a conversation's first user message ("" when it has none); false when it can't be read.
-func (s *Service) firstMessage(ctx context.Context, machine, id string) (string, bool) {
+// firstMessage returns a conversation's first user text (or flags a leading subagent notice); false when unreadable.
+func (s *Service) firstMessage(ctx context.Context, machine, id string) (string, bool, bool) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	var res struct {
@@ -349,14 +350,10 @@ func (s *Service) firstMessage(ctx context.Context, machine, id string) (string,
 	}
 	if err := s.call(ctx, machine, DeviceSessionItems, map[string]any{"session_id": id, "after_seq": 0, "lazy_images": true}, &res); err != nil {
 		s.logf("conversation origins: first message of %s: %v", short(id), err)
-		return "", false
+		return "", false, false
 	}
-	for _, it := range res.Items {
-		if it.Role == "user" && it.Kind == proto.KindText && strings.TrimSpace(it.Text) != "" {
-			return it.Text, true
-		}
-	}
-	return "", true
+	text, subagent := conversationhistory.InspectOriginTranscript(res.Items)
+	return text, subagent, true
 }
 
 // isAssistantRow: c runs in one of this manager's assistant directories (the hub's Assistant flag on a
@@ -366,6 +363,28 @@ func (s *Service) isAssistantRow(c proto.Session) bool {
 		return false
 	}
 	return c.Assistant || c.PaneID == "" && c.Cwd != "" && (identity.IsAssistantDirOf(c.Cwd, s.id) || isMeetingRoomCwd(c.Cwd) || c.Origin == OriginMeeting)
+}
+
+type originUndo struct {
+	id                             string
+	origin                         *convOrigin
+	hadOrigin, hadChecked, checked bool
+}
+
+func restoreOriginsLocked(b *originBook, undos []originUndo) {
+	for i := len(undos) - 1; i >= 0; i-- {
+		u := undos[i]
+		if u.hadOrigin {
+			b.m[u.id] = u.origin
+		} else {
+			delete(b.m, u.id)
+		}
+		if u.hadChecked {
+			b.checked[u.id] = u.checked
+		} else {
+			delete(b.checked, u.id)
+		}
+	}
 }
 
 // BackfillResult is what one backfill did.
@@ -384,53 +403,44 @@ func (s *Service) backfillOrigins(ctx context.Context, machine string, list []pr
 		b.mu.Unlock()
 		return res, errors.New("conversation origins could not be read")
 	}
-	type prunedOrigin struct {
-		id         string
-		origin     *convOrigin
-		checked    bool
-		hadChecked bool
-	}
 	var todo []proto.Session
-	var pruned []prunedOrigin
+	var offlineTodo map[string]string
+	var pruned []originUndo
+	seen := make(map[string]struct{}, len(list))
 	for _, c := range list {
 		if c.SessionID == "" {
 			continue
 		}
+		seen[c.SessionID] = struct{}{}
 		o := b.m[c.SessionID]
-		sessionMachine := c.MachineID
-		if sessionMachine == "" {
-			sessionMachine = machine
-		}
+		sessionMachine := firstNonEmpty(c.MachineID, machine)
 		if !s.isAssistantRow(c) {
 			if o != nil && o.By == originByBackfill && c.IsAgentIntroduced() && (o.MachineID == "" || sessionMachine == "" || o.MachineID == sessionMachine) {
 				prevChecked, hadChecked := b.checked[c.SessionID]
-				pruned = append(pruned, prunedOrigin{id: c.SessionID, origin: o, checked: prevChecked, hadChecked: hadChecked})
+				pruned = append(pruned, originUndo{id: c.SessionID, hadOrigin: true, origin: o, hadChecked: hadChecked, checked: prevChecked})
 				delete(b.m, c.SessionID)
 				b.checked[c.SessionID] = true
 			}
 			continue
 		}
-		if o != nil && (o.By != originByBackfill || !redo) {
-			continue
-		}
-		if o == nil && !redo && b.checked[c.SessionID] {
+		if (o != nil && (o.By != originByBackfill || !redo)) || (o == nil && !redo && b.checked[c.SessionID]) {
 			continue
 		}
 		todo = append(todo, c)
 	}
-	if len(todo) == 0 {
+	if redo {
+		offlineTodo = map[string]string{}
+		for id, o := range b.m {
+			if _, ok := seen[id]; !ok && o != nil && o.By == originByBackfill && o.Origin == OriginUser {
+				offlineTodo[id] = firstNonEmpty(o.MachineID, machine)
+			}
+		}
+	}
+	if len(todo) == 0 && len(offlineTodo) == 0 {
 		var err error
 		if len(pruned) > 0 {
-			err = s.saveOriginsLocked(ctx)
-			if err != nil {
-				for _, p := range pruned {
-					b.m[p.id] = p.origin
-					if p.hadChecked {
-						b.checked[p.id] = p.checked
-					} else {
-						delete(b.checked, p.id)
-					}
-				}
+			if err = s.saveOriginsLocked(ctx); err != nil {
+				restoreOriginsLocked(b, pruned)
 			}
 		}
 		b.mu.Unlock()
@@ -450,86 +460,73 @@ func (s *Service) backfillOrigins(ctx context.Context, machine string, list []pr
 	for _, c := range todo {
 		by, _ := s.titleOf(c.SessionID)
 		origin, ref := guessOrigin(c.SessionID, c.Title, by, ev)
-		if origin == OriginUser && hubStarted(by) {
-			// The node's title has the first message without its context blocks, which is all a relayed message
-			// or a /agent request starts with: read the message itself. One that can't be read now is left for the
-			// next list rather than taken for the user's.
-			first, ok := s.firstMessage(ctx, firstNonEmpty(c.MachineID, machine), c.SessionID)
+		subagent := false
+		if origin == OriginUser && c.SessionID != main && (hubStarted(by) || (by == "" && strings.TrimSpace(c.Title) == "")) {
+			first, isSub, ok := s.firstMessage(ctx, firstNonEmpty(c.MachineID, machine), c.SessionID)
 			if !ok {
 				continue
 			}
+			subagent = isSub
 			if first != "" {
 				origin, ref = guessOrigin(c.SessionID, first, by, ev)
 			}
 		}
 		if c.SessionID == main {
-			origin, ref = OriginUser, ""
+			origin, ref, subagent = OriginUser, "", false
 		}
-		guesses = append(guesses, originGuess{c, origin, ref})
+		guesses = append(guesses, originGuess{c, origin, ref, subagent})
 	}
+	offlineSubagents := conversationhistory.FindOfflineSubagents(ctx, main, offlineTodo,
+		func(id string) bool { by, _ := s.titleOf(id); return by != "" },
+		func(ctx context.Context, m, id string) bool {
+			_, sub, ok := s.firstMessage(ctx, m, id)
+			return ok && sub
+		},
+	)
 
 	b.mu.Lock()
 	now := time.Now().UTC()
 	changed := len(pruned) > 0
-	type originUndo struct {
-		id         string
-		hadOrigin  bool
-		origin     *convOrigin
-		hadChecked bool
-		checked    bool
-	}
 	var undos []originUndo
 	for _, g := range guesses {
 		id := g.c.SessionID
 		prevOrigin, hadOrigin := b.m[id]
 		prevChecked, hadChecked := b.checked[id]
-		undos = append(undos, originUndo{
-			id:         id,
-			hadOrigin:  hadOrigin,
-			origin:     prevOrigin,
-			hadChecked: hadChecked,
-			checked:    prevChecked,
-		})
+		undos = append(undos, originUndo{id: id, hadOrigin: hadOrigin, origin: prevOrigin, hadChecked: hadChecked, checked: prevChecked})
 		b.checked[id] = true
 		res.Checked++
-		if o := b.m[id]; o != nil && (o.By != originByBackfill || !redo) { // the start noted it meanwhile
+		if prevOrigin != nil && (prevOrigin.By != originByBackfill || !redo) {
 			continue
 		}
-		// A redo never takes a backfilled origin back to the user's: the lists the hub decorates have the
-		// assistant's titles over the first messages the first backfill read.
-		if o := b.m[id]; o != nil && (o.Origin == g.origin && o.Ref == g.ref || g.origin == OriginUser) {
+		if g.subagent {
+			if prevOrigin != nil {
+				delete(b.m, id)
+				changed = true
+			}
 			continue
 		}
-		mid := firstNonEmpty(g.c.MachineID, machine)
-		b.m[id] = &convOrigin{MachineID: mid, Origin: g.origin, Ref: g.ref, By: originByBackfill, At: now}
+		if prevOrigin != nil && (prevOrigin.Origin == g.origin && prevOrigin.Ref == g.ref || g.origin == OriginUser) {
+			continue
+		}
+		b.m[id] = &convOrigin{MachineID: firstNonEmpty(g.c.MachineID, machine), Origin: g.origin, Ref: g.ref, By: originByBackfill, At: now}
 		res.Filled[g.origin]++
+		changed = true
+	}
+	for _, id := range offlineSubagents {
+		prevOrigin, hadOrigin := b.m[id]
+		if !hadOrigin || prevOrigin.By != originByBackfill || prevOrigin.Origin != OriginUser {
+			continue
+		}
+		prevChecked, hadChecked := b.checked[id]
+		undos = append(undos, originUndo{id: id, hadOrigin: true, origin: prevOrigin, hadChecked: hadChecked, checked: prevChecked})
+		delete(b.m, id)
+		b.checked[id] = true
 		changed = true
 	}
 	var err error
 	if changed {
-		err = s.saveOriginsLocked(ctx)
-		if err != nil {
-			for i := len(undos) - 1; i >= 0; i-- {
-				u := undos[i]
-				if u.hadOrigin {
-					b.m[u.id] = u.origin
-				} else {
-					delete(b.m, u.id)
-				}
-				if u.hadChecked {
-					b.checked[u.id] = u.checked
-				} else {
-					delete(b.checked, u.id)
-				}
-			}
-			for _, p := range pruned {
-				b.m[p.id] = p.origin
-				if p.hadChecked {
-					b.checked[p.id] = p.checked
-				} else {
-					delete(b.checked, p.id)
-				}
-			}
+		if err = s.saveOriginsLocked(ctx); err != nil {
+			restoreOriginsLocked(b, append(pruned, undos...))
 		}
 	}
 	b.mu.Unlock()
@@ -547,6 +544,7 @@ func (s *Service) backfillOrigins(ctx context.Context, machine string, list []pr
 type originGuess struct {
 	c           proto.Session
 	origin, ref string
+	subagent    bool
 }
 
 type inboxTitle struct {

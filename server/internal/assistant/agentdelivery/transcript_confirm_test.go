@@ -79,4 +79,23 @@ func TestConfirmRelayTranscriptPaginationBoundaries(t *testing.T) {
 			t.Fatalf("got ok=%v err=%v, want empty-page truncation error", ok, err)
 		}
 	})
+
+	t.Run("stops paging immediately when context expires mid-scan", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		pages := 0
+		ok, err := agentdelivery.ConfirmRelayTranscript(
+			ctx, "", "r1", "", "hello", "hello", "", "",
+			triedAt, 30*time.Second, false, false, false, 10,
+			func(_ context.Context, page, _ int) ([]proto.Item, bool, error) {
+				pages++
+				if page == 0 {
+					cancel()
+				}
+				return []proto.Item{pageItem(500-page*100, "other")}, true, nil
+			},
+		)
+		if ok || !strings.Contains(err.Error(), "context canceled") || pages != 1 {
+			t.Fatalf("got ok=%v err=%v pages=%d, want context canceled after 1 page", ok, err, pages)
+		}
+	})
 }

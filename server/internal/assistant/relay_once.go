@@ -122,7 +122,7 @@ func (s *Service) relayArrived(machine, to string, msg relayMsg) (bool, error) {
 		ctx,
 		onceID, replayID, msg.From, text, want, msg.TodoDeliveryID, eventIDPrefix,
 		msg.TriedAt, relayClockSlack,
-		msg.holdsSupervisionTurn(), approvalResult, msg.Tool == "conversation_send" || msg.Tool == "conversation_new", 5,
+		msg.holdsSupervisionTurn(), approvalResult, msg.Tool == "conversation_send" || msg.Tool == "conversation_new", 10,
 		func(ctx context.Context, page, before int) ([]proto.Item, bool, error) {
 			params := map[string]any{"session_id": to, "limit": 120, "lazy_images": true}
 			if page == 0 {
