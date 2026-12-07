@@ -74,7 +74,6 @@ func (h *fakeHost) Prompts() modapi.PromptPort                                 {
 func (h *fakeHost) WeeklyReview() modapi.WeeklyReviewPort                      { return nil }
 func (h *fakeHost) OwnerUtterances() modapi.OwnerUtterancePort                 { return nil }
 func (h *fakeHost) SecondOpinion() modapi.SecondOpinionPort                    { return h.port }
-func (h *fakeHost) WebPublish() modapi.WebPublishPort                          { return nil }
 func (h *fakeHost) AddHubRoute(pattern string, fn http.HandlerFunc) error {
 	h.routes[pattern] = fn
 	h.mux.HandleFunc(pattern, fn)

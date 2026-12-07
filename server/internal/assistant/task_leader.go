@@ -894,6 +894,9 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 			}
 			return findingErr == nil
 		}
+	} else if verdict == reviewRework {
+		// Serialize against editTodo so PartOf cannot change mid-check.
+		guard = func(Todo) bool { return true }
 	}
 	modelLed := s.modelLedOrchestration(ctx)
 	reworkCap := s.maxReworkRounds(ctx)
@@ -916,10 +919,8 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 		if verdict == reviewRework {
 			if blocked, safetyCap, count := v.reworkBlockedWithLimit(a.ReworkKind, modelLed, reworkCap); blocked {
 				verdict, over, overSafetyCap, overCount = reviewNeedsUser, true, safetyCap, count
-			} else if t.PartOf != "" {
-				if combined := v.Round + s.parentReworkRounds(ctx, t); combined >= maxTotalReworkRounds {
-					verdict, over, overSafetyCap, overCount = reviewNeedsUser, true, true, combined
-				}
+			} else if partOf, combined := s.combinedPartOfReworkRounds(ctx, t.ID, v.Round); partOf != "" && combined >= maxTotalReworkRounds {
+				verdict, over, overSafetyCap, overCount = reviewNeedsUser, true, true, combined
 			}
 		}
 		r := TaskReview{At: time.Now().UTC(), Verdict: verdict, Checks: checks, Note: note}

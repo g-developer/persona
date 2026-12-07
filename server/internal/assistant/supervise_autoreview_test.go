@@ -1300,3 +1300,39 @@ func TestAutoReviewGovernancePR2(t *testing.T) {
 		s4.supervise.mu.Unlock()
 	})
 }
+
+func TestAutoReviewRespectsParentPartOfReworkCap(t *testing.T) {
+	ctx := context.Background()
+	s, f, todo, n := supervisedReview(t)
+	a := autoReviewOf(s, todo.ID)
+	s.todos.mu.Lock()
+	s.todos.todos["ar_parent"] = &Todo{
+		ID: "ar_parent", Title: "Parent task", Origin: "main",
+		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+	}
+	for i := range 9 {
+		sibID := fmt.Sprintf("ar_sib_%d", i)
+		now := time.Now().UTC()
+		s.todos.todos[sibID] = &Todo{
+			ID: sibID, Title: fmt.Sprintf("Sib %d", i), Origin: "main", PartOf: "ar_parent",
+			CreatedAt: now, UpdatedAt: now, DoneAt: &now, DoneBy: db.DoneByCancelled, CancelledAt: &now,
+			Supervision: &Supervision{Supervisor: "main", State: reviewCancelled},
+		}
+	}
+	s.todos.todos[todo.ID].PartOf = "ar_parent"
+	s.todos.mu.Unlock()
+	_, _, _ = s.updateSupervision(ctx, todo.ID, func(v *Supervision) bool {
+		v.Round = 1
+		if v.AutoReview != nil {
+			v.AutoReview.Round = 1
+		}
+		return true
+	})
+
+	n.answer(f, a.SessionID, "P0 bug\n<review-findings count=\"1\" blocking=\"1\"/>")
+	s.autoReviewTurnEnded(ctx, "box", a.SessionID)
+	v := todoNow(s, todo.ID).Supervision
+	if v.State != reviewPending || v.AutoReview.Outcome != assistantwire.AutoReviewOutcomeReworkCapReached || v.Round != 1 {
+		t.Fatalf("endAutoReview bypassed PartOf cap: state=%q round=%d review=%+v", v.State, v.Round, v.AutoReview)
+	}
+}

@@ -618,6 +618,34 @@ test('only agy\'s one-line streamed error shape reads as an error', () => {
     turn_error_code: 'rate_limited',
     turn_error_resets_at: new Date(Date.parse('2026-12-07T02:09:03.903Z') + (139 * 3600 + 44 * 60 + 9) * 1000).toISOString(),
   })
+  const numericCreatedAtMs = Date.parse('2026-12-07T02:09:03.903Z')
+  const numericFallbackReset = nativeErrorStep({
+    type: 'CORTEX_STEP_TYPE_ERROR_MESSAGE',
+    metadata: { createdAt: numericCreatedAtMs },
+    errorMessage: {
+      error: {
+        userErrorMessage: '⚠ Individual quota reached. Resets in 44m9s.',
+        errorCode: 429,
+      },
+    },
+  }, 2)
+  assert.deepEqual(numericFallbackReset?.turn_error, {
+    turn_error: '⚠ Individual quota reached. Resets in 44m9s.',
+    turn_error_kind: 'usage_limit',
+    turn_error_code: 'rate_limited',
+    turn_error_resets_at: new Date(numericCreatedAtMs + (44 * 60 + 9) * 1000).toISOString(),
+  })
+  const digitStringReset = nativeErrorStep({
+    type: 'CORTEX_STEP_TYPE_ERROR_MESSAGE',
+    metadata: { createdAt: String(numericCreatedAtMs) },
+    errorMessage: {
+      error: {
+        userErrorMessage: '⚠ Individual quota reached. Resets in 44m9s.',
+        errorCode: 429,
+      },
+    },
+  }, 3)
+  assert.equal(digitStringReset?.turn_error?.turn_error_resets_at, numericFallbackReset?.turn_error?.turn_error_resets_at)
 })
 
 test('an API error agy streams as text is the turn error, settles idle and stays in history', async (t) => {

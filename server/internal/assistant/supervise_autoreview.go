@@ -602,8 +602,9 @@ func (s *Service) endAutoReview(ctx context.Context, todoID, id string, e review
 	rework, pending := false, false
 	reworkCap := s.maxReworkRounds(ctx)
 	preReviewerRounds := cur.Supervision.reviewerReworkRounds(cur.ReopenedAt)
+	_, preCombinedRounds := s.combinedPartOfReworkRounds(ctx, cur.ID, cur.Supervision.Round)
 	if marked && blocking > 0 && !e.skipped && e.failed == "" && e.cancelled == "" && cur.DoneAt == nil &&
-		codereview.CanAutoRework(preReviewerRounds) && cur.Supervision.stalledReworkRounds() < reworkCap && cur.Supervision.Round < maxTotalReworkRounds {
+		codereview.CanAutoRework(preReviewerRounds) && cur.Supervision.stalledReworkRounds() < reworkCap && preCombinedRounds < maxTotalReworkRounds {
 		worker, _, reworkSkip = s.autoReviewSource(ctx, cur, *cur.Supervision.AutoReview)
 	}
 	usage := assistantwire.CodeReviewBudgetUsage{Turns: e.turns, ToolCalls: e.toolCalls}
@@ -668,10 +669,11 @@ func (s *Service) endAutoReview(ctx context.Context, todoID, id string, e review
 			}
 		}
 		reviewerRounds := v.reviewerReworkRounds(cur.ReopenedAt)
+		_, combinedRounds := s.combinedPartOfReworkRounds(ctx, cur.ID, v.Round)
 		switch {
 		case a.State == autoCancelled:
 		case a.State == autoBlocking && a.Error == "" && worker.SessionID != "" &&
-			codereview.CanAutoRework(reviewerRounds) && v.stalledReworkRounds() < reworkCap && v.Round < maxTotalReworkRounds:
+			codereview.CanAutoRework(reviewerRounds) && v.stalledReworkRounds() < reworkCap && combinedRounds < maxTotalReworkRounds:
 			beforeRework = *v
 			round, stalled := v.applyReworkAccounting("")
 			v.State = reviewRework
@@ -683,7 +685,7 @@ func (s *Service) endAutoReview(ctx context.Context, todoID, id string, e review
 			}
 			rework = true
 		default:
-			if a.State == autoBlocking && a.Error == "" && (!codereview.CanAutoRework(reviewerRounds) || v.stalledReworkRounds() >= reworkCap || v.Round >= maxTotalReworkRounds) {
+			if a.State == autoBlocking && a.Error == "" && (!codereview.CanAutoRework(reviewerRounds) || v.stalledReworkRounds() >= reworkCap || combinedRounds >= maxTotalReworkRounds) {
 				a.Outcome = assistantwire.AutoReviewOutcomeReworkCapReached
 				a.ReworkRound = reviewerRounds
 			}

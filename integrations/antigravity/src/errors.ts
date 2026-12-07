@@ -101,8 +101,24 @@ function applyHttpErrorClassification(
   }
 }
 
+function parseTimestampMs(raw: unknown): number {
+  if (typeof raw === "number") {
+    if (!Number.isFinite(raw) || raw <= 0) return NaN;
+    return raw < 1e11 ? raw * 1000 : raw;
+  }
+  if (typeof raw !== "string") return NaN;
+  const trimmed = raw.trim();
+  if (!trimmed) return NaN;
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const n = Number(trimmed);
+    if (!Number.isFinite(n) || n <= 0) return NaN;
+    return n < 1e11 ? n * 1000 : n;
+  }
+  return Date.parse(trimmed);
+}
+
 function quotaResetFromText(text: string, createdAt: unknown): string | undefined {
-  const baseMs = typeof createdAt === "string" || typeof createdAt === "number" ? Date.parse(String(createdAt)) : NaN;
+  const baseMs = parseTimestampMs(createdAt);
   if (!Number.isFinite(baseMs)) return undefined;
   const m = QUOTA_RESET_IN_RE.exec(text);
   if (!m || (!m[1] && !m[2] && !m[3])) return undefined;
