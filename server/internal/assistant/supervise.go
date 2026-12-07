@@ -503,7 +503,7 @@ func (s *Service) partOfChurnWarnings(tasks []PlanTask) []string {
 			if todo == nil || todo.PartOf != partOf {
 				continue
 			}
-			if !todo.CreatedAt.IsZero() && todo.CreatedAt.After(cutoff) && todo.DoneAt != nil {
+			if todo.DoneAt != nil && !todo.DoneAt.IsZero() && todo.DoneAt.After(cutoff) {
 				recent++
 			}
 			if todo.Supervision != nil {

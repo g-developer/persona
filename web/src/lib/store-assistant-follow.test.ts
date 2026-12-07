@@ -289,4 +289,67 @@ describe("a conversation made elsewhere comes into Recent (#10190)", () => {
     expect(recent()).toEqual([]);
     expect(assistantReads).toBe(0);
   });
+
+  it("updates extra-machine assistant conversations (such as m4 scheduled tasks) in followConversations without cross-machine leaks", async () => {
+    conversations = [
+      working("main"),
+      working("leader"),
+      row("fork-sync-1", { machine_id: "m4", assistant: true, cwd: "/Users/u/.persona-nas", title: "⏰ fork-sync 上游同步告警" }),
+    ];
+    await connectAndSettle();
+    expect(recent()).toContain("fork-sync-1");
+
+    // A matching runtime row on m4 decorates the extra-machine entry with origin="task" and its named title;
+    // an unlisted m4 conversation does not trigger /api/v1/assistant re-reads, and another machine's row with
+    // the same session_id ("leader" on "m4") does not touch ("hub", "leader").
+    changed = [
+      row("fork-sync-1", {
+        machine_id: "m4",
+        assistant: true,
+        cwd: "/Users/u/.persona-nas",
+        origin: "task",
+        origin_ref: "task_12c50422",
+        title: "1207 | 定时 | fork-sync 上游同步",
+        waiting: false,
+      }),
+      row("unlisted-m4-task", { machine_id: "m4", assistant: true, origin: "task", waiting: false }),
+      row("leader", { machine_id: "m4", assistant: true, title: "wrong-machine", waiting: false }),
+    ];
+    Socket.last.push({ type: "sessions_list", revision: "r2" });
+    await settle();
+    await settle();
+    expect(conversation("fork-sync-1")).toMatchObject({
+      machine_id: "m4",
+      origin: "task",
+      origin_ref: "task_12c50422",
+      title: "1207 | 定时 | fork-sync 上游同步",
+    });
+    expect(conversation("leader")?.title).toBe("leader");
+    expect(recent()).toEqual(["leader"]);
+    expect(assistantReads).toBe(0);
+  });
+
+  it("updates extra-machine assistant conversations on sessions_delta (syncAssistant) while scoping to machine_id", async () => {
+    conversations = [
+      working("main"),
+      working("leader"),
+      row("fork-sync-2", { machine_id: "m4", assistant: true, title: "⏰ fork-sync 上游同步告警" }),
+    ];
+    await connectAndSettle(["sessions_delta"]);
+    Socket.last.push({
+      type: "sessions_delta",
+      machine_id: "m4",
+      upsert: [
+        row("fork-sync-2", { machine_id: "m4", assistant: true, origin: "task", title: "1207 | 定时 | fork-sync 上游同步" }),
+        row("leader", { machine_id: "m4", assistant: true, title: "wrong-machine" }),
+        row("unlisted-m4", { machine_id: "m4", assistant: true, origin: "task" }),
+      ],
+      remove: [],
+    });
+    await settle();
+    expect(conversation("fork-sync-2")).toMatchObject({ origin: "task", title: "1207 | 定时 | fork-sync 上游同步" });
+    expect(conversation("leader")?.title).toBe("leader");
+    expect(recent()).toEqual(["leader"]);
+    expect(assistantReads).toBe(0);
+  });
 });

@@ -373,7 +373,7 @@ func TestParentPartOfReworkRoundsCountTowardSafetyCap(t *testing.T) {
 			Title:       fmt.Sprintf("Sib %d", i),
 			Origin:      "conv1",
 			PartOf:      "todo_parent",
-			CreatedAt:   now,
+			CreatedAt:   now.Add(-48 * time.Hour), // closed within 24h still count toward churn warnings
 			UpdatedAt:   now,
 			DoneAt:      &now,
 			DoneBy:      db.DoneByCancelled,
