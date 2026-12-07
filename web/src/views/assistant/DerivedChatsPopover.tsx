@@ -81,7 +81,6 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
   const closedCursors = useStore((s) => s.closedCursors) ?? EMPTY_CURSORS;
   const closedLoading = useStore((s) => s.closedLoading) ?? false;
   const closedError = useStore((s) => s.closedError) ?? null;
-  const userPickedFilter = useRef(false);
   const autoPages = useRef(0);
   const isConversation = target.kind === "conversation";
   const targetManager = isConversation ? target.conversation.manager : undefined;
@@ -174,7 +173,6 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
     const tall = Math.min(560, innerHeight - 16);
     const top = Math.max(8, Math.min(row.top - 24, innerHeight - tall - 8));
     setPlace({ left: Math.min(side.right + GAP, innerWidth - WIDTH - 8), top, maxHeight: innerHeight - top - 8 });
-    userPickedFilter.current = false;
     autoPages.current = 0;
     setQuery("");
     setFilter("active");
@@ -188,14 +186,6 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
     autoPages.current += 1;
     void loadOlderClosed(targetManager);
   }, [open, isConversation, hasOlderClosed, closedLoading, closedError, derivedTotal, derivedTodos.length, targetManager]);
-
-  useEffect(() => {
-    if (!open || userPickedFilter.current) return;
-    if (filter === "active" && derivedActiveCount === 0 && (derivedTotal > 0 || derivedTodos.length > 0)) {
-      setFilter("all");
-      if (derivedRecentAndActive.length === 0 && derivedOlder.length > 0) setOlderOpen(true);
-    }
-  }, [open, filter, derivedActiveCount, derivedTotal, derivedTodos.length, derivedRecentAndActive.length, derivedOlder.length]);
 
   const positioned = place !== null;
   useLayoutEffect(() => {
@@ -356,7 +346,6 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
             ref={input}
             value={query}
             onChange={(e) => {
-              userPickedFilter.current = true;
               setQuery(e.target.value);
               setAt(0);
             }}
@@ -373,7 +362,7 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
             role="tab"
             aria-selected={filter === "active"}
             data-derived-tab="active"
-            onClick={() => { userPickedFilter.current = true; setFilter("active"); setAt(0); }}
+            onClick={() => { setFilter("active"); setAt(0); }}
             className={cx(
               "relative -mb-px flex h-7 shrink-0 items-center gap-1 whitespace-nowrap border-b-2 px-0.5 text-[12px] transition-colors",
               filter === "active" ? "border-ink font-medium text-ink" : "border-transparent text-ink-3 hover:text-ink-2",
@@ -391,7 +380,7 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
               role="tab"
               aria-selected={filter === "todos"}
               data-derived-tab="todos"
-              onClick={() => { userPickedFilter.current = true; setFilter("todos"); setAt(0); }}
+              onClick={() => { setFilter("todos"); setAt(0); }}
               className={cx(
                 "relative -mb-px flex h-7 shrink-0 items-center gap-1 whitespace-nowrap border-b-2 px-0.5 text-[12px] transition-colors",
                 filter === "todos" ? "border-ink font-medium text-ink" : "border-transparent text-ink-3 hover:text-ink-2",
@@ -408,7 +397,7 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
             role="tab"
             aria-selected={filter === "all"}
             data-derived-tab="all"
-            onClick={() => { userPickedFilter.current = true; setFilter("all"); setAt(0); }}
+            onClick={() => { setFilter("all"); setAt(0); }}
             className={cx(
               "relative -mb-px flex h-7 shrink-0 items-center gap-1 whitespace-nowrap border-b-2 px-0.5 text-[12px] transition-colors",
               filter === "all" ? "border-ink font-medium text-ink" : "border-transparent text-ink-3 hover:text-ink-2",
@@ -460,7 +449,7 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
               <button
                 type="button"
                 data-derived-show-all
-                onClick={() => { userPickedFilter.current = true; setFilter("all"); setAt(0); }}
+                onClick={() => { setFilter("all"); setAt(0); }}
                 className="touch-hit rounded-control px-1.5 py-0.5 text-meta font-medium text-accent-ink hover:bg-hover"
               >
                 {t("sidebar.show_all")}
