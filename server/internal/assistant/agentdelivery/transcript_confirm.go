@@ -89,11 +89,14 @@ func ConfirmRelayTranscript(
 				return true, nil
 			}
 		}
-		if !hasMore || sawOlder || len(items) == 0 || items[0].Seq <= 1 || (nextBefore > 0 && items[0].Seq >= nextBefore) {
-			if hasMore && !sawOlder && len(items) > 0 && items[0].Seq > 1 && page == maxPages-1 {
-				return false, fmt.Errorf("transcript verification truncated before %s (has_more)", triedAt.Format(time.RFC3339))
-			}
+		if !hasMore || sawOlder || len(items) == 0 || items[0].Seq <= 1 {
 			return false, nil
+		}
+		if nextBefore > 0 && items[0].Seq >= nextBefore {
+			return false, fmt.Errorf("transcript verification cursor stalled before %s (seq=%d)", triedAt.Format(time.RFC3339), items[0].Seq)
+		}
+		if page == maxPages-1 {
+			return false, fmt.Errorf("transcript verification truncated before %s (has_more)", triedAt.Format(time.RFC3339))
 		}
 		nextBefore = items[0].Seq
 	}
