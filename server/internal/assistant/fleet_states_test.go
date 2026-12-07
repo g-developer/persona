@@ -506,6 +506,20 @@ func TestSnapshotPartsTheFleetReads(t *testing.T) {
 		row[0].Title != view.Title || !slices.Equal(row[0].Queued, view.Queued) || !reflect.DeepEqual(row[0].Undelivered, &view.Undelivered) {
 		t.Errorf("channel update did not publish the preserved view: %+v", row)
 	}
+	// Complete snapshots must publish when the kept message is cleared, added, or changes state on its own.
+	for _, kept := range [][]proto.UndeliveredMessage{nil, view.Undelivered, {{ID: "msg-1", State: proto.UndeliveredFailed}}} {
+		before := len(ft.toldOf(assistantwire.EventFleetSessions))
+		view.Undelivered = kept
+		s.fleetTakeSnapshot(Snapshot{Sessions: []SessionView{view, omitted}})
+		row := ft.lastList("mac")
+		var got []proto.UndeliveredMessage
+		if len(row) == 1 && row[0].Undelivered != nil {
+			got = *row[0].Undelivered
+		}
+		if published := len(ft.toldOf(assistantwire.EventFleetSessions)) - before; published != 1 || len(row) != 1 || !reflect.DeepEqual(got, kept) {
+			t.Errorf("expected one list with undelivered %v, published %d lists, last list has %d rows and undelivered %v", kept, published, len(row), got)
+		}
+	}
 	s.fleetTakeSnapshot(Snapshot{Inbox: &assistantwire.InboxReport{}, Todos: &TodoReport{}})
 	if s.isInboxAgent("in1") || s.quietSession("mac", "q1") || len(s.fleet.rep.sessions) != 0 {
 		t.Fatal("a complete snapshot kept entries it no longer reports")
