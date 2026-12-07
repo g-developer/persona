@@ -1133,112 +1133,88 @@ func TestDeliveryQueuedNonSupervisionExpiresAndRetries(t *testing.T) {
 	f.setSessions("server", idle)
 
 	tried := time.Now().Add(-30 * time.Second).UTC()
-	msg := relayMsg{
-		From:           "conv2",
-		FromTitle:      "Planning",
-		Tool:           "conversation_send",
-		Text:           "non-supervision queued delivery",
-		At:             tried,
-		TriedAt:        tried,
-		LookAfter:      time.Now().Add(-time.Second).UTC(),
-		DeliveryQueued: true,
-	}
+	msg := relayMsg{From: "conv2", FromTitle: "Planning", Tool: "conversation_send", Text: "non-supervision queued delivery", At: tried, TriedAt: tried, LookAfter: time.Now().Add(-time.Second).UTC(), DeliveryQueued: true}
 	if n := s.queueRelay("conv1", msg); n != 1 {
 		t.Fatalf("queueRelay returned %d, want 1", n)
 	}
 	tries := relayTries(f, "conv1")
-
-	// Within the wait limit: no Looks spent and no resend.
-	drainRelayTest(t, s, idle)
-	stopRelayTimer(s, "conv1")
-	if got := savedRelay(t, store, "conv1"); !got.DeliveryQueued || got.Looks != 0 {
-		t.Fatalf("within grace window: got %+v, want DeliveryQueued=true Looks=0", got)
+	step := func() { drainRelayTest(t, s, idle); stopRelayTimer(s, "conv1") }
+	step() // Within wait limit: no Looks spent, no resend.
+	if got := savedRelay(t, store, "conv1"); !got.DeliveryQueued || got.Looks != 0 || len(triesOf(f, tries)) != 0 {
+		t.Fatalf("within grace window: got %+v tries=%q", got, triesOf(f, tries))
 	}
-	if got := triesOf(f, tries); len(got) != 0 {
-		t.Fatalf("within grace window: resent %q", got)
-	}
-
-	// Past the wait limit: clears DeliveryQueued, exhausts relayLookLimit, retries once, and leaves the queue.
 	s.relays.mu.Lock()
-	expired := time.Now().Add(-(relayDeliveryQueuedMaxWait + time.Minute)).UTC()
-	s.relays.st.Queue["conv1"][0].TriedAt = expired
+	s.relays.st.Queue["conv1"][0].TriedAt = time.Now().Add(-(relayDeliveryQueuedMaxWait + time.Minute)).UTC()
 	s.relays.st.Queue["conv1"][0].LookAfter = time.Now().Add(-time.Second).UTC()
 	s.relays.mu.Unlock()
-
-	drainRelayTest(t, s, idle)
-	stopRelayTimer(s, "conv1")
+	step() // Past wait limit: clears DeliveryQueued and advances Looks to 1, then retries once.
 	if got := savedRelay(t, store, "conv1"); got.DeliveryQueued || got.Looks != 1 {
 		t.Fatalf("after expiry: got %+v, want DeliveryQueued=false Looks=1", got)
 	}
-	advanceRelayLook(t, s, "conv1", 1)
-	drainRelayTest(t, s, idle)
-	stopRelayTimer(s, "conv1")
-	advanceRelayLook(t, s, "conv1", 2)
-	drainRelayTest(t, s, idle)
-	stopRelayTimer(s, "conv1")
-
-	if q := s.queuedFor("conv1"); q != 0 {
-		t.Fatalf("expired non-supervision DeliveryQueued head stayed queued: %d", q)
+	for _, want := range []int{1, 2} {
+		advanceRelayLook(t, s, "conv1", want)
+		step()
 	}
-	if got := triesOf(f, tries); len(got) != 1 {
-		t.Fatalf("expired non-supervision retry count = %d (%q), want 1", len(got), got)
+	if q := s.queuedFor("conv1"); q != 0 || len(triesOf(f, tries)) != 1 {
+		t.Fatalf("expired non-supervision queued=%d tries=%q, want 0 and 1", q, triesOf(f, tries))
 	}
 }
 
-func TestRelayTimeoutDoesNotIncrementConfirmFailsOrDropQueuedDelivery(t *testing.T) {
+func TestRelayTimeoutPreservesQueuedUntilMaxWaitThenRetires(t *testing.T) {
 	oldLimit, oldDelays := supervisionConfirmRetryLimit, supervisionConfirmDelays
 	supervisionConfirmRetryLimit, supervisionConfirmDelays = 2, nil
-	t.Cleanup(func() {
-		supervisionConfirmRetryLimit = oldLimit
-		supervisionConfirmDelays = oldDelays
-	})
-
-	store := &memStore{}
-	s, f := newQuietServiceOn(t, store)
+	t.Cleanup(func() { supervisionConfirmRetryLimit, supervisionConfirmDelays = oldLimit, oldDelays })
+	s, f := newQuietServiceOn(t, &memStore{})
 	t.Cleanup(func() { stopRelayTimer(s, "conv2") })
 	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
-	ctx := context.Background()
 	idle := proto.Session{SessionID: "conv2", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
-	f.setSessions("server",
-		proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
-		idle,
-	)
+	f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle}, idle)
 	_, g := directSupervisionTask(t, s, f, "conv2", "Busy node session.items timeout")
 	f.mu.Lock()
-	f.omitSentItems = true
-	f.assistantAnswer = func(map[string]any) map[string]any {
-		return map[string]any{"queued": true, "delivered": "later"}
-	}
+	f.omitSentItems, f.assistantAnswer = true, func(map[string]any) map[string]any { return map[string]any{"queued": true} }
 	f.mu.Unlock()
-
-	if !s.deliverDigest(ctx, s.settings(ctx), "conv2", []superviseSignal{g}, "", time.Now(), time.Time{}) {
+	if !s.deliverDigest(context.Background(), s.settings(context.Background()), "conv2", []superviseSignal{g}, "", time.Now(), time.Time{}) {
 		t.Fatal("initial queued supervision was not persisted")
 	}
 	stopRelayTimer(s, "conv2")
-
-	// Past 10m wait limit while session.items is timing out: keep DeliveryQueued and ConfirmFails == 0.
-	s.relays.mu.Lock()
-	expired := time.Now().Add(-(relayDeliveryQueuedMaxWait + time.Minute)).UTC()
-	s.relays.st.Queue["conv2"][0].TriedAt = expired
-	s.relays.st.Queue["conv2"][0].DoubtedAt = expired
-	s.relays.st.Queue["conv2"][0].LookAfter = time.Now().Add(-time.Second).UTC()
-	s.relays.mu.Unlock()
-
+	step := func() { drainRelayTest(t, s, idle); stopRelayTimer(s, "conv2") }
+	setAge := func(age time.Duration) {
+		s.relays.mu.Lock()
+		ts := time.Now().Add(-age).UTC()
+		q := s.relays.st.Queue["conv2"][0]
+		q.TriedAt, q.DoubtedAt, q.LookAfter = ts, ts, time.Now().Add(-time.Second).UTC()
+		s.relays.st.Queue["conv2"][0] = q
+		s.relays.mu.Unlock()
+	}
+	setAge(relayDeliveryQueuedMaxWait + time.Minute)
 	f.mu.Lock()
-	f.itemsFail = 5
+	f.itemsFail = 20
 	f.mu.Unlock()
-
 	for range 3 {
-		drainRelayTest(t, s, idle)
-		stopRelayTimer(s, "conv2")
+		step()
 		advanceRelayLook(t, s, "conv2", 0)
 	}
-	msg := savedRelay(t, store, "conv2")
-	if !msg.DeliveryQueued || msg.ConfirmFails != 0 {
-		t.Fatalf("read timeout corrupted queued state: got %+v, want DeliveryQueued=true ConfirmFails=0", msg)
+	if msg := savedRelay(t, s.store().(*memStore), "conv2"); !msg.DeliveryQueued || msg.ConfirmFails != 0 {
+		t.Fatalf("within 2*maxWait: got %+v, want DeliveryQueued=true ConfirmFails=0", msg)
 	}
-	if q := s.queuedFor("conv2"); q != 1 {
-		t.Fatalf("read timeout retired queue head prematurely: queued=%d", q)
+	setAge(2*relayDeliveryQueuedMaxWait + time.Minute)
+	step()
+	if msg := savedRelay(t, s.store().(*memStore), "conv2"); msg.DeliveryQueued || msg.Looks != 1 || msg.ConfirmFails != 0 {
+		t.Fatalf("after 2*maxWait: got %+v, want DeliveryQueued=false Looks=1 ConfirmFails=0", msg)
+	}
+	for cycle := range supervisionConfirmRetryLimit {
+		for _, wantLooks := range []int{1, 2} {
+			advanceRelayLook(t, s, "conv2", wantLooks)
+			step()
+		}
+		if cycle < supervisionConfirmRetryLimit-1 {
+			if msg := savedRelay(t, s.store().(*memStore), "conv2"); msg.DeliveryQueued || msg.Looks != 1 || msg.ConfirmFails != cycle+1 {
+				t.Fatalf("cycle %d: got %+v", cycle+1, msg)
+			}
+		}
+	}
+	if q := s.queuedFor("conv2"); q != 0 {
+		t.Fatalf("persistent read error kept stuck head queued past limit: %d", q)
 	}
 }
 

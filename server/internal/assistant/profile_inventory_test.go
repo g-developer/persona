@@ -141,3 +141,25 @@ func TestAssistantViewIncludesLogicalOfflinePinnedLeaders(t *testing.T) {
 		t.Fatalf("view(withArchived=true).Conversations = %v, want %v", got, wantWithArchived)
 	}
 }
+
+func TestProfileViewSeedsOriginsAndTitlesBeforeInitialSnapshot(t *testing.T) {
+	ctx, f, d, st := context.Background(), newFakeHub(), newFleetDevs(), newFleetMem()
+	f.hello.Assistant.Machines = []string{"m1", "m4"}
+	f.devices = []Device{{ID: "m1", Home: "/home/u"}, {ID: "m4", Home: "/Users/u"}}
+	d.add("m1", "M1")
+	d.add("m4", "M4")
+	_ = st.PutSettings(ctx, map[string]any{
+		"assistant.machine_id": "m1", "assistant.machines": []string{"m1", "m4"}, "assistant.main": "main",
+		originsKey: map[string]*convOrigin{"m4-task": {MachineID: "m4", Origin: OriginTask, Ref: "task_fork", By: originByStart}},
+		titlesKey:  map[string]*convTitle{"m4-task": {MachineID: "m4", Title: "1207 | 定时 | fork-sync 上游同步", By: "task"}},
+	})
+	s := New(Options{Hub: f, Devices: d, Store: func() Store { return st }})
+	d.setSessions("m1", []proto.Session{{SessionID: "main", Cwd: "/home/u/.persona/assistant", Status: proto.StatusIdle}})
+	d.setSessions("m4", []proto.Session{{SessionID: "m4-task", Cwd: "/Users/u/.persona-nas", Title: "⏰ fork-sync", Assistant: true}})
+	for _, c := range s.view(ctx, false).Conversations {
+		if c.SessionID == "m4-task" && c.Origin == OriginTask && c.OriginRef == "task_fork" && c.Title == "1207 | 定时 | fork-sync 上游同步" {
+			return
+		}
+	}
+	t.Fatal("m4-task missing seeded origin/title")
+}

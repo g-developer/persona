@@ -370,15 +370,16 @@ function listedOver(row: Session, listed: Session): Session {
 function followConversations(upsert: Session[]) {
   const a = state.assistant;
   if (!a || !upsert.length) return;
+  const primaryRows = upsert.filter((row) => row.machine_id === a.machine_id);
+  if (primaryRows.length) askAboutUnlisted(primaryRows);
   const changed = new Map<string, Session>();
-  for (const row of upsert) if (row.machine_id === a.machine_id) changed.set(row.session_id, row);
-  if (!changed.size) return;
-  askAboutUnlisted([...changed.values()]);
-  const ids = new Set(a.conversations.map((c) => c.session_id));
+  for (const row of upsert) changed.set(runtimeIdentity(row), row);
+  const convKey = (c: Session) => runtimeIdentity(c.machine_id ? c : { ...c, machine_id: a.machine_id });
+  const ids = new Set(a.conversations.map(convKey));
   let moved = false;
   const conversations: Session[] = [];
   for (const c of a.conversations) {
-    const row = changed.get(c.session_id);
+    const row = changed.get(convKey(c));
     if (row && (!row.assistant || row.space || row.agent_introduced || row.is_subagent)) {
       moved = true;
       continue;
@@ -391,8 +392,8 @@ function followConversations(upsert: Session[]) {
   const kept = state.sessions[a.machine_id];
   let keptMoved = false;
   const nextKept = !kept || !runtimeSessions.isSummary() ? kept : kept.map((s) => {
-    const row = changed.get(s.session_id);
-    if (!row || !(s.assistant || ids.has(s.session_id))) return s;
+    const row = changed.get(runtimeIdentity(s));
+    if (!row || !(s.assistant || ids.has(runtimeIdentity(s)))) return s;
     const next = listedOver(s, row);
     if (next !== s) keptMoved = true;
     return next;
@@ -1716,16 +1717,21 @@ function readUnlisted(keys: string[]) {
   void refreshAssistant().then(settle, settle);
 }
 
-// The assistant's conversations are sessions on its machine too: the change that keeps the copy in `assistant`
-// current, to go with the sessions' own (one update, not two).
+// The assistant's conversations are sessions on its machine (plus any extra assistant machines listed in
+// `assistant.conversations`): keep those rows current alongside `state.sessions` in a single store update.
 function syncAssistant(mid: string, list: Session[]): Partial<State> {
   const a = state.assistant;
-  if (!a || a.machine_id !== mid) return {};
-  askAboutUnlisted(list);
+  if (!a) return {};
+  if (a.machine_id === mid) askAboutUnlisted(list);
+  else if (!a.conversations.some((c) => (c.machine_id || a.machine_id) === mid)) return {};
   let changed = false;
   const byId = new Map(list.map((x) => [x.session_id, x]));
   const convs: Session[] = [];
   for (const c of a.conversations) {
+    if ((c.machine_id || a.machine_id) !== mid) {
+      convs.push(c);
+      continue;
+    }
     const s = byId.get(c.session_id);
     if (!s) {
       convs.push(c);

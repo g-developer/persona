@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"time"
@@ -9,6 +10,32 @@ import (
 )
 
 // ---- the snapshot's parts the lists show ----
+
+// seedFleetSessionViews populates r.sessions with titles, origins, archive marks, tags, and model picks before the
+// first full publish snapshot finishes so early /api/v1/assistant and /api/v1/sessions reads never serve raw
+// undecorated rows after startup.
+func (s *Service) seedFleetSessionViews(ctx context.Context) {
+	if !s.fleetOn() {
+		return
+	}
+	r := &s.fleet.rep
+	r.mu.RLock()
+	ready := r.got || len(r.sessions) > 0
+	r.mu.RUnlock()
+	if ready {
+		return
+	}
+	views, _, _, _ := s.seedBookSessionViews(ctx, s.settings(ctx))
+	seeded := make(map[string]SessionView, len(views))
+	for id, v := range views {
+		seeded[id] = *v
+	}
+	r.mu.Lock()
+	if !r.got && len(r.sessions) == 0 {
+		r.sessions = seeded
+	}
+	r.mu.Unlock()
+}
 
 // fleetTakeSnapshot keeps what the session lists are decorated with from the snapshot the assistant just made and tells
 // the hub the lists of the machines whose sessions look different now; the assistant's own questions and cards go on
