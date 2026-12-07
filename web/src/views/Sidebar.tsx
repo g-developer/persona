@@ -499,11 +499,11 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
         : undefined);
     const pinned = isLeader(c.session_id);
     const title = conversationTitle(c);
-    const hasDerived = Boolean(!narrow && derived && derived.total > 0);
+    const hasDerivedPopover = !narrow;
     return <SessionRow key={c.session_id} s={c} k={`j:${c.session_id}`} reg={reg} hover={hover} active={activeKey === `j:${c.session_id}`} to={chatRoute(c)} go={go}
       label={pinned ? directionLabel(directionNames, c.session_id, title) : title} arrangeId={c.session_id} hint={hint} hintFull keepTrailing={pinned || Boolean(hint)}
       showState={showState} workingMark={Boolean((pinned && count?.running) || (derived && derived.working > 0))} onMenu={onConvMenu} menuLabel={t("conversation-menu.actions")}
-      onRowClick={hasDerived ? onChatRowClick : undefined} hasPopover={hasDerived} popoverOpen={derivedPopover?.target.kind === "conversation" && derivedPopover.target.conversation.session_id === c.session_id} />;
+      onRowClick={hasDerivedPopover ? onChatRowClick : undefined} hasPopover={hasDerivedPopover} popoverOpen={derivedPopover?.target.kind === "conversation" && derivedPopover.target.conversation.session_id === c.session_id} />;
   };
 
   const mainChat = {

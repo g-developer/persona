@@ -62,7 +62,9 @@ func (s *Service) fleetTakeSnapshot(snap Snapshot) {
 	for _, v := range snap.Sessions {
 		views[v.SessionID] = v
 	}
-	r.sessions, r.got = views, true
+	if r.sessions = views; !snap.Partial {
+		r.got = true
+	}
 	if w := snap.Work; w != nil {
 		r.work = make(map[[2]string]proto.WorkState, len(w.Sessions))
 		for _, sw := range w.Sessions {

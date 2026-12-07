@@ -158,3 +158,11 @@ func ModelLedReviewCriteriaError(doneWhen []string, note string, checks []assist
 	}
 	return fmt.Errorf("accepted: provide a non-empty note or at least one check with evidence; nothing was written")
 }
+
+// ReviewCriteriaError selects guided or model-led acceptance criteria validation.
+func ReviewCriteriaError(doneWhen []string, note string, checks []assistantwire.ReviewCheck, modelLed bool) error {
+	if modelLed {
+		return ModelLedReviewCriteriaError(doneWhen, note, checks)
+	}
+	return CompleteReviewCriteriaError(doneWhen, checks)
+}

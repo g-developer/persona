@@ -24,21 +24,9 @@ func TestTaskReviewReworkKindValidation(t *testing.T) {
 		args map[string]any
 		want string
 	}{
-		{
-			name: "invalid rework_kind",
-			args: map[string]any{"todo_id": todo.ID, "verdict": "rework", "rework_kind": "bogus", "note": "fix it"},
-			want: "rework_kind must be",
-		},
-		{
-			name: "rework_kind on accepted",
-			args: map[string]any{"todo_id": todo.ID, "verdict": "accepted", "rework_kind": "external_input", "checks": completeReviewChecks(todoNow(s, todo.ID))},
-			want: "rework_kind applies to rework only",
-		},
-		{
-			name: "rework_kind on cancelled",
-			args: map[string]any{"todo_id": todo.ID, "verdict": "cancelled", "rework_kind": "low_roi_edge", "note": "drop"},
-			want: "rework_kind applies to rework only",
-		},
+		{"invalid rework_kind", map[string]any{"todo_id": todo.ID, "verdict": "rework", "rework_kind": "bogus", "note": "fix it"}, "rework_kind must be"},
+		{"rework_kind on accepted", map[string]any{"todo_id": todo.ID, "verdict": "accepted", "rework_kind": "external_input", "checks": completeReviewChecks(todoNow(s, todo.ID))}, "rework_kind applies to rework only"},
+		{"rework_kind on cancelled", map[string]any{"todo_id": todo.ID, "verdict": "cancelled", "rework_kind": "low_roi_edge", "note": "drop"}, "rework_kind applies to rework only"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw, _ := json.Marshal(tc.args)
@@ -99,14 +87,8 @@ func TestTaskReviewStalledReworkCapKindsAndLegacyDefault(t *testing.T) {
 			}
 
 			// With a full owner decision, the 3rd stalled rework escalates to needs_user.
-			args3["why_owner"] = "priority"
-			args3["reason"] = "Two stalled rounds still failed; how should we proceed?"
-			args3["recommend"] = "Accept as-is"
-			args3["cost_of_waiting"] = "PR remains open"
-			args3["options"] = []map[string]string{
-				{"label": "Accept as-is", "leads_to": "Close with note"},
-				{"label": "Try once more", "leads_to": "Spend another round"},
-			}
+			args3["why_owner"], args3["reason"], args3["recommend"], args3["cost_of_waiting"] = "priority", "Two stalled rounds still failed; how should we proceed?", "Accept as-is", "PR remains open"
+			args3["options"] = []map[string]string{{"label": "Accept as-is", "leads_to": "Close with note"}, {"label": "Try once more", "leads_to": "Spend another round"}}
 			reviewTask(t, s, todo.ID, args3)
 			if v := todoNow(s, todo.ID).Supervision; v.State != reviewNeedsUser || v.Round != 2 {
 				t.Fatalf("after escalated 3rd rework: %+v", v)
@@ -229,17 +211,10 @@ func TestTaskReviewOverallSafetyValve(t *testing.T) {
 	// With a full owner decision, the 11th rework escalates cleanly to needs_user (its answer names the safety cap:
 	// testdata/prompts/tool_results/task_review.golden).
 	reviewTask(t, s, todo.ID, map[string]any{
-		"verdict":         "rework",
-		"rework_kind":     reworkExternalInput,
-		"note":            "yet another PR review cycle",
-		"why_owner":       "priority",
-		"reason":          "Reached 10 rework rounds on this PR; continue or close?",
-		"recommend":       "Pause and review scope",
+		"verdict": "rework", "rework_kind": reworkExternalInput, "note": "yet another PR review cycle",
+		"why_owner": "priority", "reason": "Reached 10 rework rounds on this PR; continue or close?", "recommend": "Pause and review scope",
 		"cost_of_waiting": "PR stays open",
-		"options": []map[string]string{
-			{"label": "Pause and review scope", "leads_to": "Owner resets direction"},
-			{"label": "Drop PR", "leads_to": "Cancel task"},
-		},
+		"options":         []map[string]string{{"label": "Pause and review scope", "leads_to": "Owner resets direction"}, {"label": "Drop PR", "leads_to": "Cancel task"}},
 	})
 	if v := todoNow(s, todo.ID).Supervision; v.State != reviewNeedsUser || v.Round != maxTotalReworkRounds {
 		t.Fatalf("after safety-cap escalation: %+v", v)
@@ -249,43 +224,23 @@ func TestTaskReviewOverallSafetyValve(t *testing.T) {
 func TestSupervisionReloadReconstructsStalledReworkRounds(t *testing.T) {
 	now := time.Now().UTC()
 
-	// 1. Persisted external_input after 1 stalled round restores stalled=1.
 	v1 := &Supervision{
-		Supervisor:          "conv1",
-		Round:               2,
-		StalledReworkRounds: 1,
-		Reviews: []TaskReview{
-			{At: now.Add(-2 * time.Minute), Verdict: reviewRework, Round: 1, ReworkKind: reworkRepeatedError, StalledReworkRounds: 1},
-			{At: now.Add(-time.Minute), Verdict: reviewRework, Round: 2, ReworkKind: reworkExternalInput, StalledReworkRounds: 1},
-		},
+		Supervisor: "conv1", Round: 2, StalledReworkRounds: 1,
+		Reviews: []TaskReview{{At: now.Add(-2 * time.Minute), Verdict: reviewRework, Round: 1, ReworkKind: reworkRepeatedError, StalledReworkRounds: 1}, {At: now.Add(-time.Minute), Verdict: reviewRework, Round: 2, ReworkKind: reworkExternalInput, StalledReworkRounds: 1}},
 	}
 	if got := supervisionFromRow(v1.row("todo_1")); got.StalledReworkRounds != 1 || got.stalledReworkRounds() != 1 {
 		t.Fatalf("reload external_input: got %+v", got)
 	}
-
-	// 2. Persisted substantive_new restores stalled=0.
 	v2 := &Supervision{
-		Supervisor:          "conv1",
-		Round:               3,
-		StalledReworkRounds: 0,
-		Reviews: []TaskReview{
-			{At: now.Add(-3 * time.Minute), Verdict: reviewRework, Round: 1, ReworkKind: reworkRepeatedError, StalledReworkRounds: 1},
-			{At: now.Add(-2 * time.Minute), Verdict: reviewRework, Round: 2, ReworkKind: reworkLowROIEdge, StalledReworkRounds: 2},
-			{At: now.Add(-time.Minute), Verdict: reviewRework, Round: 3, ReworkKind: reworkSubstantiveNew, StalledReworkRounds: 0},
-		},
+		Supervisor: "conv1", Round: 3, StalledReworkRounds: 0,
+		Reviews: []TaskReview{{At: now.Add(-3 * time.Minute), Verdict: reviewRework, Round: 1, ReworkKind: reworkRepeatedError, StalledReworkRounds: 1}, {At: now.Add(-2 * time.Minute), Verdict: reviewRework, Round: 2, ReworkKind: reworkLowROIEdge, StalledReworkRounds: 2}, {At: now.Add(-time.Minute), Verdict: reviewRework, Round: 3, ReworkKind: reworkSubstantiveNew, StalledReworkRounds: 0}},
 	}
 	if got := supervisionFromRow(v2.row("todo_2")); got.StalledReworkRounds != 0 || got.stalledReworkRounds() != 0 {
 		t.Fatalf("reload substantive_new: got %+v", got)
 	}
-
-	// 3. Legacy row written before two-track accounting (empty ReworkKind and 0 StalledReworkRounds) restores stalled=Round.
 	legacy := &Supervision{
-		Supervisor: "conv1",
-		Round:      2,
-		Reviews: []TaskReview{
-			{At: now.Add(-2 * time.Minute), Verdict: reviewRework, Round: 1, Note: "legacy 1"},
-			{At: now.Add(-time.Minute), Verdict: reviewRework, Round: 2, Note: "legacy 2"},
-		},
+		Supervisor: "conv1", Round: 2,
+		Reviews: []TaskReview{{At: now.Add(-2 * time.Minute), Verdict: reviewRework, Round: 1, Note: "legacy 1"}, {At: now.Add(-time.Minute), Verdict: reviewRework, Round: 2, Note: "legacy 2"}},
 	}
 	if got := supervisionFromRow(legacy.row("todo_3")); got.StalledReworkRounds != 2 || got.stalledReworkRounds() != 2 {
 		t.Fatalf("reload legacy reviews: got %+v", got)
@@ -357,33 +312,8 @@ func TestParentPartOfReworkRoundsCountTowardSafetyCap(t *testing.T) {
 	s, f, todo := newSupervisedService(t)
 	ctx := context.Background()
 
+	seedCancelledPartOfSiblings(s, "todo_parent", "conv1", 9, -48*time.Hour)
 	s.todos.mu.Lock()
-	s.todos.todos["todo_parent"] = &Todo{
-		ID:        "todo_parent",
-		Title:     "Parent task",
-		Origin:    "conv1",
-		CreatedAt: time.Now().UTC(),
-		UpdatedAt: time.Now().UTC(),
-	}
-	for i := range 9 {
-		sibID := fmt.Sprintf("todo_sib_%d", i)
-		now := time.Now().UTC()
-		s.todos.todos[sibID] = &Todo{
-			ID:          sibID,
-			Title:       fmt.Sprintf("Sib %d", i),
-			Origin:      "conv1",
-			PartOf:      "todo_parent",
-			CreatedAt:   now.Add(-48 * time.Hour), // closed within 24h still count toward churn warnings
-			UpdatedAt:   now,
-			DoneAt:      &now,
-			DoneBy:      db.DoneByCancelled,
-			CancelledAt: &now,
-			Supervision: &Supervision{
-				Supervisor: "conv1",
-				State:      reviewCancelled,
-			},
-		}
-	}
 	s.todos.todos[todo.ID].PartOf = "todo_parent"
 	s.todos.todos[todo.ID].Supervision.Round = 1
 	s.todos.mu.Unlock()
@@ -401,20 +331,8 @@ func TestParentPartOfReworkRoundsCountTowardSafetyCap(t *testing.T) {
 	ls, lf := newQuietService(t)
 	startTaskLeader(t, ls, lf)
 	lw := planWorker(t, ls, lf, map[string]any{"title": "leader child worker"})
+	seedCancelledPartOfSiblings(ls, "lead_parent", "main", 9, 0)
 	ls.todos.mu.Lock()
-	ls.todos.todos["lead_parent"] = &Todo{
-		ID: "lead_parent", Title: "Parent task", Origin: "main",
-		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
-	}
-	for i := range 9 {
-		sibID := fmt.Sprintf("lead_sib_%d", i)
-		now := time.Now().UTC()
-		ls.todos.todos[sibID] = &Todo{
-			ID: sibID, Title: fmt.Sprintf("Sib %d", i), Origin: "main", PartOf: "lead_parent",
-			CreatedAt: now, UpdatedAt: now, DoneAt: &now, DoneBy: db.DoneByCancelled, CancelledAt: &now,
-			Supervision: &Supervision{Supervisor: "main", State: reviewCancelled},
-		}
-	}
 	ls.todos.todos[lw.ID].PartOf = "lead_parent"
 	ls.todos.todos[lw.ID].Supervision.Round = 1
 	ls.todos.mu.Unlock()
@@ -436,5 +354,53 @@ func TestParentPartOfReworkRoundsCountTowardSafetyCap(t *testing.T) {
 	s.todos.mu.Unlock()
 	if _, err := s.runTool(ctx, "server", "conv1", "task_review", json.RawMessage(`{"todo_id":"unsupervised_sub","verdict":"rework","rework_kind":"external_input","note":"try rework"}`)); err == nil || !strings.Contains(err.Error(), "not supervised") {
 		t.Fatalf("expected not supervised error for unsupervised PartOf subtask, got %v", err)
+	}
+}
+
+func seedCancelledPartOfSiblings(s *Service, parentID, supervisor string, count int, age time.Duration) {
+	now := time.Now().UTC()
+	s.todos.mu.Lock()
+	defer s.todos.mu.Unlock()
+	if _, ok := s.todos.todos[parentID]; !ok {
+		s.todos.todos[parentID] = &Todo{ID: parentID, Title: "Parent", Origin: supervisor, CreatedAt: now, UpdatedAt: now}
+	}
+	for i := range count {
+		sibID := fmt.Sprintf("%s_sib_%d_%d", parentID, i, age)
+		s.todos.todos[sibID] = &Todo{
+			ID: sibID, Title: "Sib", Origin: supervisor, PartOf: parentID,
+			CreatedAt: now.Add(age), UpdatedAt: now, DoneAt: &now, DoneBy: db.DoneByCancelled, CancelledAt: &now,
+			Supervision: &Supervision{Supervisor: supervisor, State: reviewCancelled},
+		}
+	}
+}
+
+func TestPartOfConcurrentPushToCapTriggersDecisionPrecheck(t *testing.T) {
+	s, f, todo := newSupervisedService(t)
+	ctx := context.Background()
+	seedCancelledPartOfSiblings(s, "cap_parent", "conv1", 8, 0)
+	s.todos.mu.Lock()
+	s.todos.todos[todo.ID].PartOf = "cap_parent"
+	s.todos.todos[todo.ID].Supervision.Round = 1
+	s.todos.mu.Unlock()
+	briefingOn(s, true)
+	waitsForReview(t, s, f, todo.ID, "done")
+	f.setItems(proto.Item{Role: "user", Kind: proto.KindText, Text: "keep going"})
+	raw, _ := json.Marshal(map[string]any{
+		"todo_id": todo.ID, "verdict": "rework", "rework_kind": reworkExternalInput, "note": "retry round",
+		"why_owner": "priority", "reason": "Need owner choice", "recommend": "Continue",
+		"options":         []map[string]string{{"label": "Continue", "leads_to": "More"}, {"label": "Stop", "leads_to": "Close"}},
+		"cost_of_waiting": "Blocks", "can_wait": true,
+	})
+	s.supervise.writeMu.Lock()
+	errCh := make(chan error, 1)
+	go func() { _, err := s.runTool(ctx, "server", "conv1", "task_review", raw); errCh <- err }()
+	time.Sleep(25 * time.Millisecond)
+	seedCancelledPartOfSiblings(s, "cap_parent", "conv1", 1, time.Second)
+	s.supervise.writeMu.Unlock()
+	if err := <-errCh; err != nil {
+		t.Fatalf("task_review failed: %v", err)
+	}
+	if v := todoNow(s, todo.ID).Supervision; v.State != reviewNeedsUser || len(v.Reviews) != 1 || !v.Reviews[0].CanWait {
+		t.Fatalf("expected reviewNeedsUser with CanWait=true after retry precheck, got %+v", v)
 	}
 }

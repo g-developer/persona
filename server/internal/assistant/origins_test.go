@@ -351,12 +351,10 @@ func TestBackfillOriginsOnPostgres(t *testing.T) {
 	f2 := newFakeHub().withMachine()
 	f2.settings = &Settings{MachineID: "server"}
 	again := newServiceOn(t, f2, store)
-	res, err = again.backfillOrigins(ctx, "server", list, false)
-	if err != nil || res.Checked != 0 || len(res.Filled) != 0 {
+	if res, err = again.backfillOrigins(ctx, "server", list, false); err != nil || res.Checked != 0 || len(res.Filled) != 0 {
 		t.Fatalf("after a restart: %+v %v", res, err)
 	}
-	res, err = again.backfillOrigins(ctx, "server", list, true) // a redo finds the same
-	if err != nil || len(res.Filled) != 0 {
+	if res, err = again.backfillOrigins(ctx, "server", list, true); err != nil || len(res.Filled) != 0 {
 		t.Fatalf("a redo: %+v %v", res, err)
 	}
 	again.publish(ctx)
@@ -371,8 +369,7 @@ func TestBackfillOriginsOnPostgres(t *testing.T) {
 // caller naming one, a request whose role is not an extension's, or a conversation noted before opened_by was (it is
 // never backfilled).
 func TestOpenedByIsTheExtensionThatAsked(t *testing.T) {
-	ctx := context.Background()
-	f := newFakeHub().withMachine()
+	ctx, f := context.Background(), newFakeHub().withMachine()
 	f.settings = &Settings{MachineID: "server"}
 	s := newTestService(t, f)
 	openedBy := func(id string) string {
@@ -677,5 +674,37 @@ func TestBackfillPrunesInternalSubagentNotice(t *testing.T) {
 	decorated := s.decorateInventory("server", []proto.Session{{MachineID: "server", SessionID: "agy-live", Assistant: true, LogicalPlaceholder: true, Status: proto.StatusDone}}, true)
 	if len(decorated) != 1 || !decorated[0].IsSubagent || !decorated[0].IsAgentIntroduced() || decorated[0].Origin != "" {
 		t.Fatalf("decorated live subagent = %+v, want hidden subagent", decorated)
+	}
+	// Duplicate backfill receiving decorated rows (IsAgentIntroduced=true) must keep OriginSubagent.
+	for _, redo := range []bool{false, true} {
+		if _, err := s.backfillOrigins(ctx, "server", decorated, redo); err != nil {
+			t.Fatalf("backfillOrigins(decorated, %v): %v", redo, err)
+		}
+		if got, _ := originOf(f, "agy-live"); got != OriginSubagent {
+			t.Fatalf("after decorated backfill(%v), agy-live origin = %q, want %q", redo, got, OriginSubagent)
+		}
+	}
+	// Cross-machine same session ID must not inherit another machine's OriginSubagent.
+	other := s.decorateInventory("other", []proto.Session{{MachineID: "other", SessionID: "agy-live", Assistant: true, Status: proto.StatusDone}}, true)
+	if len(other) != 1 || other[0].IsSubagent || other[0].IsAgentIntroduced() || other[0].Origin != "" {
+		t.Fatalf("other machine row leaked OriginSubagent: %+v", other)
+	}
+}
+
+func TestFleetTakeSnapshotPartialDoesNotSkipSeed(t *testing.T) {
+	ctx, ft := context.Background(), newFleetTest(t)
+	ft.s.originSet(ctx, "mac", "conv-1", OriginUser, "", "")
+	// Restart a fresh Service on the persisted store before the first full snapshot arrives.
+	restarted := New(Options{Hub: ft.f, Store: func() Store { return ft.st }, Logf: testLogf(t), Devices: ft.d})
+	restarted.fleetTakeSnapshot(Snapshot{Partial: true, Sessions: []SessionView{{MachineID: "mac", SessionID: "stale"}}})
+	if restarted.fleet.rep.got {
+		t.Fatal("partial snapshot set rep.got=true")
+	}
+	restarted.seedFleetSessionViews(ctx)
+	restarted.fleet.rep.mu.RLock()
+	v, ok, complete := restarted.fleet.rep.sessions["conv-1"], restarted.fleet.rep.sessions["conv-1"].SessionID != "", restarted.fleet.rep.seedComplete
+	restarted.fleet.rep.mu.RUnlock()
+	if !complete || !ok || v.Origin != OriginUser {
+		t.Fatalf("seed after partial snapshot = complete=%v ok=%v v=%+v", complete, ok, v)
 	}
 }

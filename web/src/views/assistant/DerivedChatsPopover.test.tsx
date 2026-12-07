@@ -5,9 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DerivedChatsPopover } from "./DerivedChatsPopover";
 import type { Session } from "../../lib/types";
 
-vi.mock("../../lib/store", () => ({
-  useStore: (sel: (s: Record<string, unknown>) => unknown) =>
-    sel({
+const { loadOlderClosedMock, stateBox } = vi.hoisted(() => ({
+  loadOlderClosedMock: vi.fn(),
+  stateBox: {
+    current: {
       sessions: {
         m1: [
           {
@@ -32,7 +33,19 @@ vi.mock("../../lib/store", () => ({
       ],
       machines: [{ id: "m1", name: "M1", online: true }],
       assistant: { main: "main", machine_id: "m1" },
-    }),
+      closedCursors: {} as Record<string, { has_more?: boolean; next_cursor?: string }>,
+      closedLoading: false,
+      closedError: null as string | null,
+    } as Record<string, unknown>,
+  },
+}));
+
+vi.mock("../../features/todos/closed-history", () => ({
+  loadOlderClosed: (...args: unknown[]) => loadOlderClosedMock(...args),
+}));
+
+vi.mock("../../lib/store", () => ({
+  useStore: (sel: (s: Record<string, unknown>) => unknown) => sel(stateBox.current),
 }));
 
 vi.mock("../../lib/use-child-sessions", () => ({
@@ -47,6 +60,10 @@ describe("DerivedChatsPopover", () => {
   let root: Root;
 
   beforeEach(() => {
+    loadOlderClosedMock.mockReset();
+    stateBox.current.closedCursors = {};
+    stateBox.current.closedLoading = false;
+    stateBox.current.closedError = null;
     host = document.createElement("div");
     anchor = document.createElement("button");
     anchor.getBoundingClientRect = () => ({ left: 0, top: 100, right: 240, bottom: 132, width: 240, height: 32, x: 0, y: 100, toJSON() {} });
@@ -98,5 +115,70 @@ describe("DerivedChatsPopover", () => {
     const tabs = dialog?.querySelector<HTMLElement>("[data-derived-filter-tabs]");
     expect(tabs?.className).toContain("overflow-x-auto");
     expect(tabs?.className).toContain("min-w-0");
+  });
+
+  it("defaults to all for historical-only derived work and auto-loads older closed todos when empty", async () => {
+    stateBox.current = {
+      ...stateBox.current,
+      sessions: {},
+      todos: [
+        {
+          id: "td_old",
+          title: "红队审查投资组合目标",
+          done_at: "2026-12-06T06:41:26Z",
+          created_at: "2026-12-05T23:57:14Z",
+          origin: "conv_hist",
+          agents: [{ machine_id: "nas", session_id: "hist_worker", title: "Track 04 评审官" }],
+        },
+      ],
+      closedCursors: { assistant: { has_more: true, next_cursor: "c1" } },
+    };
+
+    const histConv: Session = {
+      machine_id: "m1",
+      session_id: "conv_hist",
+      title: "资产配置与年化收益目标",
+      assistant: true,
+      cwd: "",
+      status: "idle",
+      state: "idle",
+      updated_at: "2026-12-06T06:41:26Z",
+    };
+
+    await act(async () => {
+      root.render(
+        <DerivedChatsPopover
+          open
+          onClose={() => {}}
+          anchor={anchor}
+          target={{ kind: "conversation", conversation: histConv }}
+          conversations={[histConv]}
+          activeKey="j:conv_hist"
+        />,
+      );
+    });
+
+    const dialog = document.body.querySelector<HTMLElement>("[data-derived-chats]");
+    expect(dialog?.textContent).toContain("Track 04 评审官");
+    expect(dialog?.textContent).toContain("红队审查投资组合目标");
+    expect(dialog?.querySelector('[data-derived-tab="all"]')?.getAttribute("aria-selected")).toBe("true");
+    expect(loadOlderClosedMock).not.toHaveBeenCalled();
+
+    const emptyConv: Session = { ...histConv, session_id: "conv_empty", title: "历史新对话" };
+    await act(async () => {
+      root.render(
+        <DerivedChatsPopover
+          open
+          onClose={() => {}}
+          anchor={anchor}
+          target={{ kind: "conversation", conversation: emptyConv }}
+          conversations={[histConv, emptyConv]}
+          activeKey="j:conv_empty"
+        />,
+      );
+    });
+
+    expect(loadOlderClosedMock).toHaveBeenCalledTimes(1);
+    expect(document.body.querySelector("[data-derived-load-older]")?.textContent).toContain("加载更多历史记录");
   });
 });

@@ -2,6 +2,7 @@
 // or dispatched task row, mirroring AllChatsPopover beside Main Chat while keeping the selected view open.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { loadOlderClosed } from "../../features/todos/closed-history";
 import { t } from "../../i18n";
 import { conversationPage, spacePage } from "../../lib/conversation-page";
 import { conversationTitle } from "../../lib/conversations";
@@ -26,6 +27,8 @@ import { StatusMark } from "../../ui/StatusMark";
 
 const WIDTH = 340;
 const GAP = 6;
+const AUTO_HISTORY_PAGES = 8;
+const EMPTY_CURSORS: Record<string, { has_more?: boolean; next_cursor?: string }> = {};
 
 export type DerivedPopoverTarget =
   | { kind: "conversation"; conversation: Session }
@@ -75,7 +78,17 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
   const todos = useStore((s) => s.todos);
   const machines = useStore((s) => s.machines);
   const assistant = useStore((s) => s.assistant);
+  const closedCursors = useStore((s) => s.closedCursors) ?? EMPTY_CURSORS;
+  const closedLoading = useStore((s) => s.closedLoading) ?? false;
+  const closedError = useStore((s) => s.closedError) ?? null;
+  const userPickedFilter = useRef(false);
+  const autoPages = useRef(0);
   const isConversation = target.kind === "conversation";
+  const targetManager = isConversation ? target.conversation.manager : undefined;
+  const hasOlderClosed = useMemo(
+    () => isConversation && Object.entries(closedCursors).some(([id, cur]) => (!targetManager || id === targetManager) && Boolean(cur?.has_more && cur?.next_cursor)),
+    [isConversation, closedCursors, targetManager],
+  );
   const targetKey = isConversation ? `c:${target.conversation.session_id}` : `t:${target.key}`;
   const headerTitle = isConversation ? conversationTitle(target.conversation) : target.title;
 
@@ -161,11 +174,28 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
     const tall = Math.min(560, innerHeight - 16);
     const top = Math.max(8, Math.min(row.top - 24, innerHeight - tall - 8));
     setPlace({ left: Math.min(side.right + GAP, innerWidth - WIDTH - 8), top, maxHeight: innerHeight - top - 8 });
+    userPickedFilter.current = false;
+    autoPages.current = 0;
     setQuery("");
     setFilter("active");
     setOlderOpen(false);
     setAt(0);
   }, [open, anchor, targetKey]);
+
+  useEffect(() => {
+    if (!open || !isConversation || !hasOlderClosed || closedLoading || closedError) return;
+    if (derivedTotal > 0 || derivedTodos.length > 0 || autoPages.current >= AUTO_HISTORY_PAGES) return;
+    autoPages.current += 1;
+    void loadOlderClosed(targetManager);
+  }, [open, isConversation, hasOlderClosed, closedLoading, closedError, derivedTotal, derivedTodos.length, targetManager]);
+
+  useEffect(() => {
+    if (!open || userPickedFilter.current) return;
+    if (filter === "active" && derivedActiveCount === 0 && (derivedTotal > 0 || derivedTodos.length > 0)) {
+      setFilter("all");
+      if (derivedRecentAndActive.length === 0 && derivedOlder.length > 0) setOlderOpen(true);
+    }
+  }, [open, filter, derivedActiveCount, derivedTotal, derivedTodos.length, derivedRecentAndActive.length, derivedOlder.length]);
 
   const positioned = place !== null;
   useLayoutEffect(() => {
@@ -326,6 +356,7 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
             ref={input}
             value={query}
             onChange={(e) => {
+              userPickedFilter.current = true;
               setQuery(e.target.value);
               setAt(0);
             }}
@@ -342,7 +373,7 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
             role="tab"
             aria-selected={filter === "active"}
             data-derived-tab="active"
-            onClick={() => { setFilter("active"); setAt(0); }}
+            onClick={() => { userPickedFilter.current = true; setFilter("active"); setAt(0); }}
             className={cx(
               "relative -mb-px flex h-7 shrink-0 items-center gap-1 whitespace-nowrap border-b-2 px-0.5 text-[12px] transition-colors",
               filter === "active" ? "border-ink font-medium text-ink" : "border-transparent text-ink-3 hover:text-ink-2",
@@ -360,7 +391,7 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
               role="tab"
               aria-selected={filter === "todos"}
               data-derived-tab="todos"
-              onClick={() => { setFilter("todos"); setAt(0); }}
+              onClick={() => { userPickedFilter.current = true; setFilter("todos"); setAt(0); }}
               className={cx(
                 "relative -mb-px flex h-7 shrink-0 items-center gap-1 whitespace-nowrap border-b-2 px-0.5 text-[12px] transition-colors",
                 filter === "todos" ? "border-ink font-medium text-ink" : "border-transparent text-ink-3 hover:text-ink-2",
@@ -377,7 +408,7 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
             role="tab"
             aria-selected={filter === "all"}
             data-derived-tab="all"
-            onClick={() => { setFilter("all"); setAt(0); }}
+            onClick={() => { userPickedFilter.current = true; setFilter("all"); setAt(0); }}
             className={cx(
               "relative -mb-px flex h-7 shrink-0 items-center gap-1 whitespace-nowrap border-b-2 px-0.5 text-[12px] transition-colors",
               filter === "all" ? "border-ink font-medium text-ink" : "border-transparent text-ink-3 hover:text-ink-2",
@@ -421,21 +452,38 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
           </div>
         )}
         {entries.length === 0 && (
-          filter === "active" && !query.trim() && (derivedTotal > 0 || derivedTodos.length > 0) ? (
+          closedLoading && !query.trim() && derivedTotal === 0 && derivedTodos.length === 0 ? (
+            <p className="px-2 py-6 text-center text-meta text-ink-3">{t("assistant-history.derived_loading_history")}</p>
+          ) : filter === "active" && !query.trim() && (derivedTotal > 0 || derivedTodos.length > 0) ? (
             <div className="flex items-center justify-center gap-2 px-2 py-6 text-meta text-ink-3">
               <span>{t("assistant-history.derived_active_empty")}</span>
               <button
                 type="button"
                 data-derived-show-all
-                onClick={() => { setFilter("all"); setAt(0); }}
+                onClick={() => { userPickedFilter.current = true; setFilter("all"); setAt(0); }}
                 className="touch-hit rounded-control px-1.5 py-0.5 text-meta font-medium text-accent-ink hover:bg-hover"
               >
                 {t("sidebar.show_all")}
               </button>
             </div>
+          ) : !query.trim() && derivedTotal === 0 && derivedTodos.length === 0 ? (
+            <p className="px-2 py-6 text-center text-meta text-ink-3">{t("assistant-history.derived_empty")}</p>
           ) : (
             <p className="px-2 py-6 text-center text-meta text-ink-3">{t("sidebar.no_match")}</p>
           )
+        )}
+        {hasOlderClosed && (
+          <div className="px-1 pt-1">
+            <button
+              type="button"
+              data-derived-load-older
+              disabled={closedLoading}
+              onClick={() => void loadOlderClosed(targetManager)}
+              className="flex h-7 w-full items-center justify-center rounded-[7px] px-2 text-submeta font-medium text-accent-ink hover:bg-hover disabled:opacity-50"
+            >
+              {closedLoading ? t("assistant-history.derived_loading_history") : t("assistant-history.derived_load_older")}
+            </button>
+          </div>
         )}
       </div>
       {footerRoute && (
