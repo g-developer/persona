@@ -13,9 +13,9 @@
       "outSha256": "b13e6a9ce9ef4f8d2966f2c915f31243faedc6a16a2cdcdfa1e916ad13291a7f"
     },
     "src/errors.ts": {
-      "srcSha256": "41a7c393d90efb368dcf0f80edb6d348af06f27e319e8f00252f413d798f0b76",
+      "srcSha256": "f79fd62a0ada455d821334a57625e6fa6199e3eb27287823f979637f8a83c8b4",
       "out": "lib/errors.js",
-      "outSha256": "7c986098737f5aeb1ede9c645137b3daaebcfadc1d18849afc00dcca3f543f37"
+      "outSha256": "62f7796fd98be393ca84c0aed88c71260f879499ccac5266ddbfbeeb2f611a13"
     },
     "src/file-links.ts": {
       "srcSha256": "cf7de4d7000fa95d034094102c3e796893266546fe2e270a70a0be80e63149b2",

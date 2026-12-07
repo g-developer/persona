@@ -66,4 +66,17 @@ func TestConfirmRelayTranscriptPaginationBoundaries(t *testing.T) {
 			t.Fatalf("maxPages=6: got ok=%v err=%v, want ok=true err=nil", ok, err)
 		}
 	})
+
+	t.Run("empty filtered page with hasMore fails closed instead of false miss", func(t *testing.T) {
+		ok, err := agentdelivery.ConfirmRelayTranscript(
+			context.Background(), "", "r1", "", "hello", "hello", "", "",
+			triedAt, 30*time.Second, false, false, false, 5,
+			func(_ context.Context, _, _ int) ([]proto.Item, bool, error) {
+				return nil, true, nil
+			},
+		)
+		if ok || err == nil || !strings.Contains(err.Error(), "empty page with has_more") {
+			t.Fatalf("got ok=%v err=%v, want empty-page truncation error", ok, err)
+		}
+	})
 }

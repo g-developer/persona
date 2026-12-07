@@ -89,8 +89,11 @@ func ConfirmRelayTranscript(
 				return true, nil
 			}
 		}
-		if !hasMore || sawOlder || len(items) == 0 || items[0].Seq <= 1 {
+		if !hasMore || sawOlder || (len(items) > 0 && items[0].Seq <= 1) {
 			return false, nil
+		}
+		if len(items) == 0 {
+			return false, fmt.Errorf("transcript verification truncated before %s (empty page with has_more)", triedAt.Format(time.RFC3339))
 		}
 		if nextBefore > 0 && items[0].Seq >= nextBefore {
 			return false, fmt.Errorf("transcript verification cursor stalled before %s (seq=%d)", triedAt.Format(time.RFC3339), items[0].Seq)

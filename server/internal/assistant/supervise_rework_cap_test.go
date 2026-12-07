@@ -426,4 +426,15 @@ func TestParentPartOfReworkRoundsCountTowardSafetyCap(t *testing.T) {
 	if v := todoNow(ls, lw.ID).Supervision; v.State != reviewNeedsUser || v.Round != 1 {
 		t.Fatalf("leaderReview bypassed PartOf cap: %+v", v)
 	}
+
+	// Unsupervised PartOf subtask rework must return not supervised rather than panicking on nil Supervision.
+	s.todos.mu.Lock()
+	s.todos.todos["unsupervised_sub"] = &Todo{
+		ID: "unsupervised_sub", Title: "Unsupervised child", Origin: "conv1", PartOf: "todo_parent",
+		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+	}
+	s.todos.mu.Unlock()
+	if _, err := s.runTool(ctx, "server", "conv1", "task_review", json.RawMessage(`{"todo_id":"unsupervised_sub","verdict":"rework","rework_kind":"external_input","note":"try rework"}`)); err == nil || !strings.Contains(err.Error(), "not supervised") {
+		t.Fatalf("expected not supervised error for unsupervised PartOf subtask, got %v", err)
+	}
 }

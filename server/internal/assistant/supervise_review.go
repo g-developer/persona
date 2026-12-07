@@ -362,7 +362,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		if blocked, safetyCap, count := t.Supervision.reworkBlockedWithLimit(a.ReworkKind, modelLed, reworkCap); blocked {
 			return "", reworkCapError(t.ID, safetyCap, count, reworkCap)
 		}
-		if t.PartOf != "" {
+		if t.Supervision != nil && t.PartOf != "" {
 			if combined := t.Supervision.Round + s.parentReworkRounds(ctx, t); combined >= maxTotalReworkRounds {
 				return "", reworkCapError(t.ID, true, combined, reworkCap)
 			}
@@ -523,6 +523,11 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	}
 	var priorReply *decisionAgentReply
 	reworkOverPre, _, _ := t.Supervision.reworkBlockedWithLimit(a.ReworkKind, modelLed, reworkCap)
+	if !reworkOverPre && t.Supervision != nil && t.PartOf != "" {
+		if _, combined := s.combinedPartOfReworkRounds(ctx, t.ID, t.Supervision.Round); combined >= maxTotalReworkRounds {
+			reworkOverPre = true
+		}
+	}
 	mayRaiseDecision := verdict == reviewNeedsUser || verdict == reviewRework && decided && reworkOverPre
 	_, findingDrop := findingDropID(decision.Reason)
 	if mayRaiseDecision && !findingDrop && scheduledCheckOf(ctx) == "" {

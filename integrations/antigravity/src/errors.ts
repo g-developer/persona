@@ -125,7 +125,9 @@ function quotaResetFromText(text: string, createdAt: unknown): string | undefine
   const ms =
     (Number(m[1] ?? 0) * 3600 + Number(m[2] ?? 0) * 60 + Number(m[3] ?? 0)) * 1000;
   if (!Number.isFinite(ms) || ms <= 0 || ms > 8 * 24 * 3600 * 1000) return undefined;
-  return new Date(baseMs + Math.round(ms)).toISOString();
+  const resetAt = new Date(baseMs + Math.round(ms));
+  if (!Number.isFinite(resetAt.getTime())) return undefined;
+  return resetAt.toISOString();
 }
 
 function nativeErrorStep(
