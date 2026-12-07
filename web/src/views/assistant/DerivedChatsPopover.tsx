@@ -1,6 +1,6 @@
 // Derived worker sessions and linked todos in a floating panel beside the sidebar when clicking a Persona conversation
 // or dispatched task row, mirroring AllChatsPopover beside Main Chat while keeping the selected view open.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { loadOlderClosed } from "../../features/todos/closed-history";
 import { t } from "../../i18n";
@@ -81,13 +81,14 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
   const closedCursors = useStore((s) => s.closedCursors) ?? EMPTY_CURSORS;
   const closedLoading = useStore((s) => s.closedLoading) ?? false;
   const closedError = useStore((s) => s.closedError) ?? null;
-  const autoPages = useRef(0);
+  const historyPaging = useRef({ autoPages: 0, attempted: false });
   const isConversation = target.kind === "conversation";
   const targetManager = isConversation ? target.conversation.manager : undefined;
   const hasOlderClosed = useMemo(
     () => isConversation && Object.entries(closedCursors).some(([id, cur]) => (!targetManager || id === targetManager) && Boolean(cur?.has_more && cur?.next_cursor)),
     [isConversation, closedCursors, targetManager],
   );
+  const historyError = hasOlderClosed && !closedLoading ? closedError : null;
   const targetKey = isConversation ? `c:${target.conversation.session_id}` : `t:${target.key}`;
   const headerTitle = isConversation ? conversationTitle(target.conversation) : target.title;
 
@@ -131,6 +132,7 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
     });
   }, [target, cached, summaries, children, conversations, todos, machineNames, assistant]);
 
+  const hasDerived = derivedTotal > 0 || derivedTodos.length > 0;
   const showTodosSection = isConversation && derivedTodos.length > 0;
 
   const { primaryWorkers, olderWorkers, shownTodos, entries, indexByKey } = useMemo(() => {
@@ -173,19 +175,29 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
     const tall = Math.min(560, innerHeight - 16);
     const top = Math.max(8, Math.min(row.top - 24, innerHeight - tall - 8));
     setPlace({ left: Math.min(side.right + GAP, innerWidth - WIDTH - 8), top, maxHeight: innerHeight - top - 8 });
-    autoPages.current = 0;
     setQuery("");
     setFilter("active");
     setOlderOpen(false);
     setAt(0);
   }, [open, anchor, targetKey]);
 
-  useEffect(() => {
-    if (!open || !isConversation || !hasOlderClosed || closedLoading || closedError) return;
-    if (derivedTotal > 0 || derivedTodos.length > 0 || autoPages.current >= AUTO_HISTORY_PAGES) return;
-    autoPages.current += 1;
+  const loadHistory = useCallback(() => {
+    historyPaging.current.attempted = true;
     void loadOlderClosed(targetManager);
-  }, [open, isConversation, hasOlderClosed, closedLoading, closedError, derivedTotal, derivedTodos.length, targetManager]);
+  }, [targetManager]);
+
+  useEffect(() => {
+    historyPaging.current = { autoPages: 0, attempted: false };
+  }, [open, targetKey, targetManager]);
+
+  useEffect(() => {
+    if (!open || !hasOlderClosed || closedLoading || hasDerived) return;
+    const paging = historyPaging.current;
+    // A new opening gets a fresh attempt. A failure after that waits for an explicit retry.
+    if ((closedError && paging.attempted) || paging.autoPages >= AUTO_HISTORY_PAGES) return;
+    paging.autoPages += 1;
+    loadHistory();
+  }, [open, targetKey, hasOlderClosed, closedCursors, closedLoading, closedError, hasDerived, loadHistory]);
 
   const positioned = place !== null;
   useLayoutEffect(() => {
@@ -355,7 +367,7 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
           />
         </label>
       </div>
-      {(derivedTotal > 0 || derivedTodos.length > 0) && (
+      {hasDerived && (
         <div role="tablist" data-derived-filter-tabs aria-label={t("assistant-history.derived_popover_title")} className="flex min-w-0 items-center gap-3 overflow-x-auto border-b border-line/70 px-3">
           <button
             type="button"
@@ -440,10 +452,10 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
             {shownTodos.map(renderTodoRow)}
           </div>
         )}
-        {entries.length === 0 && (
-          closedLoading && !query.trim() && derivedTotal === 0 && derivedTodos.length === 0 ? (
+        {entries.length === 0 && (!historyError || hasDerived) && (
+          closedLoading && !query.trim() && !hasDerived ? (
             <p className="px-2 py-6 text-center text-meta text-ink-3">{t("assistant-history.derived_loading_history")}</p>
-          ) : filter === "active" && !query.trim() && (derivedTotal > 0 || derivedTodos.length > 0) ? (
+          ) : filter === "active" && !query.trim() && hasDerived ? (
             <div className="flex items-center justify-center gap-2 px-2 py-6 text-meta text-ink-3">
               <span>{t("assistant-history.derived_active_empty")}</span>
               <button
@@ -455,26 +467,29 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
                 {t("sidebar.show_all")}
               </button>
             </div>
-          ) : !query.trim() && derivedTotal === 0 && derivedTodos.length === 0 ? (
+          ) : !query.trim() && !hasDerived ? (
             <p className="px-2 py-6 text-center text-meta text-ink-3">{t("assistant-history.derived_empty")}</p>
           ) : (
             <p className="px-2 py-6 text-center text-meta text-ink-3">{t("sidebar.no_match")}</p>
           )
         )}
-        {hasOlderClosed && (
-          <div className="px-1 pt-1">
-            <button
-              type="button"
-              data-derived-load-older
-              disabled={closedLoading}
-              onClick={() => void loadOlderClosed(targetManager)}
-              className="flex h-7 w-full items-center justify-center rounded-[7px] px-2 text-submeta font-medium text-accent-ink hover:bg-hover disabled:opacity-50"
-            >
-              {closedLoading ? t("assistant-history.derived_loading_history") : t("assistant-history.derived_load_older")}
-            </button>
-          </div>
-        )}
       </div>
+      {hasOlderClosed && (
+        <div className="shrink-0 px-2.5 pt-1 pb-1.5">
+          {historyError && (
+            <p role="alert" className="px-2 py-1 text-center text-submeta text-red [overflow-wrap:anywhere]">{historyError}</p>
+          )}
+          <button
+            type="button"
+            data-derived-load-older
+            disabled={closedLoading}
+            onClick={loadHistory}
+            className={cx("flex h-7 w-full items-center justify-center rounded-control px-2 text-submeta font-medium text-accent-ink hover:bg-hover disabled:opacity-50", historyError && "touch-hit")}
+          >
+            {closedLoading ? t("assistant-history.derived_loading_history") : historyError ? t("todos.closed_retry") : t("assistant-history.derived_load_older")}
+          </button>
+        </div>
+      )}
       {footerRoute && (
         <a
           href={href(footerRoute)}
