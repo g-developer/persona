@@ -40,3 +40,12 @@ func TestFindOfflineSubagents(t *testing.T) {
 		t.Fatalf("got %v, want [agy-sub]", got)
 	}
 }
+
+func TestMergeMissingSessions(t *testing.T) {
+	base := []proto.Session{{SessionID: "s1", Title: "live"}}
+	extra := []proto.Session{{SessionID: "s1", Title: "dup"}, {SessionID: "s2", Status: proto.StatusOffline}}
+	got := MergeMissingSessions(base, extra)
+	if len(got) != 2 || got[0].Title != "live" || got[1].SessionID != "s2" {
+		t.Fatalf("got %+v, want [s1(live), s2]", got)
+	}
+}

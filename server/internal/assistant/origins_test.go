@@ -531,21 +531,9 @@ func TestBackfillOriginsRollsBackOnSaveError(t *testing.T) {
 	s := withSettings(t, f, New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t)}))
 
 	const assistantDir = "/tmp/persona-assistant-rollback"
-	sub := proto.Session{
-		MachineID: "server",
-		SessionID: "sub-1",
-		Cwd:       assistantDir,
-		Status:    proto.StatusDone,
-	}
+	sub := proto.Session{MachineID: "server", SessionID: "sub-1", Cwd: assistantDir, Status: proto.StatusDone}
 	sub.SetAgentIntroduced(true)
-	real := proto.Session{
-		MachineID: "server",
-		SessionID: "real-1",
-		Title:     "Real Chat",
-		Cwd:       assistantDir,
-		Assistant: true,
-		Status:    proto.StatusDone,
-	}
+	real := proto.Session{MachineID: "server", SessionID: "real-1", Title: "Real Chat", Cwd: assistantDir, Assistant: true, Status: proto.StatusDone}
 
 	seedBackfillUserOrigin(t, ctx, s, true, sub.SessionID)
 
@@ -679,9 +667,15 @@ func TestBackfillPrunesInternalSubagentNotice(t *testing.T) {
 			t.Fatalf("backfillOrigins(%v): %v", redo, err)
 		}
 	}
-	for _, tc := range []struct{ id, want string }{{"agy-live", ""}, {"agy-sub", ""}, {"agy-user", OriginUser}} {
+	for _, tc := range []struct{ id, want string }{{"agy-live", OriginSubagent}, {"agy-sub", OriginSubagent}, {"agy-user", OriginUser}} {
 		if got, _ := originOf(f, tc.id); got != tc.want {
 			t.Fatalf("%s origin = %q, want %q", tc.id, got, tc.want)
 		}
+	}
+	views, _, _, _ := s.seedBookSessionViews(ctx, s.settings(ctx))
+	s.fleet.rep.sessions = map[string]SessionView{"agy-live": *views["agy-live"]}
+	decorated := s.decorateInventory("server", []proto.Session{{MachineID: "server", SessionID: "agy-live", Assistant: true, LogicalPlaceholder: true, Status: proto.StatusDone}}, true)
+	if len(decorated) != 1 || !decorated[0].IsSubagent || !decorated[0].IsAgentIntroduced() || decorated[0].Origin != "" {
+		t.Fatalf("decorated live subagent = %+v, want hidden subagent", decorated)
 	}
 }

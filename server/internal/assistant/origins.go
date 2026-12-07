@@ -45,7 +45,8 @@ const (
 	OriginWeeklyReview = "weekly_review"
 	// OriginAside is a read-only side chat opened beside another assistant conversation (aside.go,
 	// docs/assistant/assistant.md "Side chats"); origin_ref is that conversation's public id.
-	OriginAside = "aside"
+	OriginAside    = "aside"
+	OriginSubagent = "subagent" // internal runtime subagent trajectory hidden from conversation lists
 )
 
 // Who noted an origin: the start itself, or the backfill (which a redo may judge again).
@@ -460,21 +461,21 @@ func (s *Service) backfillOrigins(ctx context.Context, machine string, list []pr
 	for _, c := range todo {
 		by, _ := s.titleOf(c.SessionID)
 		origin, ref := guessOrigin(c.SessionID, c.Title, by, ev)
-		subagent := false
 		if origin == OriginUser && c.SessionID != main && (hubStarted(by) || (by == "" && strings.TrimSpace(c.Title) == "")) {
 			first, isSub, ok := s.firstMessage(ctx, firstNonEmpty(c.MachineID, machine), c.SessionID)
 			if !ok {
 				continue
 			}
-			subagent = isSub
-			if first != "" {
+			if isSub {
+				origin, ref = OriginSubagent, ""
+			} else if first != "" {
 				origin, ref = guessOrigin(c.SessionID, first, by, ev)
 			}
 		}
 		if c.SessionID == main {
-			origin, ref, subagent = OriginUser, "", false
+			origin, ref = OriginUser, ""
 		}
-		guesses = append(guesses, originGuess{c, origin, ref, subagent})
+		guesses = append(guesses, originGuess{c, origin, ref})
 	}
 	offlineSubagents := conversationhistory.FindOfflineSubagents(ctx, main, offlineTodo,
 		func(id string) bool { by, _ := s.titleOf(id); return by != "" },
@@ -498,30 +499,23 @@ func (s *Service) backfillOrigins(ctx context.Context, machine string, list []pr
 		if prevOrigin != nil && (prevOrigin.By != originByBackfill || !redo) {
 			continue
 		}
-		if g.subagent {
-			if prevOrigin != nil {
-				delete(b.m, id)
-				changed = true
-			}
-			continue
-		}
 		if prevOrigin != nil && (prevOrigin.Origin == g.origin && prevOrigin.Ref == g.ref || g.origin == OriginUser) {
 			continue
 		}
 		b.m[id] = &convOrigin{MachineID: firstNonEmpty(g.c.MachineID, machine), Origin: g.origin, Ref: g.ref, By: originByBackfill, At: now}
-		res.Filled[g.origin]++
+		if g.origin != OriginSubagent {
+			res.Filled[g.origin]++
+		}
 		changed = true
 	}
 	for _, id := range offlineSubagents {
-		prevOrigin, hadOrigin := b.m[id]
-		if !hadOrigin || prevOrigin.By != originByBackfill || prevOrigin.Origin != OriginUser {
-			continue
+		if prev, ok := b.m[id]; ok && prev.By == originByBackfill && prev.Origin == OriginUser {
+			prevChecked, hadChecked := b.checked[id]
+			undos = append(undos, originUndo{id: id, hadOrigin: true, origin: prev, hadChecked: hadChecked, checked: prevChecked})
+			b.m[id] = &convOrigin{MachineID: firstNonEmpty(prev.MachineID, machine), Origin: OriginSubagent, By: originByBackfill, At: now}
+			b.checked[id] = true
+			changed = true
 		}
-		prevChecked, hadChecked := b.checked[id]
-		undos = append(undos, originUndo{id: id, hadOrigin: true, origin: prevOrigin, hadChecked: hadChecked, checked: prevChecked})
-		delete(b.m, id)
-		b.checked[id] = true
-		changed = true
 	}
 	var err error
 	if changed {
@@ -530,21 +524,17 @@ func (s *Service) backfillOrigins(ctx context.Context, machine string, list []pr
 		}
 	}
 	b.mu.Unlock()
-	if err != nil {
-		return res, err
-	}
-	if changed {
+	if err == nil && changed {
 		s.backfillInboxTitles(inboxTitles(guesses, ev))
 		s.logf("conversation origins: backfilled %d on %s %v", res.Checked, machine, res.Filled)
 		s.publish(ctx)
 	}
-	return res, nil
+	return res, err
 }
 
 type originGuess struct {
 	c           proto.Session
 	origin, ref string
-	subagent    bool
 }
 
 type inboxTitle struct {
@@ -680,6 +670,11 @@ func (s *Service) originRoutes() {
 		if err != nil {
 			apierr.Call(w, err)
 			return
+		}
+		if in.Redo && s.fleetOn() {
+			if fm, ok := s.fleetMachine(machine); ok {
+				list = conversationhistory.MergeMissingSessions(list, s.assistantSessions(ctx, fm))
+			}
 		}
 		res, err := s.backfillOrigins(ctx, machine, list, in.Redo)
 		if err != nil {

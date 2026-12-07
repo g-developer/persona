@@ -52,3 +52,27 @@ func FindOfflineSubagents(
 	}
 	return out
 }
+
+// MergeMissingSessions appends sessions from extra whose SessionID is absent from base.
+func MergeMissingSessions(base, extra []proto.Session) []proto.Session {
+	if len(extra) == 0 {
+		return base
+	}
+	seen := make(map[string]struct{}, len(base))
+	for _, s := range base {
+		if s.SessionID != "" {
+			seen[s.SessionID] = struct{}{}
+		}
+	}
+	out := append([]proto.Session(nil), base...)
+	for _, s := range extra {
+		if s.SessionID == "" {
+			continue
+		}
+		if _, ok := seen[s.SessionID]; !ok {
+			seen[s.SessionID] = struct{}{}
+			out = append(out, s)
+		}
+	}
+	return out
+}
