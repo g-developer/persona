@@ -330,3 +330,22 @@ POST /api/v1/review-shares/{id}/comments
 POST /api/v1/review-shares/{id}/digest
 POST /api/v1/review-shares/{id}/invites
 POST /api/v1/review-shares/{id}/seen
+# Web publishing: center Hub owns static site storage, separate-origin serving, human-only management, and admin kill switches.
+GET /api/v1/artifacts/config
+GET /api/v1/artifacts
+GET /api/v1/artifact-drafts
+POST /api/v1/artifact-drafts
+GET /api/v1/artifact-drafts/{draft_id}
+POST /api/v1/artifact-drafts/{draft_id}/publish
+POST /api/v1/artifact-drafts/{draft_id}/decline
+GET /api/v1/artifacts/{id}
+GET /api/v1/artifacts/{id}/link
+GET /api/v1/artifacts/{id}/versions
+POST /api/v1/artifacts/{id}/restore
+PATCH /api/v1/artifacts/{id}
+DELETE /api/v1/artifacts/{id}
+POST /api/v1/artifacts/{id}/republish
+POST /api/v1/artifacts/{id}/preview-token
+GET /api/v1/admin/artifacts
+PUT /api/v1/admin/artifacts/pause
+POST /api/v1/admin/artifacts/{id}/revoke
