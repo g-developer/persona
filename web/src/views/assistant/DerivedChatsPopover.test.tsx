@@ -3,7 +3,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../i18n";
-import { applyCompleteSessions, reset, updateTodoCache } from "../../lib/store";
+import { loadOlderClosed } from "../../features/todos/closed-history";
+import { applyCompleteSessions, refreshTodos, reset, updateTodoCache } from "../../lib/store";
 import type { Todo } from "../../lib/todos";
 import type { Session } from "../../lib/types";
 import { DerivedChatsPopover } from "./DerivedChatsPopover";
@@ -226,5 +227,68 @@ describe("DerivedChatsPopover", () => {
     expect(dialog()?.textContent).toContain("Archived to-do");
     expect(dialog()?.querySelector('[role="alert"]')).toBeNull();
     expect(api.mock.calls.map(([path]) => path)).toEqual([olderPage, olderPage]);
+  });
+
+  it("shows only the target manager's history error when there is already derived work", async () => {
+    const first = conversation("first");
+    const second = { ...conversation("second"), manager: "manager-b" };
+    updateTodoCache(() => ({
+      todos: [historicalTodo(first), { ...historicalTodo(second), id: "older-todo-b", manager: second.manager }],
+      closedCursors: { ...closedCursor, [second.manager]: { has_more: true, next_cursor: "b-closed-1" } },
+    }));
+    api.mockRejectedValueOnce(new Error(failure));
+
+    await loadOlderClosed(first.manager);
+    await render(first);
+    expect(dialog()?.querySelector('[role="alert"]')?.textContent).toBe(failure);
+
+    await render(second);
+    expect(dialog()?.querySelector('[role="alert"]')).toBeNull();
+    expect(historyButton()?.textContent).toBe(t("assistant-history.derived_load_older"));
+    expect(api.mock.calls.map(([path]) => path)).toEqual([olderPage]);
+  });
+
+  it("keeps a failed opening at the same cursor across a full refresh until Retry is clicked", async () => {
+    const conv = conversation("empty");
+    updateTodoCache(() => ({ closedCursors: closedCursor }));
+    api.mockRejectedValueOnce(new Error(failure));
+    api.mockResolvedValueOnce({ todos: [], closed_cursors: closedCursor });
+    api.mockResolvedValueOnce({ todos: [historicalTodo(conv)], has_more: false });
+
+    await render(conv);
+    expect(dialog()?.querySelector('[role="alert"]')?.textContent).toBe(failure);
+
+    await act(async () => refreshTodos());
+
+    expect(api.mock.calls.map(([path]) => path)).toEqual([olderPage, "/todos"]);
+    expect(historyButton()?.textContent).toBe(t("todos.closed_retry"));
+
+    await act(async () => historyButton()?.click());
+    expect(api.mock.calls.map(([path]) => path)).toEqual([olderPage, "/todos", olderPage]);
+    expect(dialog()?.querySelector('[role="alert"]')).toBeNull();
+    await act(async () => dialog()?.querySelector<HTMLButtonElement>("[data-derived-show-all]")?.click());
+    expect(dialog()?.textContent).toContain("Archived to-do");
+  });
+
+  it("resumes auto-paging after another history load advances the target manager's cursor", async () => {
+    const conv = conversation("empty");
+    updateTodoCache(() => ({ closedCursors: closedCursor }));
+    api.mockRejectedValueOnce(new Error(failure));
+    api.mockResolvedValueOnce({
+      todos: [historicalTodo(conversation("unrelated"))],
+      next_cursor: "closed-2",
+      has_more: true,
+    });
+    api.mockResolvedValueOnce({ todos: [{ ...historicalTodo(conv), id: "related-todo" }], has_more: false });
+
+    await render(conv);
+    expect(api.mock.calls.map(([path]) => path)).toEqual([olderPage]);
+
+    await act(async () => loadOlderClosed(conv.manager));
+
+    expect(api.mock.calls.map(([path]) => path)).toEqual([olderPage, olderPage, "/todos?limit=50&cursor=closed-2&fields=list"]);
+    expect(dialog()?.querySelector('[role="alert"]')).toBeNull();
+    await act(async () => dialog()?.querySelector<HTMLButtonElement>("[data-derived-show-all]")?.click());
+    expect(dialog()?.querySelector('[data-derived-todo="related-todo"]')).not.toBeNull();
   });
 });

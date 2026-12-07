@@ -2,11 +2,12 @@
 // or dispatched task row, mirroring AllChatsPopover beside Main Chat while keeping the selected view open.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { loadOlderClosed } from "../../features/todos/closed-history";
+import { closedHistoryError, loadOlderClosed } from "../../features/todos/closed-history";
 import { t } from "../../i18n";
 import { conversationPage, spacePage } from "../../lib/conversation-page";
 import { conversationTitle } from "../../lib/conversations";
 import { shortTime } from "../../lib/format";
+import { defaultManager } from "../../lib/manager-choice";
 import { machineWithHub } from "../../lib/mesh";
 import { href, navigate, type Route } from "../../lib/router";
 import {
@@ -28,7 +29,6 @@ import { StatusMark } from "../../ui/StatusMark";
 const WIDTH = 340;
 const GAP = 6;
 const AUTO_HISTORY_PAGES = 8;
-const EMPTY_CURSORS: Record<string, { has_more?: boolean; next_cursor?: string }> = {};
 
 export type DerivedPopoverTarget =
   | { kind: "conversation"; conversation: Session }
@@ -78,17 +78,14 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
   const todos = useStore((s) => s.todos);
   const machines = useStore((s) => s.machines);
   const assistant = useStore((s) => s.assistant);
-  const closedCursors = useStore((s) => s.closedCursors) ?? EMPTY_CURSORS;
-  const closedLoading = useStore((s) => s.closedLoading) ?? false;
-  const closedError = useStore((s) => s.closedError) ?? null;
   const historyPaging = useRef({ autoPages: 0, attempted: false });
   const isConversation = target.kind === "conversation";
-  const targetManager = isConversation ? target.conversation.manager : undefined;
-  const hasOlderClosed = useMemo(
-    () => isConversation && Object.entries(closedCursors).some(([id, cur]) => (!targetManager || id === targetManager) && Boolean(cur?.has_more && cur?.next_cursor)),
-    [isConversation, closedCursors, targetManager],
-  );
-  const historyError = hasOlderClosed && !closedLoading ? closedError : null;
+  const targetManager = isConversation ? target.conversation.manager || defaultManager() : undefined;
+  const closedCursor = useStore((s) => targetManager ? s.closedCursors[targetManager] : undefined);
+  const closedLoading = useStore((s) => s.closedLoading);
+  const historyError = useStore((s) => targetManager ? closedHistoryError(s, targetManager) : null);
+  const nextCursor = closedCursor?.has_more ? closedCursor.next_cursor : "";
+  const hasOlderClosed = Boolean(nextCursor);
   const targetKey = isConversation ? `c:${target.conversation.session_id}` : `t:${target.key}`;
   const headerTitle = isConversation ? conversationTitle(target.conversation) : target.title;
 
@@ -182,6 +179,7 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
   }, [open, anchor, targetKey]);
 
   const loadHistory = useCallback(() => {
+    if (!targetManager) return;
     historyPaging.current.attempted = true;
     void loadOlderClosed(targetManager);
   }, [targetManager]);
@@ -191,13 +189,13 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
   }, [open, targetKey, targetManager]);
 
   useEffect(() => {
-    if (!open || !hasOlderClosed || closedLoading || hasDerived) return;
+    if (!open || !nextCursor || closedLoading || hasDerived) return;
     const paging = historyPaging.current;
-    // A new opening gets a fresh attempt. A failure after that waits for an explicit retry.
-    if ((closedError && paging.attempted) || paging.autoPages >= AUTO_HISTORY_PAGES) return;
+    // A new opening gets a fresh attempt. A failure at the current cursor waits for a retry.
+    if ((historyError && paging.attempted) || paging.autoPages >= AUTO_HISTORY_PAGES) return;
     paging.autoPages += 1;
     loadHistory();
-  }, [open, targetKey, hasOlderClosed, closedCursors, closedLoading, closedError, hasDerived, loadHistory]);
+  }, [open, targetKey, nextCursor, closedLoading, historyError, hasDerived, loadHistory]);
 
   const positioned = place !== null;
   useLayoutEffect(() => {
