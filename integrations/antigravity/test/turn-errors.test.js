@@ -646,6 +646,21 @@ test('only agy\'s one-line streamed error shape reads as an error', () => {
     },
   }, 3)
   assert.equal(digitStringReset?.turn_error?.turn_error_resets_at, numericFallbackReset?.turn_error?.turn_error_resets_at)
+  const outOfRangeReset = nativeErrorStep({
+    type: 'CORTEX_STEP_TYPE_ERROR_MESSAGE',
+    metadata: { createdAt: 1e20 },
+    errorMessage: {
+      error: {
+        userErrorMessage: '⚠ Individual quota reached. Resets in 44m9s.',
+        errorCode: 429,
+      },
+    },
+  }, 4)
+  assert.deepEqual(outOfRangeReset?.turn_error, {
+    turn_error: '⚠ Individual quota reached. Resets in 44m9s.',
+    turn_error_kind: 'usage_limit',
+    turn_error_code: 'rate_limited',
+  })
 })
 
 test('an API error agy streams as text is the turn error, settles idle and stays in history', async (t) => {
