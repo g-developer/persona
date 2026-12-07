@@ -210,7 +210,7 @@
   },
   {
     "name": "schedule_followup",
-    "description": "Wake later with `prompt` (`new_conversation: true` opens own chat); reset hops \u003c=1/10m. `at`: RFC3339/30m/2h/1d. Repeat: `every` (5m-7d, once, no chain) or 5-field `cron` in user zone (\u003e=5m; @hourly/@daily/@weekly/@monthly/@yearly; 0/7=Sun, day OR; check next runs). `until`: no bare clock.\n\nInherits Main launcher/model/effort (override needs own chat), keeps permission mode. `fresh_each_run: true` uses new chat + state note per run.\n\nRecurring supervised to-do: pass `todo_id` (omit=keep, \"\"=clear; one-off refuses). Run 2+ progress: new Agent answers/tool calls (not waits/repeats), criterion changes, reports; long stalls ask Change approach/Keep waiting even with `push: asked`; `stall_policy: keep_waiting` holds ask+signal while `waiting_kind` is `external`, \u003c=72h. Recurring (`every`/`cron`/promote one-off) runs directly only if owner explicitly asked this turn (`user_requested: true`, server-verified); else phone confirmation card (75s wait, stays pending). One-offs need no card.",
+    "description": "Wake yourself later with `prompt`; `new_conversation: true` uses its own chat. Wakes reset message hops \u003c=1/10m. `at`: RFC3339 or 30m/2h/1d. For repeats set `every` (5m-7d) once (never chain) or 5-field `cron` in user's zone (\u003e=5m; @hourly/@daily/@weekly/@monthly/@yearly; 0/7=Sun, day OR; check next runs). `until` cannot be a bare clock time.\n\nInherits Main launcher/model/effort; overrides need own chat; permission mode stays user's. `fresh_each_run: true` starts a new chat each run with state note.\n\nFor recurring work on a supervised to-do, pass `todo_id` (don't guess; omit keeps, \"\" clears; one-shots refuse). From run 2, progress is new Agent answers/tool calls (not waits/repeats), criterion changes or reports; long stalls ask Change approach / Keep waiting even with `push: asked`; `stall_policy: keep_waiting` holds that ask (no signal either) only while the to-do's `waiting_kind` is `external` (quota queue, stock, remote build), up to 72h. Recurring paths (`every`, `cron`, promoting a one-off, or editing a repeating task) run directly only when owner explicitly asked this turn (`user_requested: true`, server-verified); inferred, unattended, or cross-turn calls show a phone confirmation card (75s wait, card stays pending). One-offs need no card.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -226,40 +226,41 @@
             "ask",
             "keep_waiting"
           ],
-          "description": "needs todo_id; omit=keep, new todo_id resets"
+          "description": "needs todo_id; ask (default) or keep_waiting; omit keeps; a new todo_id resets"
         },
         "fresh_each_run": {
           "type": "boolean"
         },
         "user_requested": {
           "type": "boolean",
-          "description": "owner asked this turn; server-verified"
+          "description": "true only when owner explicitly asked this turn; server-verified"
         },
         "at": {
           "type": "string",
-          "description": "when; with every: first run"
+          "description": "when; with every, first run (default: one interval)"
         },
         "every": {
           "type": "string",
-          "description": "interval e.g. 30m"
+          "description": "repeat interval, e.g. 30m"
         },
         "cron": {
           "type": "string",
-          "description": "5-field cron e.g. */30 9-18 * * 1-5"
+          "description": "5-field cron, e.g. */30 9-18 * * 1-5"
         },
         "prompt": {
-          "type": "string"
+          "type": "string",
+          "description": "self-contained instructions"
         },
         "title": {
           "type": "string",
-          "description": "app label"
+          "description": "short app label"
         },
         "new_conversation": {
           "type": "boolean"
         },
         "wake_on": {
           "type": "object",
-          "description": "one-off: wake on reply, else at",
+          "description": "one-off: wake on chat reply, else at `at`",
           "required": [
             "source",
             "chat"
@@ -268,6 +269,7 @@
             "source": {
               "type": "string",
               "enum": [
+                "lark",
                 "larkx",
                 "larkcli"
               ]
@@ -277,14 +279,14 @@
             },
             "thread": {
               "type": "string",
-              "description": "larkcli topic"
+              "description": "larkcli topic id"
             },
             "from": {
               "type": "array",
               "items": {
                 "type": "string"
               },
-              "description": "user ids/names (group req)"
+              "description": "user ids/names; required in groups"
             }
           }
         },
@@ -294,7 +296,7 @@
             "every",
             "asked"
           ],
-          "description": "asked (new repeat default)=notify_user only; every (new one-off default)=each run; omit=keep"
+          "description": "asked (default for new recurring tasks): notify_user only (watches); every (default for new one-shots): push every run (pass explicitly for briefings). Omit keeps"
         },
         "inbox": {
           "type": "string",
@@ -303,7 +305,7 @@
             "worthy",
             "every"
           ],
-          "description": "off (default), worthy (inbox_post), every; omit=keep"
+          "description": "Inbox rows if asked: off (default), worthy (inbox_post), every. Omit keeps"
         },
         "inbox_source": {
           "type": "string",
@@ -319,19 +321,19 @@
             "string",
             "null"
           ],
-          "description": "end (RFC3339/30m/2h/1d); null=clear; one-off ignores"
+          "description": "end time (RFC3339 or 30m/2h/1d); null clears, omit keeps; one-off ignores"
         },
         "tier": {
           "type": "string",
-          "description": "replaces launcher/model/effort"
+          "description": "own chat profile tier; replaces launcher/model/effort"
         },
         "launcher": {
           "type": "string",
-          "description": "own; \"\"=Main, omit=keep"
+          "description": "own launcher; empty=Main, omit keeps"
         },
         "model": {
           "type": "string",
-          "description": "\"\"=default, omit=keep"
+          "description": "model id; empty=default, omit keeps"
         },
         "effort": {
           "type": "string",
@@ -342,7 +344,7 @@
             "xhigh",
             "max"
           ],
-          "description": "\"\"=clear, omit=keep"
+          "description": "thinking effort; empty clears, omit keeps"
         }
       }
     }
@@ -2167,7 +2169,7 @@
   },
   {
     "name": "persona_settings",
-    "description": "Read/change Persona settings (inbox, 关于我, launcher, mail, exclusions, extensions). `list` shows keys; `get` reads one; `set`/`add`/`remove` ask phone approval (secrets entered there, never in chat). Batch multiple managed changes (including `tasks.trust` adds/removes) via `changes` (or `action: \"batch\"`) in one atomic card; omit single-item fields. Change only what was asked.\n\nModel groups (`model_config.{kb,inbox.triage,agent.delegate,translate}`): `get` returns binding, revision, `purpose.provider_ids`; `set`/`test` take a listed provider ID (provider change clears model/effort/permission mode; `test` checks connectivity only).\n\n`assistant.standing_authorizations`: main chat only, current revision, phone approval. Fields: `machine_id`, absolute `directory`, `actions` (merge, push, deploy-test, deploy-production, send, delete, spend), `conditions`, exact `quote`, `source`, `reversible`. Keep unchanged grants by ID; replace via remove+add without ID. Never invent quotes/expand scope; auto-answers need verifiable conditions. Revoke in Settings; never auto-approve tool permissions.",
+    "description": "Read/change Persona settings (inbox, 关于我, launcher, mail, exclusions, extensions). `list` shows keys; `get` reads one; `set`/`add`/`remove` ask phone approval (secrets there, never in chat). Batch changes (incl. `tasks.trust`) via `changes`/`batch` in one card (omit single-item fields); for `model_led`, `get` `assistant.model_led_bundle` first. Change only what was asked.\n\nModel groups (`model_config.{kb,inbox.triage,agent.delegate,translate}`): `get` returns binding, revision, `purpose.provider_ids`; `set`/`test` take a listed provider ID (provider change clears model/effort/permission mode; `test` checks connectivity only).\n\n`assistant.standing_authorizations`: main chat only, current revision, phone approval. Fields: `machine_id`, absolute `directory`, `actions` (merge, push, deploy-test, deploy-production, send, delete, spend), `conditions`, exact `quote`, `source`, `reversible`. Keep unchanged grants by ID; replace via remove+add without ID. Never invent quotes/expand scope; auto-answers need verifiable conditions. Revoke in Settings; never auto-approve tool permissions.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -3646,12 +3648,17 @@
           "items": {
             "type": "object",
             "required": [
-              "criterion",
               "met"
             ],
             "properties": {
               "criterion": {
-                "type": "string"
+                "type": "string",
+                "description": "Exact text or unique prefix ending in … or ..."
+              },
+              "index": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "1-based done_when index"
               },
               "met": {
                 "type": "boolean"
@@ -3663,7 +3670,6 @@
               "artifacts": {
                 "type": "array",
                 "maxItems": 8,
-                "description": "artifacts",
                 "items": {
                   "type": "object",
                   "required": [
@@ -3797,8 +3803,7 @@
             ],
             "properties": {
               "label": {
-                "type": "string",
-                "description": "label"
+                "type": "string"
               },
               "leads_to": {
                 "type": "string",
@@ -3873,8 +3878,7 @@
         },
         "deferred_scope": {
           "type": "string",
-          "maxLength": 600,
-          "description": "deferred scope"
+          "maxLength": 600
         },
         "follow_up_todo_id": {
           "type": "string",
@@ -3901,13 +3905,11 @@
                 "external_event",
                 "date",
                 "watch"
-              ],
-              "description": "wait kind"
+              ]
             },
             "target": {
               "type": "string",
-              "maxLength": 200,
-              "description": "wait target"
+              "maxLength": 200
             },
             "wake": {
               "type": "string",
@@ -3924,8 +3926,7 @@
             },
             "url": {
               "type": "string",
-              "maxLength": 2000,
-              "description": "URL"
+              "maxLength": 2000
             },
             "interaction_id": {
               "type": "string",
@@ -4075,6 +4076,7 @@
                 "source": {
                   "type": "string",
                   "enum": [
+                    "lark",
                     "larkx",
                     "larkcli"
                   ]
@@ -4092,7 +4094,7 @@
                   }
                 }
               },
-              "description": "someone_else: auto-wake on chat reply (from req in groups)"
+              "description": "someone_else: wake on reply (from req in groups)"
             },
             "reply": {
               "type": "object",

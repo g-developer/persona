@@ -1,8 +1,8 @@
-Wake later with `prompt` (`new_conversation: true` opens own chat); reset hops <=1/10m. `at`: RFC3339/30m/2h/1d. Repeat: `every` (5m-7d, once, no chain) or 5-field `cron` in user zone (>=5m; @hourly/@daily/@weekly/@monthly/@yearly; 0/7=Sun, day OR; check next runs). `until`: no bare clock.
+Wake yourself later with `prompt`; `new_conversation: true` uses its own chat. Wakes reset message hops <=1/10m. `at`: RFC3339 or 30m/2h/1d. For repeats set `every` (5m-7d) once (never chain) or 5-field `cron` in user's zone (>=5m; @hourly/@daily/@weekly/@monthly/@yearly; 0/7=Sun, day OR; check next runs). `until` cannot be a bare clock time.
 
-Inherits Main launcher/model/effort (override needs own chat), keeps permission mode. `fresh_each_run: true` uses new chat + state note per run.
+Inherits Main launcher/model/effort; overrides need own chat; permission mode stays user's. `fresh_each_run: true` starts a new chat each run with state note.
 
-Recurring supervised to-do: pass `todo_id` (omit=keep, ""=clear; one-off refuses). Run 2+ progress: new Agent answers/tool calls (not waits/repeats), criterion changes, reports; long stalls ask Change approach/Keep waiting even with `push: asked`; `stall_policy: keep_waiting` holds ask+signal while `waiting_kind` is `external`, <=72h. Recurring (`every`/`cron`/promote one-off) runs directly only if owner explicitly asked this turn (`user_requested: true`, server-verified); else phone confirmation card (75s wait, stays pending). One-offs need no card.{{template "shared/mcp_language" .}}
+For recurring work on a supervised to-do, pass `todo_id` (don't guess; omit keeps, "" clears; one-shots refuse). From run 2, progress is new Agent answers/tool calls (not waits/repeats), criterion changes or reports; long stalls ask Change approach / Keep waiting even with `push: asked`; `stall_policy: keep_waiting` holds that ask (no signal either) only while the to-do's `waiting_kind` is `external` (quota queue, stock, remote build), up to 72h. Recurring paths (`every`, `cron`, promoting a one-off, or editing a repeating task) run directly only when owner explicitly asked this turn (`user_requested: true`, server-verified); inferred, unattended, or cross-turn calls show a phone confirmation card (75s wait, card stays pending). One-offs need no card.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -13,57 +13,58 @@ Recurring supervised to-do: pass `todo_id` (omit=keep, ""=clear; one-off refuses
     "stall_policy": {
       "type": "string",
       "enum": ["ask", "keep_waiting"],
-      "description": "needs todo_id; omit=keep, new todo_id resets"
+      "description": "needs todo_id; ask (default) or keep_waiting; omit keeps; a new todo_id resets"
     },
     "fresh_each_run": { "type": "boolean" },
     "user_requested": {
       "type": "boolean",
-      "description": "owner asked this turn; server-verified"
+      "description": "true only when owner explicitly asked this turn; server-verified"
     },
     "at": {
       "type": "string",
-      "description": "when; with every: first run"
+      "description": "when; with every, first run (default: one interval)"
     },
     "every": {
       "type": "string",
-      "description": "interval e.g. 30m"
+      "description": "repeat interval, e.g. 30m"
     },
     "cron": {
       "type": "string",
-      "description": "5-field cron e.g. */30 9-18 * * 1-5"
+      "description": "5-field cron, e.g. */30 9-18 * * 1-5"
     },
     "prompt": {
-      "type": "string"
+      "type": "string",
+      "description": "self-contained instructions"
     },
     "title": {
       "type": "string",
-      "description": "app label"
+      "description": "short app label"
     },
     "new_conversation": { "type": "boolean" },
     "wake_on": {
       "type": "object",
-      "description": "one-off: wake on reply, else at",
+      "description": "one-off: wake on chat reply, else at `at`",
       "required": ["source", "chat"],
       "properties": {
-        "source": { "type": "string", "enum": ["larkx", "larkcli"] },
+        "source": { "type": "string", "enum": ["lark", "larkx", "larkcli"] },
         "chat": { "type": "string" },
-        "thread": { "type": "string", "description": "larkcli topic" },
+        "thread": { "type": "string", "description": "larkcli topic id" },
         "from": {
           "type": "array",
           "items": { "type": "string" },
-          "description": "user ids/names (group req)"
+          "description": "user ids/names; required in groups"
         }
       }
     },
     "push": {
       "type": "string",
       "enum": ["every", "asked"],
-      "description": "asked (new repeat default)=notify_user only; every (new one-off default)=each run; omit=keep"
+      "description": "asked (default for new recurring tasks): notify_user only (watches); every (default for new one-shots): push every run (pass explicitly for briefings). Omit keeps"
     },
     "inbox": {
       "type": "string",
       "enum": ["off", "worthy", "every"],
-      "description": "off (default), worthy (inbox_post), every; omit=keep"
+      "description": "Inbox rows if asked: off (default), worthy (inbox_post), every. Omit keeps"
     },
     "inbox_source": {
       "type": "string",
@@ -76,21 +77,21 @@ Recurring supervised to-do: pass `todo_id` (omit=keep, ""=clear; one-off refuses
     },
     "until": {
       "type": ["string", "null"],
-      "description": "end (RFC3339/30m/2h/1d); null=clear; one-off ignores"
+      "description": "end time (RFC3339 or 30m/2h/1d); null clears, omit keeps; one-off ignores"
     },
-    "tier": { "type": "string", "description": "replaces launcher/model/effort" },
+    "tier": { "type": "string", "description": "own chat profile tier; replaces launcher/model/effort" },
     "launcher": {
       "type": "string",
-      "description": "own; \"\"=Main, omit=keep"
+      "description": "own launcher; empty=Main, omit keeps"
     },
     "model": {
       "type": "string",
-      "description": "\"\"=default, omit=keep"
+      "description": "model id; empty=default, omit keeps"
     },
     "effort": {
       "type": "string",
       "enum": ["low", "medium", "high", "xhigh", "max"],
-      "description": "\"\"=clear, omit=keep"
+      "description": "thinking effort; empty clears, omit keeps"
     }
   }
 }
