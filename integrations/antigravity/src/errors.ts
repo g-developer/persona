@@ -3,6 +3,9 @@ const INTERRUPTED_ERROR_RE = /^(?:api error:\s*)?the stream was interrupted\.?(?
 const STEP_DESYNC_RE =
   /^agent executor error: expected (?:pending )?tool step at index \d+, got (?:status CORTEX_STEP_STATUS_[A-Z_]+|CORTEX_STEP_TYPE_[A-Z_]+)$/;
 const STREAMED_ERROR_RE = /^⚠ ([A-Z][A-Z_]* \(code (\d{3})\): [^\n]+)$/;
+const STREAMED_INDIVIDUAL_QUOTA_RE = /^⚠ (Individual quota reached\b[^\n]+)$/i;
+const INDIVIDUAL_QUOTA_TEXT_RE = /^(?:⚠\s*)?Individual quota reached\b/i;
+const QUOTA_RESET_IN_RE = /\bresets in (?:([0-9]+(?:\.[0-9]+)?)h)?(?:([0-9]+(?:\.[0-9]+)?)m)?(?:([0-9]+(?:\.[0-9]+)?)s)?\b/i;
 const CANCELLED_STATUSES = ["CORTEX_STEP_STATUS_CANCELLED", "CORTEX_STEP_STATUS_CANCELED"] as const;
 const AUTH_REQUIRED_RE = /\bauth(?:entication)?[ _-]required\b/i;
 
@@ -98,6 +101,17 @@ function applyHttpErrorClassification(
   }
 }
 
+function quotaResetFromText(text: string, createdAt: unknown): string | undefined {
+  const baseMs = typeof createdAt === "string" || typeof createdAt === "number" ? Date.parse(String(createdAt)) : NaN;
+  if (!Number.isFinite(baseMs)) return undefined;
+  const m = QUOTA_RESET_IN_RE.exec(text);
+  if (!m || (!m[1] && !m[2] && !m[3])) return undefined;
+  const ms =
+    (Number(m[1] ?? 0) * 3600 + Number(m[2] ?? 0) * 60 + Number(m[3] ?? 0)) * 1000;
+  if (!Number.isFinite(ms) || ms <= 0 || ms > 8 * 24 * 3600 * 1000) return undefined;
+  return new Date(baseMs + Math.round(ms)).toISOString();
+}
+
 function nativeErrorStep(
   step: NativeErrorStepInput | null | undefined,
   stepIndex: number,
@@ -136,6 +150,13 @@ function nativeErrorStep(
   if (typeof quotaReset === "string" && Number.isFinite(Date.parse(quotaReset))) {
     turnError.turn_error_kind = "usage_limit";
     turnError.turn_error_resets_at = new Date(quotaReset).toISOString();
+  } else if (INDIVIDUAL_QUOTA_TEXT_RE.test(turnError.turn_error)) {
+    turnError.turn_error_kind = "usage_limit";
+    turnError.turn_error_code = "rate_limited";
+    const inferredReset = quotaResetFromText(turnError.turn_error, step.metadata?.createdAt);
+    if (inferredReset) {
+      turnError.turn_error_resets_at = inferredReset;
+    }
   }
   applyHttpErrorClassification(turnError, Number(err.errorCode), detailEntries);
   if (recoverOpts?.recover && STEP_DESYNC_RE.test(turnError.turn_error)) {
@@ -156,11 +177,22 @@ function nativeErrorStep(
 }
 
 function streamedErrorInfo(text: unknown): TurnErrorInfo | null {
-  const match = typeof text === "string" ? STREAMED_ERROR_RE.exec(text.trim()) : null;
-  if (!match?.[1]) return null;
-  const turnError: TurnErrorInfo = { turn_error: match[1] };
-  applyHttpErrorClassification(turnError, Number(match[2]));
-  return turnError;
+  const trimmed = typeof text === "string" ? text.trim() : "";
+  const match = trimmed ? STREAMED_ERROR_RE.exec(trimmed) : null;
+  if (match?.[1]) {
+    const turnError: TurnErrorInfo = { turn_error: match[1] };
+    applyHttpErrorClassification(turnError, Number(match[2]));
+    return turnError;
+  }
+  const quotaMatch = trimmed ? STREAMED_INDIVIDUAL_QUOTA_RE.exec(trimmed) : null;
+  if (quotaMatch?.[1]) {
+    return {
+      turn_error: quotaMatch[1].trim(),
+      turn_error_kind: "usage_limit",
+      turn_error_code: "rate_limited",
+    };
+  }
+  return null;
 }
 
 // Inspect only protocol error discriminators; never copy provider payloads into recovery errors.
