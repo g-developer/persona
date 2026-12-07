@@ -11,28 +11,26 @@ import (
 
 // ---- the snapshot's parts the lists show ----
 
-// seedFleetSessionViews populates r.sessions with titles, origins, archive marks, tags, and model picks before the
-// first full publish snapshot finishes so early /api/v1/assistant and /api/v1/sessions reads never serve raw
-// undecorated rows after startup.
+// seedFleetSessionViews seeds r.sessions from durable store metadata before the first full publish finishes.
 func (s *Service) seedFleetSessionViews(ctx context.Context) {
 	if !s.fleetOn() {
 		return
 	}
 	r := &s.fleet.rep
 	r.mu.RLock()
-	ready := r.got || len(r.sessions) > 0
+	ready := r.got || r.seedComplete
 	r.mu.RUnlock()
 	if ready {
 		return
 	}
-	views, _, _, _ := s.seedBookSessionViews(ctx, s.settings(ctx))
+	views, _, _, partial := s.seedBookSessionViews(ctx, s.settings(ctx))
 	seeded := make(map[string]SessionView, len(views))
 	for id, v := range views {
 		seeded[id] = *v
 	}
 	r.mu.Lock()
-	if !r.got && len(r.sessions) == 0 {
-		r.sessions = seeded
+	if !r.got && !r.seedComplete {
+		r.sessions, r.seedComplete = seeded, !partial
 	}
 	r.mu.Unlock()
 }

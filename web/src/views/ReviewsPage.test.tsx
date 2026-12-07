@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n, t } from "../i18n";
 import { setToken } from "../lib/api";
-import { storeDraft } from "../lib/drafts";
+import { storedPageDraft, storeDraft } from "../lib/drafts";
 import { getContexts, removeContext } from "../lib/links";
 import { reset as resetStore, getState } from "../lib/store";
 import { rewriteReviewMarkdownAssets } from "../sharing/review-assets";
@@ -646,5 +646,135 @@ describe("ReviewsPage Review Center Workspace", () => {
 
     const matches = host.textContent?.match(/Persisted reply body/g) ?? [];
     expect(matches).toHaveLength(1);
+  });
+
+  it("packages all unresolved review threads into one AI composer handoff and skips resolved ones", async () => {
+    const resolutionCalls: Array<{ id: string; body: Record<string, unknown> }> = [];
+    const summary = {
+      id: "rev_batch",
+      title: "Architecture Spec",
+      status: "active",
+      locked: false,
+      source_machine: "m1",
+      source_session: "sess_batch",
+      source_item_id: "/tmp/spec.md",
+      comment_count: 4,
+      unread_comment_count: 2,
+      open_comment_count: 2,
+      created_at: "2026-12-07T01:00:00Z",
+      expires_at: null,
+    };
+    const cOpen1 = {
+      id: "c_open_1",
+      parent_id: null,
+      section_key: "sec-1",
+      section_label: "一、核心原则",
+      author_name: "Alice",
+      author_role: "reviewer",
+      visibility: "public",
+      resolution_status: "open",
+      body: "补充幂等说明",
+      quote_text: "必须同时执行",
+      created_at: "2026-12-07T01:01:00Z",
+    };
+    const cReply1 = {
+      id: "c_rep_1",
+      parent_id: "c_open_1",
+      section_key: "sec-1",
+      author_name: "Bob",
+      author_role: "reviewer",
+      visibility: "public",
+      body: "需要补充重试举例",
+      created_at: "2026-12-07T01:02:00Z",
+    };
+    const cProg2 = {
+      id: "c_prog_2",
+      parent_id: null,
+      section_key: "sec-2",
+      section_label: "二、风险清单",
+      author_name: "Carol",
+      author_role: "reviewer",
+      visibility: "public",
+      resolution_status: "in_progress",
+      body: "明确月失控预演表阈值",
+      created_at: "2026-12-07T01:03:00Z",
+    };
+    const cResolved = {
+      id: "c_res_3",
+      parent_id: null,
+      section_key: "sec-3",
+      section_label: "三、已解决",
+      author_name: "Dave",
+      author_role: "reviewer",
+      visibility: "public",
+      resolution_status: "resolved",
+      body: "这条已解决不应打包",
+      created_at: "2026-12-07T01:04:00Z",
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const u = new URL(String(input), "http://localhost");
+        if (u.pathname === "/api/v1/review-shares" && (!init?.method || init.method === "GET")) {
+          return jsonResp({ reviews: [summary] });
+        }
+        if (u.pathname === "/api/v1/review-shares/rev_batch" && (!init?.method || init.method === "GET")) {
+          return jsonResp({
+            review: { ...summary, markdown: "# Architecture Spec" },
+            assets: [],
+            invites: [],
+            section_titles: { "sec-1": "一、核心原则", "sec-2": "二、风险清单", "sec-3": "三、已解决" },
+            comments: [cOpen1, cReply1, cProg2, cResolved],
+            events: [],
+          });
+        }
+        const m = u.pathname.match(/^\/api\/v1\/review-shares\/rev_batch\/comments\/([^/]+)\/resolution$/);
+        if (m && init?.method === "PATCH") {
+          const parsed = JSON.parse(String(init.body)) as Record<string, unknown>;
+          resolutionCalls.push({ id: m[1], body: parsed });
+          const orig = [cOpen1, cProg2].find((c) => c.id === m[1])!;
+          return jsonResp({
+            comment: { ...orig, resolution_status: parsed.resolution_status ?? orig.resolution_status },
+            event: {
+              id: `ev_${m[1]}`,
+              snapshot_id: "rev_batch",
+              comment_id: m[1],
+              actor_role: "owner",
+              actor_name: "作者",
+              event_kind: "handoff_session",
+              created_at: "2026-12-07T01:05:00Z",
+            },
+          });
+        }
+        return jsonResp({});
+      }),
+    );
+
+    const draftKey = "m1/sess_batch";
+    storeDraft(draftKey, "");
+    for (const ctx of getContexts(draftKey)) removeContext(draftKey, ctx.id);
+
+    await act(async () => root.render(<ReviewsPage selectedId="rev_batch" onToggleSidebar={() => {}} />));
+    await waitFor(() => host.textContent?.includes(t("review-sharing.handoff_all_to_ai", { count: 2 })) ?? false);
+
+    const batchBtn = [...host.querySelectorAll("button")].find(
+      (b) => b.textContent?.trim() === t("review-sharing.handoff_all_to_ai", { count: 2 }),
+    );
+    expect(batchBtn).toBeTruthy();
+    await act(async () => batchBtn!.click());
+    await flush();
+
+    expect(resolutionCalls.map((r) => r.id)).toEqual(["c_open_1", "c_prog_2"]);
+    expect(resolutionCalls[0].body.resolution_status).toBe("in_progress");
+    expect(resolutionCalls[1].body.resolution_status).toBeUndefined();
+
+    const contexts = getContexts(draftKey);
+    expect(contexts).toHaveLength(1);
+    expect(contexts[0].text).toContain("补充幂等说明");
+    expect(contexts[0].text).toContain("需要补充重试举例");
+    expect(contexts[0].text).toContain("明确月失控预演表阈值");
+    expect(contexts[0].text).not.toContain("这条已解决不应打包");
+    expect(storedPageDraft(draftKey)).toContain("2");
   });
 });

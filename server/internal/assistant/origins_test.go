@@ -467,20 +467,9 @@ func TestOriginsSkipAndPruneAgentIntroducedSessionsInAssistantDir(t *testing.T) 
 	s := newTestService(t, f)
 
 	assistantDir := "/home/me/.persona/assistant"
-	sub := proto.Session{
-		MachineID: "server",
-		SessionID: "agy-subagent-1",
-		Cwd:       assistantDir + "/meridian-design",
-		Status:    proto.StatusDone,
-	}
+	sub := proto.Session{MachineID: "server", SessionID: "agy-subagent-1", Cwd: assistantDir + "/meridian-design", Status: proto.StatusDone}
 	sub.SetAgentIntroduced(true)
-	real := proto.Session{
-		MachineID: "server",
-		SessionID: "agy-real-1",
-		Cwd:       assistantDir,
-		Assistant: true,
-		Status:    proto.StatusIdle,
-	}
+	real := proto.Session{MachineID: "server", SessionID: "agy-real-1", Cwd: assistantDir, Assistant: true, Status: proto.StatusIdle}
 	if isAssistantSession(&sub, assistantDir, s.id) {
 		t.Fatal("agent-introduced session in assistant dir must not classify as assistant")
 	}
@@ -491,19 +480,7 @@ func TestOriginsSkipAndPruneAgentIntroducedSessionsInAssistantDir(t *testing.T) 
 		t.Fatal("assistantsConversation must exclude agent-introduced sessions")
 	}
 
-	// Simulate an older backfilled origin entry mistakenly written for the subagent before the fix.
-	s.origins.mu.Lock()
-	if !s.originsLocked(ctx) {
-		s.origins.mu.Unlock()
-		t.Fatal("originsLocked failed")
-	}
-	s.origins.m[sub.SessionID] = &convOrigin{
-		MachineID: "server",
-		Origin:    OriginUser,
-		By:        originByBackfill,
-		At:        time.Now().UTC(),
-	}
-	s.origins.mu.Unlock()
+	seedBackfillUserOrigin(t, ctx, s, false, sub.SessionID)
 
 	if _, err := s.backfillOrigins(ctx, "server", []proto.Session{sub, real}, false); err != nil {
 		t.Fatalf("backfillOrigins failed: %v", err)
@@ -512,24 +489,8 @@ func TestOriginsSkipAndPruneAgentIntroducedSessionsInAssistantDir(t *testing.T) 
 		t.Fatalf("stale backfilled origin for agent-introduced subagent was not pruned: origin=%q", origin)
 	}
 	// Different machine with a colliding session ID must not prune server's backfilled origin.
-	s.origins.mu.Lock()
-	s.origins.m["shared-id"] = &convOrigin{
-		MachineID: "server",
-		Origin:    OriginUser,
-		By:        originByBackfill,
-		At:        time.Now().UTC(),
-	}
-	if err := s.saveOriginsLocked(ctx); err != nil {
-		s.origins.mu.Unlock()
-		t.Fatalf("saveOriginsLocked failed: %v", err)
-	}
-	s.origins.mu.Unlock()
-	otherMachineSub := proto.Session{
-		MachineID: "other-box",
-		SessionID: "shared-id",
-		Cwd:       assistantDir,
-		Status:    proto.StatusDone,
-	}
+	seedBackfillUserOrigin(t, ctx, s, true, "shared-id")
+	otherMachineSub := proto.Session{MachineID: "other-box", SessionID: "shared-id", Cwd: assistantDir, Status: proto.StatusDone}
 	otherMachineSub.SetAgentIntroduced(true)
 	if _, err := s.backfillOrigins(ctx, "other-box", []proto.Session{otherMachineSub}, false); err != nil {
 		t.Fatalf("backfillOrigins other-box failed: %v", err)
@@ -586,22 +547,7 @@ func TestBackfillOriginsRollsBackOnSaveError(t *testing.T) {
 		Status:    proto.StatusDone,
 	}
 
-	s.origins.mu.Lock()
-	if !s.originsLocked(ctx) {
-		s.origins.mu.Unlock()
-		t.Fatal("originsLocked failed")
-	}
-	s.origins.m[sub.SessionID] = &convOrigin{
-		MachineID: "server",
-		Origin:    OriginUser,
-		By:        originByBackfill,
-		At:        time.Now().UTC(),
-	}
-	if err := s.saveOriginsLocked(ctx); err != nil {
-		s.origins.mu.Unlock()
-		t.Fatalf("saveOriginsLocked: %v", err)
-	}
-	s.origins.mu.Unlock()
+	seedBackfillUserOrigin(t, ctx, s, true, sub.SessionID)
 
 	saveErr := errors.New("db write failed")
 	st.mu.Lock()
@@ -663,12 +609,7 @@ func TestOriginsChangedQueuesConcurrentMachines(t *testing.T) {
 		}
 	}
 
-	s.origins.mu.Lock()
-	if !s.originsLocked(ctx) {
-		s.origins.mu.Unlock()
-		t.Fatal("originsLocked failed")
-	}
-	s.origins.mu.Unlock()
+	seedBackfillUserOrigin(t, ctx, s, false)
 
 	c1 := proto.Session{MachineID: "mac1", SessionID: "c1", Title: "hub msg", Cwd: "/a", Assistant: true, Status: proto.StatusDone}
 	s.titleNew("mac1", "c1", time.Now())
@@ -696,4 +637,51 @@ func TestOriginsChangedQueuesConcurrentMachines(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("queued mac2 backfill did not complete after mac1 finished")
+}
+
+func seedBackfillUserOrigin(t *testing.T, ctx context.Context, s *Service, save bool, ids ...string) {
+	t.Helper()
+	s.origins.mu.Lock()
+	defer s.origins.mu.Unlock()
+	if !s.originsLocked(ctx) {
+		t.Fatal("originsLocked failed")
+	}
+	for _, id := range ids {
+		s.origins.m[id] = &convOrigin{MachineID: "server", Origin: OriginUser, By: originByBackfill, At: time.Now().UTC()}
+	}
+	if save {
+		if err := s.saveOriginsLocked(ctx); err != nil {
+			t.Fatalf("saveOriginsLocked: %v", err)
+		}
+	}
+}
+
+func TestBackfillPrunesInternalSubagentNotice(t *testing.T) {
+	ctx, f := context.Background(), newFakeHub().withMachine()
+	f.settings = &Settings{MachineID: "server", Timezone: "Asia/Shanghai"}
+	items := map[string][]proto.Item{
+		"agy-live": {{Seq: 1, Role: "system", Kind: proto.KindNotice, Text: "子 Agent · Explore"}},
+		"agy-sub":  {{Seq: 1, Role: "system", Kind: proto.KindNotice, Text: "子 Agent · Research"}},
+		"agy-user": {{Seq: 1, Role: "user", Kind: proto.KindText, Text: "帮我看下日志"}},
+	}
+	f.answerNode(DeviceSessionItems, func(_ string, raw json.RawMessage) (any, error) {
+		var p struct {
+			SessionID string `json:"session_id"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		return map[string]any{"items": items[p.SessionID]}, nil
+	})
+	s := newTestService(t, f)
+	seedBackfillUserOrigin(t, ctx, s, true, "agy-sub", "agy-user")
+	live := []proto.Session{{MachineID: "server", SessionID: "agy-live", Cwd: "/home/me/.persona/assistant", Assistant: true, Status: proto.StatusDone}}
+	for _, redo := range []bool{false, true} {
+		if _, err := s.backfillOrigins(ctx, "server", live, redo); err != nil {
+			t.Fatalf("backfillOrigins(%v): %v", redo, err)
+		}
+	}
+	for _, tc := range []struct{ id, want string }{{"agy-live", ""}, {"agy-sub", ""}, {"agy-user", OriginUser}} {
+		if got, _ := originOf(f, tc.id); got != tc.want {
+			t.Fatalf("%s origin = %q, want %q", tc.id, got, tc.want)
+		}
+	}
 }

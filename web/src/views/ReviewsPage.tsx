@@ -147,6 +147,7 @@ export function ReviewsPage({
   const [inviteBusy, setInviteBusy] = useState(false);
   const [copiedInviteState, setCopiedInviteState] = useState<{ id: string; ok: boolean } | null>(null);
   const [digestBusy, setDigestBusy] = useState(false);
+  const [handoffAllBusy, setHandoffAllBusy] = useState(false);
   const [digestResult, setDigestResult] = useState<{
     digested_count: number;
     total_comments: number;
@@ -476,28 +477,59 @@ export function ReviewsPage({
     }
   };
 
-  const handleHandoffComment = async (comment: ReviewExternalComment, secLabel: string) => {
-    if (!detail || detail.review.id !== selectedId) return;
-    const currentDetail = detail;
+  const resolveHandoffTarget = (review: ReviewSnapshotDetail) => {
     const st = getState();
     const assistantInfo = st.assistant ?? assistant;
     const fallbackSid = assistantInfo?.main || "";
     const fallbackMid = mainConversationMachine(assistantInfo) || assistantInfo?.machine_id || st.machines[0]?.id || "";
-    const hasSourceSession = Boolean(currentDetail.review.source_session);
-    const targetSid = currentDetail.review.source_session || fallbackSid;
-    const targetMid = hasSourceSession
-      ? currentDetail.review.source_machine || fallbackMid
-      : fallbackMid;
+    const hasSourceSession = Boolean(review.source_session);
+    const targetSid = review.source_session || fallbackSid;
+    const targetMid = hasSourceSession ? review.source_machine || fallbackMid : fallbackMid;
     if (!targetSid || !targetMid) {
       toast(lbl("error"), "error");
-      return;
+      return null;
     }
+    return {
+      st,
+      assistantInfo,
+      targetSid,
+      targetMid,
+      draftKey: `${targetMid}/${targetSid}`,
+      sourceHint: review.source_item_id ? lbl("handoff_source_hint", { source: review.source_item_id }) : "",
+    };
+  };
+
+  const formatCommentExcerpt = (comment: ReviewExternalComment) =>
+    comment.quote_text
+      ? lbl("handoff_excerpt_quoted", { quote: comment.quote_text, author: comment.author_name, body: comment.body })
+      : lbl("handoff_excerpt_plain", { author: comment.author_name, body: comment.body });
+
+  const openHandoffDraft = (
+    target: NonNullable<ReturnType<typeof resolveHandoffTarget>>,
+    contextTitle: string,
+    reviewId: string,
+    excerpt: string,
+    prompt: string,
+    toastMessage: string,
+  ) => {
+    addContext(target.draftKey, newContext("context", contextTitle, `/review-center/${reviewId}`, excerpt));
+    storeDraft(target.draftKey, prompt);
+    toast(toastMessage, "ok");
+    navigate(conversationRoute(target.targetMid, target.targetSid, target.st.sessions, target.assistantInfo));
+    whenComposer(target.draftKey, (c) => c.focus());
+  };
+
+  const handleHandoffComment = async (comment: ReviewExternalComment, secLabel: string) => {
+    if (!detail || detail.review.id !== selectedId) return;
+    const currentDetail = detail;
+    const target = resolveHandoffTarget(currentDetail.review);
+    if (!target) return;
 
     const nextStatus = (comment.resolution_status ?? "open") === "open" ? "in_progress" : undefined;
     try {
       const res = await updateReviewCommentResolution(currentDetail.review.id, comment.id, {
         ...(nextStatus ? { resolution_status: nextStatus } : {}),
-        handoff_session_id: targetSid,
+        handoff_session_id: target.targetSid,
         actor_name: lbl("author_default"),
       });
       handleResolutionUpdated(currentDetail.review.id, res.comment, res.event);
@@ -505,19 +537,60 @@ export function ReviewsPage({
       // Proceed with composer handoff even if resolution log call fails transiently.
     }
 
-    const draftKey = `${targetMid}/${targetSid}`;
-    const excerpt = comment.quote_text
-      ? lbl("handoff_excerpt_quoted", { quote: comment.quote_text, author: comment.author_name, body: comment.body })
-      : lbl("handoff_excerpt_plain", { author: comment.author_name, body: comment.body });
-    addContext(
-      draftKey,
-      newContext("context", `${currentDetail.review.title} · ${secLabel}`, `/review-center/${currentDetail.review.id}`, excerpt),
+    openHandoffDraft(
+      target,
+      `${currentDetail.review.title} · ${secLabel}`,
+      currentDetail.review.id,
+      formatCommentExcerpt(comment),
+      lbl("handoff_prompt", { source: target.sourceHint }),
+      lbl("handoff_sent"),
     );
-    const sourceHint = currentDetail.review.source_item_id ? lbl("handoff_source_hint", { source: currentDetail.review.source_item_id }) : "";
-    storeDraft(draftKey, lbl("handoff_prompt", { source: sourceHint }));
-    toast(lbl("handoff_sent"), "ok");
-    navigate(conversationRoute(targetMid, targetSid, st.sessions, assistantInfo));
-    whenComposer(draftKey, (c) => c.focus());
+  };
+
+  const handleHandoffAllComments = async () => {
+    if (!detail || detail.review.id !== selectedId || handoffAllBusy || openThreads.length === 0) return;
+    const currentDetail = detail;
+    const target = resolveHandoffTarget(currentDetail.review);
+    if (!target) return;
+
+    const threads = openThreads;
+    setHandoffAllBusy(true);
+    try {
+      await Promise.allSettled(
+        threads.map(async ({ comment }) => {
+          const nextStatus = (comment.resolution_status ?? "open") === "open" ? "in_progress" : undefined;
+          const res = await updateReviewCommentResolution(currentDetail.review.id, comment.id, {
+            ...(nextStatus ? { resolution_status: nextStatus } : {}),
+            handoff_session_id: target.targetSid,
+            actor_name: lbl("author_default"),
+          });
+          handleResolutionUpdated(currentDetail.review.id, res.comment, res.event);
+        }),
+      );
+    } finally {
+      setHandoffAllBusy(false);
+    }
+
+    const combinedExcerpt = threads
+      .map((g, idx) => {
+        const secLabel = effectiveCommentSectionLabel(g.comment, currentDetail.sectionTitles);
+        const lines = [`${idx + 1}. [${secLabel}]`, formatCommentExcerpt(g.comment)];
+        for (const r of g.replies) {
+          lines.push(lbl("handoff_all_reply_line", { author: r.author_name, body: r.body }));
+        }
+        return lines.join("\n");
+      })
+      .join("\n\n");
+
+    const count = threads.length;
+    openHandoffDraft(
+      target,
+      `${currentDetail.review.title} · ${lbl("handoff_all_context_label", { count })}`,
+      currentDetail.review.id,
+      combinedExcerpt,
+      lbl("handoff_all_prompt", { count, source: target.sourceHint }),
+      lbl("handoff_all_sent", { count }),
+    );
   };
 
   const activeReview = detail && detail.review.id === selectedId ? detail.review : undefined;
@@ -748,6 +821,11 @@ export function ReviewsPage({
                     </Button>
                   )}
                   <div className="ml-auto flex flex-wrap items-center gap-2">
+                    {openThreads.length > 0 && (
+                      <Button size="sm" tone="secondary" onClick={() => void handleHandoffAllComments()} disabled={handoffAllBusy}>
+                        {lbl(handoffAllBusy ? "handoff_all_sending" : "handoff_all_to_ai", { count: openThreads.length })}
+                      </Button>
+                    )}
                     <Button size="sm" tone="quiet" onClick={() => void handleSendDigest()} disabled={digestBusy}>
                       {lbl(digestBusy ? "digest_sending" : "send_digest")}
                     </Button>

@@ -31,6 +31,11 @@ func ConfirmRelayTranscript(
 	}
 	var nextBefore int
 	for page := range maxPages {
+		if page > 0 {
+			if err := ctx.Err(); err != nil {
+				return false, err
+			}
+		}
 		items, hasMore, err := fetch(ctx, page, nextBefore)
 		if err != nil {
 			return false, err
