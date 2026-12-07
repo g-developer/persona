@@ -2,7 +2,7 @@ Wake later with `prompt` (`new_conversation: true` opens own chat); reset hops <
 
 Inherits Main launcher/model/effort (override needs own chat), keeps permission mode. `fresh_each_run: true` uses new chat + state note per run.
 
-Recurring supervised to-do: pass `todo_id` (omit=keep, ""=clear; one-off refuses). Run 2+ progress: new Agent answers/tool calls (not waits/repeats), criterion changes, reports; long stalls ask Change approach/Keep waiting even with `push: asked`; `stall_policy: keep_waiting` holds ask+signal while `waiting_kind` is `external`, <=72h. Recurring (`every`/`cron`/promote one-off) runs directly only if owner explicitly asked this turn (`user_requested: true`, server-verified); else phone confirmation card (75s wait, stays pending). One-offs need no card.{{template "shared/mcp_language" .}}
+Recurring supervised to-do: pass `todo_id` (omit=keep, ""=clear; one-off refuses). Run 2+ progress: new Agent answers/tool calls (not waits/repeats), criterion changes, reports; long stalls ask Change approach/Keep waiting even on `push:asked`; `stall_policy: keep_waiting` holds while `waiting_kind`=`external`, <=72h. Recurring (`every`/`cron`/edit/promote) runs directly only if owner asked this turn (`user_requested: true`, server-verified); else phone confirmation card (75s wait, stays pending). One-offs need no card.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -13,7 +13,7 @@ Recurring supervised to-do: pass `todo_id` (omit=keep, ""=clear; one-off refuses
     "stall_policy": {
       "type": "string",
       "enum": ["ask", "keep_waiting"],
-      "description": "needs todo_id; omit=keep, new todo_id resets"
+      "description": "needs todo_id; default ask, omit=keep, new todo_id resets"
     },
     "fresh_each_run": { "type": "boolean" },
     "user_requested": {
@@ -76,7 +76,7 @@ Recurring supervised to-do: pass `todo_id` (omit=keep, ""=clear; one-off refuses
     },
     "until": {
       "type": ["string", "null"],
-      "description": "end (RFC3339/30m/2h/1d); null=clear; one-off ignores"
+      "description": "end (RFC3339/30m/2h/1d); omit=keep, null=clear; one-off ignores"
     },
     "tier": { "type": "string", "description": "replaces launcher/model/effort" },
     "launcher": {

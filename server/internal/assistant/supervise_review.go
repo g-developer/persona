@@ -607,7 +607,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		var followUpInvalid bool
 		var ownerResultChanged bool
 		var guard func(Todo) bool
-		if selectorsResolved || a.FollowUpTodoID != "" || verdict == reviewParked || verdict == reviewAccepted || verdict == reviewCancelled {
+		if selectorsResolved || a.FollowUpTodoID != "" || verdict == reviewParked || verdict == reviewAccepted || verdict == reviewCancelled || verdict == reviewRework {
 			guard = func(cur Todo) bool {
 				if !criteriaCurrent(cur) {
 					criteriaErr = criteriaChanged
@@ -703,14 +703,12 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 						return false
 					}
 					verdict, over, overSafetyCap, overCount = reviewNeedsUser, true, safetyCap, count
-				} else if t.PartOf != "" {
-					if combined := v.Round + s.parentReworkRounds(ctx, t); combined >= maxTotalReworkRounds {
-						if !decided {
-							refused, refusedSafetyCap, refusedCount = true, true, combined
-							return false
-						}
-						verdict, over, overSafetyCap, overCount = reviewNeedsUser, true, true, combined
+				} else if partOf, combined := s.combinedPartOfReworkRounds(ctx, t.ID, v.Round); partOf != "" && combined >= maxTotalReworkRounds {
+					if !decided {
+						refused, refusedSafetyCap, refusedCount = true, true, combined
+						return false
 					}
+					verdict, over, overSafetyCap, overCount = reviewNeedsUser, true, true, combined
 				}
 			}
 			if verdict == reviewParked {

@@ -482,6 +482,19 @@ func (s *Service) parentReworkRounds(ctx context.Context, t Todo) int {
 	return s.parentReworkRoundsLocked(t)
 }
 
+// combinedPartOfReworkRounds returns the task's current PartOf group at read time and
+// round + sibling rounds (or just round when not grouped under a parent task).
+func (s *Service) combinedPartOfReworkRounds(ctx context.Context, todoID string, round int) (string, int) {
+	if s == nil || todoID == "" {
+		return "", round
+	}
+	cur, ok := s.todoNow(todoID)
+	if !ok || cur.PartOf == "" {
+		return "", round
+	}
+	return cur.PartOf, round + s.parentReworkRounds(ctx, cur)
+}
+
 func (s *Service) partOfChurnWarnings(tasks []PlanTask) []string {
 	if s == nil {
 		return nil
