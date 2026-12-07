@@ -29,6 +29,7 @@ import { mountAgentRowSource, useStore, type State } from "../lib/store";
 import { connPhase } from "../lib/connection";
 import { useReviewsUnread } from "../sharing/review-unread";
 import { useStarredCount } from "../lib/starred-summary";
+import { useArtifactsEnabled } from "../lib/artifacts-availability";
 import { useWorkspaceBoardSetting } from "../lib/workspace-board-setting";
 import type { Session } from "../lib/types";
 import type { MenuItem } from "../ui/atoms";
@@ -145,6 +146,7 @@ export function useNavPages() {
   const board = useWorkspaceBoardSetting().enabled;
   const boardOn = board === true;
   const stars = useStarredCount(useStore((s) => s.features.includes("starred_messages")));
+  const artifactsEnabled = useArtifactsEnabled();
   const messagesHome = useMessagesHome();
   const roster = useRoster();
   const hubTasksKernel = useStore((s) => s.features.includes("tasks_contracts_v1") || s.assistant?.tasks_kernel === true);
@@ -180,6 +182,7 @@ export function useNavPages() {
         title: badgeTitle,
       };
     })(),
+    published: artifactsEnabled === true && { k: "published", to: { name: "published" }, icon: "web", label: t("sidebar.nav_published"), short: t("sidebar.nav_published_short") },
     terminal: false, // History belongs to Agents, not the general Pages grid (#10240).
     settings: { k: "settings", to: { name: "settings" }, icon: "gear", label: t("sidebar.nav_settings") },
   };
@@ -196,7 +199,7 @@ export function useNavPages() {
           return tint({ k: key, to: pageRoute(u.extension, u.id), icon: navIcon(u.icon), ...(u.nav_icon_url ? { navIconUrl: u.nav_icon_url, manager: shown } : {}), label: u.title, badge: u.badge?.text || undefined, badgeTone: BADGE_TONE[toneOf(u.badge?.tone)], badgeLabel: u.badge?.text, title: u.badge?.text ? `${extensionTitle} · ${u.badge.text}` : extensionTitle, group: u.group }, colorOf(u.icon_color));
         })
       : []),
-    ...(page[k] ? [tint(page[k], k === "terminal" || k === "starred" || k === "review-center" ? undefined : BUILTIN_PAGE_COLORS[k])] : []),
+    ...(page[k] ? [tint(page[k], k === "terminal" || k === "starred" || k === "review-center" || k === "published" ? undefined : BUILTIN_PAGE_COLORS[k])] : []),
     ...modulePages.filter((m) => m.after === k).map((m) => tint({ k: m.key, to: parse(m.path), icon: m.icon, label: m.label(), short: m.short?.() }, m.color)),
   ]);
 
@@ -206,7 +209,7 @@ export function useNavPages() {
   const pages = sections.flatMap((s) => s.pages);
   // the start page this load opened on, if it is not there after all, gives way to the main chat (lib/start-page.ts)
   const starredKnown = stars !== undefined;
-  useStartPageCheck((k) => all.some((p) => p.k === k), board !== null, starredKnown, slotManager);
+  useStartPageCheck((k) => all.some((p) => p.k === k), board !== null, starredKnown, slotManager, artifactsEnabled !== null);
 
   return { phase, online, total, main, pages, sections, more, order, all, starredKnown };
 }
