@@ -450,7 +450,11 @@ func (s *Service) notifyFinishedNow(machine, id string, gen int, t fleetTimings,
 			s.recordNotification(ctx, entry)
 		}
 	}
-	s.deliverCardThen("", Notification{ID: notifID, Kind: assistantwire.NotifyDone, DeviceID: machine, Subtitle: place, SessionID: id, Title: head,
+	doneLevel := ""
+	if sess.Assistant && took >= 15*time.Minute {
+		doneLevel = assistantwire.LevelP1
+	}
+	s.deliverCardThen("", Notification{ID: notifID, Kind: assistantwire.NotifyDone, Level: doneLevel, DeviceID: machine, Subtitle: place, SessionID: id, Title: head,
 		Body: text, TookMS: took.Milliseconds(), LongMS: long.Milliseconds()}, recorded)
 	// The same finished turn's one Feishu card (#4674); the sender re-checks the pushes switch and the conversations
 	// with their own Feishu path (main, scheduled task, health).

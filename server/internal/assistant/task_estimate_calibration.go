@@ -54,9 +54,36 @@ func (s *Service) taskEstimateDB() taskEstimateStore {
 	return store
 }
 
+func taskEstimateHeavyScope(t PlanTask) bool {
+	var b strings.Builder
+	b.WriteString(t.Title)
+	b.WriteByte(' ')
+	b.WriteString(t.Goal)
+	b.WriteByte(' ')
+	b.WriteString(t.Prompt)
+	for _, w := range t.DoneWhen {
+		b.WriteByte(' ')
+		b.WriteString(w)
+	}
+	lower := strings.ToLower(b.String())
+	for _, marker := range []string{
+		"verify_strict", "check_repository_sanitization", "sanitiz", "all-baselines",
+		"全仓", "全量", "脱敏", "全套", "基准测试", "benchmark",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Service) taskEstimateCohort(t PlanTask) db.TaskEstimateCohort {
+	kind := taskStageKind(t.Readonly, firstNonEmpty(t.Goal, t.Title), t.DoneWhen, false)
+	if taskEstimateHeavyScope(t) {
+		kind += ":heavy"
+	}
 	return db.TaskEstimateCohort{
-		Kind: taskStageKind(t.Readonly, firstNonEmpty(t.Goal, t.Title), t.DoneWhen, false), Readonly: t.Readonly,
+		Kind: kind, Readonly: t.Readonly,
 		Role: t.Role, Tier: t.Tier, Machine: s.canonical(t.Machine), Repository: t.Repo,
 	}
 }

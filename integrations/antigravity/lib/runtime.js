@@ -1144,8 +1144,8 @@ function coldTipHit(rawId, context) {
 
 function coldHistoryEvidence(rawId, initial, transcript) {
   if (!initial || stopped || archived.has(rawId)) return;
-  // initial was taken under its caller's size floor; the same key is the same file, so no floor is needed again.
-  const context = coldHistoryContext(rawId, { minBytes: 0 });
+  // initial was taken under its caller's size floor; allow watched settled transcripts to record cold tips/tails too.
+  const context = coldHistoryContext(rawId, { allowWatched: true, minBytes: 0 });
   const source = preparedSources.get(transcript);
   if (!context || context.key !== initial.key || transcript.synthetic || !source ||
       transcript.steps !== source.raw.steps || nativeHistoryKey(source.native) !== nativeHistoryKey(context.native) ||
@@ -1339,7 +1339,7 @@ let unknownReport="";const seenUnknownSummaryStatuses=new Set,SUMMARY_STATUS_TOK
     coldTipPage(coldTipHit(rawId, lookupCold), params);
   if (tail) return tail;
   maybePinPaging(rawId);
-  const cold = watchedRawIds.has(rawId) ? null : lookupCold;
+  const cold = lookupCold;
   const priority = itemsPriority(params, ctx);
   const { items: allItems, toSeq, history, committedToSeq } = await loadItemsSnapshot(rawId, {
     cold,
@@ -1422,7 +1422,7 @@ async function item(params, ctx = {}) {
     ...options, full: true, targetItemId: params.item_id, signal: ctx?.signal, priority,
   })).items.find((entry) => entry.id === params.item_id);
   if (!found) throw new Error("item " + params.item_id + " not found");
-  const cold = watchedRawIds.has(rawId) ? null : lookupCold;
+  const cold = lookupCold;
   if (cold && !hasExternalToolOutput(transcript.steps, found)) {
     const evidence = coldHistoryEvidence(rawId, cold, transcript);
     if (evidence) coldHistory.saveItem(detailKey, evidence, found);

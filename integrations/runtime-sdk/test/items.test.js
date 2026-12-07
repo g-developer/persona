@@ -420,3 +420,18 @@ test('an empty older page reports the generation without changing incremental pa
   t.diagnostic('incremental page: ' + jsonBytes(after) + ' bytes, empty older page: ' + jsonBytes(probe) + ' bytes')
   assert.ok(jsonBytes(probe) <= 4096)
 })
+
+test('page(turns) enforces explicit limit over long autonomous spans without splitting sequences', () => {
+  const mk = (seq, role, text) => ({ id: `${seq}#0`, seq, role, kind: 'text', text })
+  const auto = (n) => `<persona-context>\n{"kind":"supervision","round":${n}}\n</persona-context>\nAuto ${n}`
+  const all = [mk(1, 'user', 'Initial task'), mk(2, 'assistant', 'Started')]
+  for (let s = 3; s <= 240; s++) {
+    all.push(mk(s, s % 2 === 1 ? 'user' : 'assistant', s % 2 === 1 ? auto(s) : `Reply ${s}`))
+  }
+
+  const bounded = page(all, { turns: 2, limit: 80 }, { history: 'h', toSeq: 240 })
+  assert.equal(bounded.has_more, true)
+  assert.equal(bounded.items.length, 80)
+  assert.equal(bounded.items[0].seq, 161)
+  assert.equal(bounded.items.at(-1).seq, 240)
+})

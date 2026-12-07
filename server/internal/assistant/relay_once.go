@@ -18,7 +18,7 @@ import (
 // The queue also saves the start of a try before sending and checks the transcript when the outcome is in doubt.
 // A line can appear late even after a successful read, so both a miss and a read error get another look.
 const (
-	relayCheckWait = 15 * time.Second
+	relayCheckWait = 25 * time.Second
 	relayLookGap   = 10 * time.Second
 	relayLookLimit = 3
 
@@ -119,7 +119,7 @@ func (s *Service) relayArrived(machine, to string, msg relayMsg) (bool, error) {
 	var res struct {
 		Items []proto.Item `json:"items"`
 	}
-	if err := s.call(ctx, machine, DeviceSessionItems, map[string]any{"session_id": to, "turns": 3, "lazy_images": true}, &res); err != nil {
+	if err := s.call(ctx, machine, DeviceSessionItems, map[string]any{"session_id": to, "turns": 3, "limit": 120, "lazy_images": true}, &res); err != nil {
 		return false, err
 	}
 	fromConversation := msg.Tool == "conversation_send" || msg.Tool == "conversation_new"
@@ -260,6 +260,11 @@ func (s *Service) lookForRelay(machine, to string, msg *relayMsg) (bool, time.Du
 			msg.LookAfter = now.Add(wait)
 			return false, wait
 		}
+		// Do not drop queued delivery ownership on a transient transcript read timeout before the double-window safety cap.
+		if err != nil && msg.deliveryQueuedElapsed(now) < 2*relayDeliveryQueuedMaxWait {
+			msg.LookAfter = now.Add(relayLookGap)
+			return false, relayLookGap
+		}
 		elapsed := msg.deliveryQueuedElapsed(now).Truncate(time.Second)
 		s.logf("relay to %s: queued delivery unconfirmed after %s; releasing queued wait", short(to), elapsed)
 		msg.DeliveryQueued = false
@@ -272,6 +277,11 @@ func (s *Service) lookForRelay(machine, to string, msg *relayMsg) (bool, time.Du
 // confirmSupervisionRelay checks the destination transcript after a supervision send, including a successful RPC
 // return (#12567). Delivery is completed only once the rendered supervision user item is confirmed present.
 func (s *Service) confirmSupervisionRelay(ctx context.Context, machine, to string, msg *relayMsg, res superviseRoundReply, round, inDoubt bool) (bool, time.Duration) {
+	confirmed, _, wait := s.confirmSupervisionRelayDetailed(ctx, machine, to, msg, res, round, inDoubt)
+	return confirmed, wait
+}
+
+func (s *Service) confirmSupervisionRelayDetailed(ctx context.Context, machine, to string, msg *relayMsg, res superviseRoundReply, round, inDoubt bool) (bool, error, time.Duration) {
 	check := func() (bool, error) {
 		landed, err := s.relayArrived(machine, to, *msg)
 		if !landed && err == nil && res.SessionID != "" && res.SessionID != to {
@@ -308,20 +318,23 @@ func (s *Service) confirmSupervisionRelay(ctx context.Context, machine, to strin
 			s.superviseRoundAnswered(to, res)
 		}
 		s.relayDelivered(ctx, to, *msg)
-		return true, 0
+		return true, nil, 0
 	}
 	if err != nil {
 		s.logf("relay to %s: transcript check failed: %v", short(to), err)
 	}
 	now := time.Now().UTC()
-	if (res.Queued || msg.DeliveryQueued) && !msg.deliveryQueuedExpired(now) {
+	if (res.Queued || msg.DeliveryQueued) && (!msg.deliveryQueuedExpired(now) || (err != nil && msg.deliveryQueuedElapsed(now) < 2*relayDeliveryQueuedMaxWait)) {
 		msg.DeliveryQueued = true
 		wait := relayDeliveryQueuedGap(msg.deliveryQueuedElapsed(now))
+		if msg.deliveryQueuedExpired(now) {
+			wait = relayLookGap
+		}
 		msg.LookAfter = now.Add(wait)
 		if err == nil && !inDoubt {
 			s.logf("relay to %s: supervision send accepted for later delivery; waiting for its transcript item", short(to))
 		}
-		return false, wait
+		return false, err, wait
 	}
 	if res.Queued || msg.DeliveryQueued {
 		msg.DeliveryQueued = false
@@ -331,7 +344,7 @@ func (s *Service) confirmSupervisionRelay(ctx context.Context, machine, to strin
 	}
 	msg.Looks = min(msg.Looks+1, relayLookLimit)
 	msg.LookAfter = now.Add(relayLookGap)
-	return false, relayLookGap
+	return false, err, relayLookGap
 }
 
 func (s *Service) noteDoubt(to string, msg relayMsg, tried time.Time) {
@@ -472,11 +485,11 @@ func (s *Service) tryQueuedRelayText(ctx context.Context, machine, to string, he
 	if msg.Tool != superviseTool {
 		res, err := s.deliverRelayWithReply(ctx, machine, to, msg)
 		if err == nil && res.Queued && msg.standalonePermission() {
-			confirmed, wait := s.confirmSupervisionRelay(ctx, machine, to, &msg, res, false, false)
+			confirmed, readErr, wait := s.confirmSupervisionRelayDetailed(ctx, machine, to, &msg, res, false, false)
 			if confirmed {
 				return msg, 0, nil
 			}
-			if !msg.DeliveryQueued && (!previous.TriedAt.IsZero() || !previous.DoubtedAt.IsZero()) {
+			if !msg.DeliveryQueued && readErr == nil && (!previous.TriedAt.IsZero() || !previous.DoubtedAt.IsZero()) {
 				msg.ConfirmFails++
 			}
 			if !msg.DeliveryQueued && msg.ConfirmFails >= supervisionConfirmRetryLimit {
@@ -507,11 +520,11 @@ func (s *Service) tryQueuedRelayText(ctx context.Context, machine, to string, he
 		// A refusal does not add any doubt. Retain the earlier try's mark, if there was one.
 		return previous, 0, err
 	}
-	confirmed, wait := s.confirmSupervisionRelay(ctx, machine, to, &msg, res, round, err != nil)
+	confirmed, readErr, wait := s.confirmSupervisionRelayDetailed(ctx, machine, to, &msg, res, round, err != nil)
 	if confirmed {
 		return msg, 0, nil
 	}
-	if !msg.DeliveryQueued && (!previous.TriedAt.IsZero() || !previous.DoubtedAt.IsZero()) {
+	if !msg.DeliveryQueued && readErr == nil && (!previous.TriedAt.IsZero() || !previous.DoubtedAt.IsZero()) {
 		msg.ConfirmFails++
 	}
 	if !msg.DeliveryQueued && msg.ConfirmFails >= supervisionConfirmRetryLimit {

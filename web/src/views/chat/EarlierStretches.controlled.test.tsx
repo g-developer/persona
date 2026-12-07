@@ -317,7 +317,7 @@ describe("EarlierStretches default compatibility", () => {
     });
     expect(mocks.api).toHaveBeenNthCalledWith(
       1,
-      "/sessions/example-machine/leg-b/items?turns=2&fold_work=1&lazy_images=1",
+      "/sessions/example-machine/leg-b/items?turns=2&limit=80&fold_work=1&lazy_images=1",
       { signal: expect.any(AbortSignal) },
     );
     expect(host.querySelector("[data-engine-stretch-error]")).toBeNull();
@@ -339,7 +339,7 @@ describe("EarlierStretches default compatibility", () => {
     });
     expect(mocks.api).toHaveBeenNthCalledWith(
       4,
-      "/sessions/example-machine/leg-a/items?turns=2&fold_work=1&lazy_images=1&before_seq=2",
+      "/sessions/example-machine/leg-a/items?turns=2&limit=80&fold_work=1&lazy_images=1&before_seq=2",
       { signal: expect.any(AbortSignal) },
     );
     expect(host.querySelector("[data-default-line]")).not.toBeNull();

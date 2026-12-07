@@ -250,3 +250,29 @@ test('coldTipPage answers only reads that end past the tip', () => {
   assert.equal(cache.tips, 0)
   assert.equal(cache.tip('a'), undefined)
 })
+
+test('a watched settled session saves and reuses its cold tip with zero disk reads on subsequent probes', async (t) => {
+  const clock = installFakeClock(t)
+  const env = await startRuntime(t, 'agy-watched-cold-tip-')
+  const rawId = '55555555-5555-4555-8555-000000000003'
+  const sid = `agy-${rawId}`
+  const steps = makeSteps(0, 60, 'z'.repeat(128))
+  writeTranscript(env.agyDir, rawId, steps)
+  clock.advance(2_000)
+  writeSummary(env.agyDir, rawId, steps.length)
+  await env.start()
+
+  const meter = countTranscriptReads(t, env.agyDir)
+  const watchRes = await env.node.peer.call('session.watch', { session_id: sid })
+  assert.equal(watchRes.ok, true)
+
+  const first = await env.node.peer.call('session.items', { session_id: sid, turns: 2, limit: 80, lazy_images: true })
+  assert.ok(meter.stats.opens > 0)
+  assert.ok(first.to_seq > 0)
+
+  meter.reset()
+  const tip = await env.node.peer.call('session.items', probe(sid, first.to_seq))
+  assert.deepEqual(tip.items, [])
+  assert.equal(tip.to_seq, first.to_seq)
+  assert.equal(meter.stats.opens, 0, 'watched settled transcript must reuse saved cold tip without reading disk')
+})

@@ -1184,3 +1184,60 @@ func TestDeliveryQueuedNonSupervisionExpiresAndRetries(t *testing.T) {
 		t.Fatalf("expired non-supervision retry count = %d (%q), want 1", len(got), got)
 	}
 }
+
+func TestRelayTimeoutDoesNotIncrementConfirmFailsOrDropQueuedDelivery(t *testing.T) {
+	oldLimit, oldDelays := supervisionConfirmRetryLimit, supervisionConfirmDelays
+	supervisionConfirmRetryLimit, supervisionConfirmDelays = 2, nil
+	t.Cleanup(func() {
+		supervisionConfirmRetryLimit = oldLimit
+		supervisionConfirmDelays = oldDelays
+	})
+
+	store := &memStore{}
+	s, f := newQuietServiceOn(t, store)
+	t.Cleanup(func() { stopRelayTimer(s, "conv2") })
+	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
+	ctx := context.Background()
+	idle := proto.Session{SessionID: "conv2", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
+	f.setSessions("server",
+		proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
+		idle,
+	)
+	_, g := directSupervisionTask(t, s, f, "conv2", "Busy node session.items timeout")
+	f.mu.Lock()
+	f.omitSentItems = true
+	f.assistantAnswer = func(map[string]any) map[string]any {
+		return map[string]any{"queued": true, "delivered": "later"}
+	}
+	f.mu.Unlock()
+
+	if !s.deliverDigest(ctx, s.settings(ctx), "conv2", []superviseSignal{g}, "", time.Now(), time.Time{}) {
+		t.Fatal("initial queued supervision was not persisted")
+	}
+	stopRelayTimer(s, "conv2")
+
+	// Past 10m wait limit while session.items is timing out: keep DeliveryQueued and ConfirmFails == 0.
+	s.relays.mu.Lock()
+	expired := time.Now().Add(-(relayDeliveryQueuedMaxWait + time.Minute)).UTC()
+	s.relays.st.Queue["conv2"][0].TriedAt = expired
+	s.relays.st.Queue["conv2"][0].DoubtedAt = expired
+	s.relays.st.Queue["conv2"][0].LookAfter = time.Now().Add(-time.Second).UTC()
+	s.relays.mu.Unlock()
+
+	f.mu.Lock()
+	f.itemsFail = 5
+	f.mu.Unlock()
+
+	for range 3 {
+		drainRelayTest(t, s, idle)
+		stopRelayTimer(s, "conv2")
+		advanceRelayLook(t, s, "conv2", 0)
+	}
+	msg := savedRelay(t, store, "conv2")
+	if !msg.DeliveryQueued || msg.ConfirmFails != 0 {
+		t.Fatalf("read timeout corrupted queued state: got %+v, want DeliveryQueued=true ConfirmFails=0", msg)
+	}
+	if q := s.queuedFor("conv2"); q != 1 {
+		t.Fatalf("read timeout retired queue head prematurely: queued=%d", q)
+	}
+}

@@ -332,6 +332,11 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		if blocked, safetyCap, count := t.Supervision.reworkBlockedWithLimit(a.ReworkKind, modelLed, reworkCap); blocked {
 			return "", reworkCapError(t.ID, safetyCap, count, reworkCap)
 		}
+		if t.PartOf != "" {
+			if combined := t.Supervision.Round + s.parentReworkRounds(ctx, t); combined >= maxTotalReworkRounds {
+				return "", reworkCapError(t.ID, true, combined, reworkCap)
+			}
+		}
 	}
 
 	if t.Supervision != nil && slices.ContainsFunc(t.Supervision.Criteria, func(c db.TodoCriterion) bool { return c.ReturnPending }) {
@@ -677,6 +682,14 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 						return false
 					}
 					verdict, over, overSafetyCap, overCount = reviewNeedsUser, true, safetyCap, count
+				} else if t.PartOf != "" {
+					if combined := v.Round + s.parentReworkRoundsLocked(t); combined >= maxTotalReworkRounds {
+						if !decided {
+							refused, refusedSafetyCap, refusedCount = true, true, combined
+							return false
+						}
+						verdict, over, overSafetyCap, overCount = reviewNeedsUser, true, true, combined
+					}
 				}
 			}
 			if verdict == reviewParked {
