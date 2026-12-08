@@ -612,7 +612,7 @@ const NATIVE_WORKING_STATUSES=new Set(["CASCADE_RUN_STATUS_RUNNING","CASCADE_RUN
   let turnFailed = false;
   for (let i = lastIdx; i >= 0; i--) {
     const step = steps[i];
-    if (step?.type === "SYSTEM_MESSAGE") break;
+    if (step?.type === "PERSONA_AUTONOMOUS_WAKE" || step?.[OBSERVED_WAKE]) break;
     if (step?.type === "ERROR_MESSAGE") {
       turnFailed = true;
       break;
