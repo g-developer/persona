@@ -83,6 +83,9 @@ var (
 	cliErrorStatus = sync.OnceValue(func() *regexp.Regexp {
 		return regexp.MustCompile(`(?s)^⚠ ([A-Z][A-Z_]+)(?: \(code (\d{3})\))?: (.+)$`)
 	})
+	cliVerificationRequiredLine = sync.OnceValue(func() *regexp.Regexp {
+		return regexp.MustCompile(`(?i)^(?:⚠\x{FE0F}?\s+)?(Verification Required(?:\.?|:\s*[^\r\n]+))$`)
+	})
 	// cliErrorPrefix matches agy's non-status warning errors ("⚠ Error: ...", "⚠ API error: ..."), single- or multi-line.
 	cliErrorPrefix = sync.OnceValue(func() *regexp.Regexp {
 		return regexp.MustCompile(`(?is)^⚠ (?:api )?error:\s*(.+)$`)
@@ -108,7 +111,7 @@ func classifyCLIError(status, code, words string) (string, string) {
 	switch {
 	case status == "RESOURCE_EXHAUSTED", code == "429", strings.Contains(low, "quota"), strings.Contains(low, "resource_exhausted"):
 		return CLIErrorQuota, words
-	case status == "UNAUTHENTICATED", code == "401", strings.Contains(low, "unauthenticated"):
+	case status == "UNAUTHENTICATED", code == "401", strings.Contains(low, "unauthenticated"), strings.Contains(low, "verification required"):
 		return CLIErrorSignedOut, words
 	}
 	return CLIErrorOther, words
@@ -124,6 +127,9 @@ func CLIErrorKind(text string) (kind, words string) {
 	}
 	if m := cliErrorStatus().FindStringSubmatch(trimmed); m != nil {
 		return classifyCLIError(m[1], m[2], m[3])
+	}
+	if m := cliVerificationRequiredLine().FindStringSubmatch(trimmed); m != nil {
+		return CLIErrorSignedOut, strings.TrimSpace(m[1])
 	}
 	if m := cliErrorStreamInterrupted().FindStringSubmatch(trimmed); m != nil {
 		return CLIErrorOther, strings.TrimSpace(m[1])

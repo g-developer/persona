@@ -248,7 +248,9 @@ func TestDistBudget(t *testing.T) {
 	// grow the generated set to 426,173 B. Measured byte-identically by the beta.2 CLI/Web rerun
 	// 47673637513 (macOS runner, releasecheck) and locally at its source cdf1a34b11 with Go 1.27.1;
 	// raise the budget to the measured size rather than weakening the gate (#24619).
-	const budget = 426_173
+	// Verification Required classification across errors.ts, runtime.js, and map.js on fork/main brings the
+	// generated set to 428,122 B.
+	const budget = 428_122
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

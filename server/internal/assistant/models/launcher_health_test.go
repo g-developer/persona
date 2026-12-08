@@ -30,6 +30,8 @@ func TestClassifyLauncherError(t *testing.T) {
 		`Claude Code 还没完成首次引导（hasCompletedOnboarding 未置为 true）：请在这台机器的终端里运行一次 claude`:                                                                             ErrKindOnboarding,
 		`claude did not become ready within 1m0s of starting: this machine's Claude Code has not completed its first-run setup (hasCompletedOnboarding is unset)`: ErrKindOnboarding,
 		`zsh: command not found: work`: ErrKindOther,
+		"⚠ Verification Required":                ErrKindAuth,
+		"Verification Required":                  ErrKindAuth,
 	} {
 		if got := ClassifyLauncherError(text); got != want {
 			t.Errorf("%q: %s, want %s", text, got, want)
