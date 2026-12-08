@@ -709,6 +709,26 @@ test('a streamed Verification Required error after tool activity is classified u
   assert.equal(workerIds.size, 2, 'accountTrouble should rotate the stale ACP worker after Verification Required')
 })
 
+test('mid-turn SYSTEM_MESSAGE keeps prompt_notice turnError and idle state consistent', () => {
+  const errNotice = { text: 'API Error: Verification Required', ts: AT, error: { turn_error: 'Verification Required', turn_error_kind: 'user' } }
+  const steps = [
+    { step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'Run check', prompt_notice: errNotice },
+    { step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'bash', args: {} }] },
+    { step_index: 2, type: 'SYSTEM_MESSAGE', content: 'Background job finished.' },
+    { step_index: 3, type: 'GENERIC', status: 'DONE', content: 'ok' },
+  ]
+  const behindSummary = { status: 'CASCADE_RUN_STATUS_IDLE', step_count: 1 }
+  assert.deepEqual(transcriptState(steps, behindSummary), { status: 'idle' })
+  assert.deepEqual(stepsToItems(steps).turnError, { turn_error: 'Verification Required', turn_error_kind: 'user', turn_error_after_work: true })
+
+  const afterWake = [
+    ...steps,
+    { step_index: 4, type: 'PERSONA_AUTONOMOUS_WAKE', content: 'wake' },
+    { step_index: 5, type: 'PLANNER_RESPONSE', status: 'DONE', content: 'Wake answer.' },
+  ]
+  assert.deepEqual(transcriptState(afterWake, { status: 'CASCADE_RUN_STATUS_IDLE', step_count: 6 }), { status: 'done' })
+})
+
 test('an API error agy streams as text is the turn error, settles idle and stays in history', async (t) => {
   // agy exports the input but not the error, and leaves its summary behind the export (#14628).
   const { node, row, items, idle } = await fixture(t, { initialCount: 1, promptPlan: [
