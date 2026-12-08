@@ -6,6 +6,8 @@ const STREAMED_ERROR_RE = /^⚠ ([A-Z][A-Z_]* \(code (\d{3})\): [^\n]+)$/;
 const STREAMED_INDIVIDUAL_QUOTA_RE = /^⚠ (Individual quota reached\b[^\n]*)$/i;
 const INDIVIDUAL_QUOTA_TEXT_RE = /^(?:⚠\s*)?Individual quota reached\b/i;
 const QUOTA_RESET_IN_RE = /\bresets in (?:([0-9]+(?:\.[0-9]+)?)h)?(?:([0-9]+(?:\.[0-9]+)?)m)?(?:([0-9]+(?:\.[0-9]+)?)s)?\b/i;
+const STREAMED_VERIFICATION_REQUIRED_RE = /^⚠\uFE0F?\s+(Verification Required\b[^\n]*)$/i;
+const VERIFICATION_REQUIRED_TEXT_RE = /^(?:⚠\uFE0F?\s*)?Verification Required\b/i;
 const CANCELLED_STATUSES = ["CORTEX_STEP_STATUS_CANCELLED", "CORTEX_STEP_STATUS_CANCELED"] as const;
 const AUTH_REQUIRED_RE = /\bauth(?:entication)?[ _-]required\b/i;
 
@@ -175,6 +177,8 @@ function nativeErrorStep(
     if (inferredReset) {
       turnError.turn_error_resets_at = inferredReset;
     }
+  } else if (VERIFICATION_REQUIRED_TEXT_RE.test(turnError.turn_error)) {
+    turnError.turn_error_kind = "user";
   }
   applyHttpErrorClassification(turnError, Number(err.errorCode), detailEntries);
   if (recoverOpts?.recover && STEP_DESYNC_RE.test(turnError.turn_error)) {
@@ -208,6 +212,13 @@ function streamedErrorInfo(text: unknown): TurnErrorInfo | null {
       turn_error: quotaMatch[1].trim(),
       turn_error_kind: "usage_limit",
       turn_error_code: "rate_limited",
+    };
+  }
+  const verifyMatch = trimmed ? STREAMED_VERIFICATION_REQUIRED_RE.exec(trimmed) : null;
+  if (verifyMatch?.[1]) {
+    return {
+      turn_error: verifyMatch[1].trim(),
+      turn_error_kind: "user",
     };
   }
   return null;
