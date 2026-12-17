@@ -132,7 +132,12 @@ func ClassifyRelayFailure(err error, code string, coded bool, switchingReason, m
 		return FailureLocal
 	case code == "not_found":
 		return FailureGone
-	case code == "" || code == "internal" || code == machineOfflineCode || code == devicewire.CodeNodeReconnecting || code == nodeClosedCode:
+	case code == "" || code == "internal":
+		if UnavailableSetupCode(err) != "" {
+			return FailureSetup
+		}
+		return FailureNotNow
+	case code == machineOfflineCode || code == devicewire.CodeNodeReconnecting || code == nodeClosedCode:
 		return FailureNotNow
 	case slices.Contains(RelayBusyCodes, code):
 		return FailureBusy

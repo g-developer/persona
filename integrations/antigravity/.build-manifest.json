@@ -55,9 +55,9 @@
       "outSha256": "0385d2ce914f8319173714ea21e4fbec2ce3886e4d5e26e37674d76c80bbb2a5"
     },
     "src/models.ts": {
-      "srcSha256": "2bb912506799f5b655cdd29a2ac2329e10c564558d6e731b7b804ffa5032cf1c",
+      "srcSha256": "df70a9246ce7e84403d43f7ff6519f638e4db63cc918f9f96881d697de5d5eb9",
       "out": "lib/models.js",
-      "outSha256": "6214935ceeacfffb54417b40237861f93b04e0afce7b179ad4efa809eb46e2ab"
+      "outSha256": "96b340c56fea587d6b979a3542bfa17aac184635535ea4a7d0f2b33c1a1aa229"
     },
     "src/oauth-account.js": {
       "srcSha256": "8e8c6a18d26801c73fc751415149c901da7d0a73104f70c0668f2f06dc64edf4",

@@ -347,3 +347,21 @@ test('cached native models still require an available proxy during discovery bac
   assert.deepEqual(await f.list(), initial)
   assert.deepEqual(f.calls(), ['good', 'silent-exit'])
 })
+
+test('a long Google sign-in stderr preserves sign-in detection across tail truncation', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'agy-signin-stderr-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const script = join(directory, 'models.mjs')
+  const url = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${'a'.repeat(160)}&continue=https://developers.google.com/gemini-code-assist/auth/auth_success_gemini&sarp=1&scc=1&flowName=GlifWebSignIn`
+  writeFileSync(script, `process.stderr.write(${JSON.stringify(`Please sign in at ${url}\n`)}); process.exit(1)\n`)
+  const bin = join(directory, 'agy')
+  writeFileSync(bin, `#!/bin/sh\nexec '${process.execPath}' '${script}' "$@"\n`)
+  chmodSync(bin, 0o755)
+
+  await assert.rejects(discoverModels(bin), (err) => {
+    assert.equal(err.authRequired, true)
+    assert.match(err.message, /agy models failed \(exit code 1\): sign-in required; stderr: …/)
+    assert.match(err.message, /flowName=GlifWebSignIn/)
+    return true
+  })
+})

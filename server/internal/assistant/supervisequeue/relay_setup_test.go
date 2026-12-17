@@ -254,3 +254,97 @@ func TestToolSetupFailureRetriesQuietlyThenTellsOnce(t *testing.T) {
 		t.Fatal("the first failure after a delivery told the owner")
 	}
 }
+
+func TestClassifyUncodedUnavailableSetupRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		err         error
+		wantCode    string
+		wantClass   int
+		wantNotTake bool
+	}{
+		{
+			name:        "uncoded unknown model id",
+			err:         &rpc.Error{Message: "Unknown model ID: gemini-4-neon-xhigh"},
+			wantCode:    "assistant_model_unresolved",
+			wantClass:   supervisequeue.FailureSetup,
+			wantNotTake: true,
+		},
+		{
+			name:        "internal model_not_found",
+			err:         &rpc.Error{Code: "internal", Message: "model_not_found"},
+			wantCode:    "assistant_model_unresolved",
+			wantClass:   supervisequeue.FailureSetup,
+			wantNotTake: true,
+		},
+		{
+			name:        "uncoded sign-in required",
+			err:         &rpc.Error{Message: "agy models failed (exit code 1); stderr: ...&authuser: sign-in required"},
+			wantCode:    "assistant_auth_required",
+			wantClass:   supervisequeue.FailureSetup,
+			wantNotTake: true,
+		},
+		{
+			name:        "internal please sign in",
+			err:         &rpc.Error{Code: "internal", Message: "Please sign in with your Google account"},
+			wantCode:    "assistant_auth_required",
+			wantClass:   supervisequeue.FailureSetup,
+			wantNotTake: true,
+		},
+		{
+			name:        "internal individual quota reached",
+			err:         &rpc.Error{Code: "internal", Message: "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 167h10m55s."},
+			wantCode:    proto.TurnErrorUsageLimit,
+			wantClass:   supervisequeue.FailureSetup,
+			wantNotTake: true,
+		},
+		{
+			name:        "generic internal error stays FailureNotNow",
+			err:         &rpc.Error{Code: "internal", Message: "temporary bridge EOF"},
+			wantCode:    "internal",
+			wantClass:   supervisequeue.FailureNotNow,
+			wantNotTake: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rawCode, coded := supervisequeue.ErrorCode(tc.err)
+			if gotCode := supervisequeue.SetupErrorCode(tc.err); gotCode != tc.wantCode {
+				t.Fatalf("SetupErrorCode = %q, want %q", gotCode, tc.wantCode)
+			}
+			gotClass := supervisequeue.ClassifyRelayFailure(tc.err, rawCode, coded, "switching", "machine_offline", "node_closed")
+			if gotClass != tc.wantClass {
+				t.Fatalf("ClassifyRelayFailure = %d, want %d", gotClass, tc.wantClass)
+			}
+			if gotNotTake := supervisequeue.SendNotTaken(tc.err, gotClass, rawCode, "machine_offline"); gotNotTake != tc.wantNotTake {
+				t.Fatalf("SendNotTaken = %v, want %v", gotNotTake, tc.wantNotTake)
+			}
+			if gotClass != supervisequeue.FailureSetup {
+				return
+			}
+			var tr supervisequeue.SetupTracker
+			now := time.Date(2026, 12, 17, 10, 55, 0, 0, time.UTC)
+			const base = 30 * time.Second
+			if d1 := tr.Record("conv-1", "box", tc.wantCode, base, supervisequeue.SetupBackoffMaxFor(tc.wantCode, supervisequeue.SetupBackoffMax), now); d1 != base {
+				t.Fatalf("1st backoff = %v, want %v", d1, base)
+			}
+			if d2 := tr.Record("conv-1", "box", tc.wantCode, base, supervisequeue.SetupBackoffMaxFor(tc.wantCode, supervisequeue.SetupBackoffMax), now.Add(base)); d2 != time.Minute {
+				t.Fatalf("2nd backoff = %v, want 1m", d2)
+			}
+			if !supervisequeue.SetupNoticeDue(tc.wantCode, 1) {
+				t.Fatalf("SetupNoticeDue(%q, 1) = false, want true", tc.wantCode)
+			}
+			var notified map[string][]string
+			var added bool
+			if notified, added = supervisequeue.MarkSetupNotice(notified, "conv-1", tc.wantCode); !added {
+				t.Fatal("expected MarkSetupNotice to record first notice")
+			}
+			if _, again := supervisequeue.MarkSetupNotice(notified, "conv-1", tc.wantCode); again {
+				t.Fatal("expected MarkSetupNotice to deduplicate repeated notice")
+			}
+			notice := supervisequeue.SetupHeldNotice(i18n.En, "box", "conv-1", "Main", tc.wantCode, "")
+			if !strings.Contains(notice.Body, "Main") || notice.RelatedKey != "relay.setup.conv-1."+tc.wantCode {
+				t.Fatalf("unexpected SetupHeldNotice: %+v", notice)
+			}
+		})
+	}
+}

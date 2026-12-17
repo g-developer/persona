@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/startfailure"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -85,6 +86,46 @@ func SetupBackoffMaxFor(code string, maxCap time.Duration) time.Duration {
 // load, which usually load on a later try (#31628). Telling stays once per conversation and code (MarkSetupNotice).
 func SetupNoticeDue(code string, fails int) bool {
 	return !ToolSetupCode(code) || fails >= ToolSetupNoticeAfter
+}
+
+// UnavailableSetupCode classifies an uncoded or generic "internal" pre-execution runtime refusal
+// that will not recover by retrying every relayRetryGap (unknown model / model-route rejection,
+// expired sign-in / auth failure, or exhausted usage limit), returning a non-empty synthetic setup
+// code for exponential backoff and deduplicated SetupHeldNotice tracking.
+func UnavailableSetupCode(err error) string {
+	if err == nil {
+		return ""
+	}
+	text := err.Error()
+	low := strings.ToLower(text)
+	if strings.Contains(low, "model_not_found") {
+		return "assistant_model_unresolved"
+	}
+	f := startfailure.Classify(startfailure.ObserveLauncher(text))
+	switch {
+	case f.Is(startfailure.KindModelRoute()):
+		return "assistant_model_unresolved"
+	case f.Is(startfailure.KindSignedOut()), f.Is(startfailure.KindAuth()):
+		return "assistant_auth_required"
+	case f.Is(startfailure.KindUsageLimit()):
+		return proto.TurnErrorUsageLimit
+	}
+	if strings.Contains(low, "please sign in") || strings.Contains(low, "please log in") || strings.Contains(low, "sign-in required") {
+		return "assistant_auth_required"
+	}
+	return ""
+}
+
+// SetupErrorCode returns err's explicit RPC/bus code, falling back to UnavailableSetupCode when the
+// failure carries no code or generic "internal".
+func SetupErrorCode(err error) string {
+	code, _ := ErrorCode(err)
+	if code == "" || code == "internal" {
+		if derived := UnavailableSetupCode(err); derived != "" {
+			return derived
+		}
+	}
+	return code
 }
 
 // PermanentRPCError reports whether err is a permanent downstream RPC failure (archived thread, missing rollout,
