@@ -454,12 +454,12 @@ func (c *Component) CheckMachine(ctx context.Context, d assistantwire.Device, cf
 		if whileFailing[name] && !(ok && (r.UnusableForDispatch() || r.State == HealthNotLoggedIn)) && !recoverQuota && !(asked && name == only) {
 			continue // a runtime's launcher that works, or was never seen failing here: nothing to recheck (#10369)
 		}
+		since := now.Sub(r.CheckedAt)
 		if only == "" && recoverQuota && r.AgyQuota() {
-			if _, due := r.AgyQuotaProbe(now); !due {
+			if _, due := r.AgyQuotaProbe(now); !due && !(cameOnline && since >= HealthOnlineRecheck) {
 				continue
 			}
 		} else if only == "" {
-			since := now.Sub(r.CheckedAt)
 			interval := cfg.Interval
 			if recoverQuota && interval > HealthQuotaRecheck {
 				interval = HealthQuotaRecheck
@@ -699,7 +699,7 @@ func (c *Component) runHealthRecheck(ctx context.Context, machine, launcher stri
 		c.health.Mu.Unlock()
 	}()
 	rc.res, rc.got = c.ProbeLauncherHealth(ctx, machine, launcher)
-	if rc.got && (rc.res.Ok || rc.res.NotLoggedIn || recordFailure || ClassifyLauncherError(rc.res.Err) == ErrKindUsageLimit) {
+	if rc.got && (rc.res.Ok || rc.res.NotLoggedIn || recordFailure || ClassifyLauncherError(rc.res.Err) == ErrKindUsageLimit || isIncompatibleRuntimeError(rc.res.Err)) {
 		c.RecordHealth(ctx, machine, launcher, rc.res)
 	}
 }

@@ -1402,6 +1402,13 @@ func launcherErrorKind(f startfailure.Fact) string {
 	return startfailure.KindString(f)
 }
 
+func isIncompatibleRuntimeError(text string) bool {
+	low := strings.ToLower(text)
+	return strings.Contains(low, "is not compatible with this persona") ||
+		(strings.Contains(low, "no longer serves") && strings.Contains(low, "on its language server")) ||
+		strings.Contains(low, "agy_incompatible")
+}
+
 // ClassifyLauncherError retains the launcher-only vocabulary for checks,
 // turns and existing retry callers. Start reports carry richer evidence.
 func ClassifyLauncherError(text string) string {
