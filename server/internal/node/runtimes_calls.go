@@ -16,6 +16,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
+	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/sessionexec"
@@ -29,7 +30,7 @@ var claimMethods = map[string]bool{"session.send": true, proto.MethodSessionSend
 	"session.items": true, "session.item": true, "session.image": true,
 	proto.MethodSessionInputPreviews: true, proto.MethodSessionItemsWindow: true,
 	"session.visualization": true, "session.fork": true,
-	"session.watch": true, "session.info": true, "session.interrupt": true}
+	"session.watch": true, "session.info": true, proto.MethodSessionSwarm: true, "session.interrupt": true}
 
 // awayReads are the calls the node answers itself for a session of a runtime that is away whose conversation is a
 // Claude transcript here (runtimeaway.go): its content, its info and the watch of its transcript.
@@ -71,6 +72,9 @@ func (n *Node) runtimeFor(ctx context.Context, method, id string) (*runtimeConn,
 		}
 		if awayReads[method] && n.runtimeTranscript(id) != "" {
 			return nil, nil // the node reads the transcript (n.file), as it does while the runtime lists the session
+		}
+		if method == proto.MethodSessionSwarm && n.hasLocalAgyConversation(id) {
+			return nil, nil
 		}
 		if claimMethods[method] || method == "session.rename" || method == "session.close" || method == "session.rewind" || method == "session.archive" || method == "session.unarchive" ||
 			method == "session.queue.edit" || method == "session.queue.send_now" {
@@ -462,23 +466,27 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 				if h.agent() == agyAgent && caps.Model && p.Model != "" {
 					input["model"] = p.Model
 				}
-				if p.PermissionMode != "" {
+				enforceRO := h.agent() == agyAgent && n.isDispatchReadonly(p.SessionID)
+				if enforceRO {
+					if p.PermissionMode != "" && p.PermissionMode != proto.ModeDefault {
+						return runtimeModesUnsupported(ctx)
+					}
+					input["mode"] = proto.ModeDefault
+				} else if p.PermissionMode != "" {
 					input["mode"] = p.PermissionMode
 				} else if h.agent() == agyAgent && !n.runtimeAssistant(p.SessionID) {
 					if mode := agySendMode(n.runtimePermissionMode(h, p.SessionID), n.agyRuntimeMode(p.SessionID)); mode != "" {
 						input["mode"] = mode
 					}
 				}
-				if h.agent() == agyAgent && !n.runtimeAssistant(p.SessionID) && n.state != nil {
-					if st, ok := n.state.get(p.SessionID); ok && st.Launcher != "" {
-						ch, err := n.agyChannelForRuntime(ctx, h, st.Launcher)
-						if err != nil {
-							return err
-						}
-						if ch != nil {
-							input["channel"] = ch
-						}
+				launcher := ""
+				if n.state != nil {
+					if st, ok := n.state.get(p.SessionID); ok {
+						launcher = st.Launcher
 					}
+				}
+				if err := n.applyAgySessionParams(ctx, h, p.SessionID, launcher, input, enforceRO, !n.runtimeAssistant(p.SessionID)); err != nil {
+					return err
 				}
 				if h.agent() == cursorAgent && n.state != nil {
 					row, hasRow := h.row(p.SessionID)
@@ -514,7 +522,7 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 				finishAgy := n.runtimes.agyWorkBegin(h, method, p.SessionID)
 				out, err := call(method, input)
 				finishAgy(err, false)
-				if err != nil {
+				if err = runtimeextras.NormalizeAgyAuthError(h.agent() == agyAgent, err, runtimeextras.PickLauncher(n.ownLauncher(p.SessionID))); err != nil {
 					n.logRuntimeSendErr(h, method, p.SessionID, err)
 				}
 				said = out
@@ -626,6 +634,9 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 			status = n.agyRuntimeReadRow(h, row).Status
 		}
 		return map[string]any{"text": "", "status": status}, nil, true
+	case proto.MethodSessionSwarm:
+		res, err := n.runtimeSessionSwarm(ctx, h, p.SessionID, params)
+		return res, err, true
 	case "session.info":
 		// The counts a transcript gives are unknown here, and usage_unknown says so: the apps leave them out rather than
 		// show "0 tokens, 0 turns" (#8261). They stay zero for the apps older than that, which decode them as required
@@ -655,11 +666,6 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 				}
 				info["permission_mode"], info["effort"] = mode, s.Effort
 				if h.agent() == agyAgent {
-					if conversation, ok := strings.CutPrefix(s.SessionID, agyAgent+"-"); ok {
-						if workers := n.agySwarmWorkers(conversation); len(workers) > 0 {
-							info["swarm_workers"] = workers
-						}
-					}
 					if s.ContextTokens > 0 || s.OutputTokensValue() > 0 {
 						info["context_tokens"] = int(s.ContextTokens)
 						info["output_tokens"] = int(s.OutputTokensValue())
@@ -670,6 +676,15 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 						info["context_breakdown"] = bd
 					}
 				}
+			}
+		}
+		if conv, _, ok := n.agyRuntimeConversation(h, p.SessionID); ok {
+			workers, summary := n.agySwarmInfoFor(n.agyRootForRuntime(h, conv), conv)
+			if len(workers) > 0 {
+				info["swarm_workers"] = workers
+			}
+			if summary != nil {
+				info["swarm"] = summary
 			}
 		}
 		// Not in its list (an older session it still has): what the node knows without the list.
@@ -748,14 +763,11 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 				map[string]any{"retryable": false, "reason": "inbox_launcher_unsupported"},
 			), true
 		}
-		if h.agent() == agyAgent && st.Launcher != "" {
-			ch, err := n.agyChannelForRuntime(ctx, h, st.Launcher)
-			if err != nil {
-				return nil, err, true
-			}
-			if ch != nil {
-				modeParams["channel"] = ch
-			}
+		if h.agent() == agyAgent && n.isDispatchReadonly(p.SessionID) && p.PermissionMode != "" {
+			return nil, runtimeModesUnsupported(ctx), true
+		}
+		if err := n.applyAgySessionParams(ctx, h, p.SessionID, st.Launcher, modeParams, false, true); err != nil {
+			return nil, err, true
 		}
 		if h.agent() == agyAgent && st.IsMain && st.RuntimeAssistant && !isInbox && !isGuest {
 			cwd := n.runtimeAssistantCwd(p.SessionID, "", st)

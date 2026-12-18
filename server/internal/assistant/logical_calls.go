@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/swarmboard"
 	"github.com/nwverse/persona/server/internal/assistant/turnresume"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
@@ -454,6 +455,7 @@ func (s *Service) logicalCall(ctx context.Context, machine, method string, raw j
 					s.notesSendOutcome(ctx, activeCarry, false)
 					reply := logicalQueuedReply{OK: true, Queued: seen != "accepted" && seen != "rejected" && seen != db.ConversationInputDismissed, Duplicate: seen != "", SessionID: wireids.SessionID(id), ClientMsgID: wireids.ClientMsgID(client)}
 					if reply.Queued {
+						reply.QueuedDurable = true // EnqueueConversationInput succeeded or the store found the pending receipt.
 						// Not gone in yet: the sender sees its bubble with why at once (logical_undelivered.go), and so does
 						// every other device from the next snapshot. Never a bare success that then vanishes.
 						kept := s.logicalQueuedMessage(ctx, machine, id, client)
@@ -622,6 +624,9 @@ func (s *Service) logicalCall(ctx context.Context, machine, method string, raw j
 	if method == "session.fork" || method == DeviceAssistantAside {
 		// The response identifies the newly created branch (or side chat), not its source.
 		return out, true, nil
+	}
+	if method == proto.MethodSessionSwarm {
+		return swarmboard.RewriteLogicalBoard(out, c.MachineID, c.SessionID, active.MachineID, active.SessionID), true, nil
 	}
 	// Control replies may contain the physical session row. Only the public root
 	// is returned to the application; source references stay inside the manager.

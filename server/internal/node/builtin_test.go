@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
+	"github.com/nwverse/persona/server/internal/node/computerport"
 	"github.com/nwverse/persona/server/internal/node/imessageport"
 	"github.com/nwverse/persona/server/internal/node/iphoneport"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -28,6 +29,7 @@ func TestBuiltinProgramsAnswerLikeTheirOldNames(t *testing.T) {
 		{"computer.status", "cua", "status", map[string]any{}},
 		{"computer.call", "cua", "call", map[string]any{"session": "s", "tool": "not_a_tool", "args": map[string]any{}}},
 		{"computer.call", "cua", "call", map[string]any{"session": "s", "tool": "click", "args": "not an object"}},
+		{"computer.inspect", "cua", "inspect", map[string]any{"backend": "cua", "session": false}},
 		{"computer.nolock", "cua", "nolock", map[string]any{"on": false}},
 		{"browser.status", "ego", "status", map[string]any{}},
 		{"browser.call", "ego", "call", map[string]any{}},
@@ -81,7 +83,7 @@ func TestEveryOldNameIsABuiltinMethod(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, row := range []struct{ prefix, id, methods string }{
-		{"computer.", "cua", "status call install grant cancel clipboard cursor nolock lock"},
+		{"computer.", "cua", "status call inspect install grant cancel clipboard cursor nolock lock"},
 		{"browser.", "ego", "status install open cancel call download_info download_chunk cookies.list cookies.import cookies.clear"},
 		{"", "imessage", "connector.list connector.chats connector.older connector.changes connector.search"},
 	} {
@@ -107,7 +109,10 @@ func TestBuiltinProgramsInInfoAndNeverAPackage(t *testing.T) {
 	if !slices.Equal(builtinProgramIDs, []string{"cua", "ego", "imessage", "iphone"}) {
 		t.Fatalf("builtin_programs %v", builtinProgramIDs)
 	}
-	want := []string{"cua", "ego"}
+	want := []string{"cua"}
+	if computerport.Browser(moduleswitch.Set{}) != nil {
+		want = append(want, "ego")
+	}
 	if imessageport.Serve(moduleswitch.Set{}) != nil {
 		want = append(want, "imessage")
 	}

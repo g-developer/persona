@@ -993,6 +993,7 @@ func (e *todoEventEnv) leaders(ids ...string) {
 	for _, id := range ids {
 		if id != "" {
 			rows = append(rows, db.ConversationSpace{MachineID: machine, SessionID: id})
+			e.f.listSession(machine, id) // a direction's conversation is listed: its space is read from it (#34853)
 		}
 	}
 	e.s.noteConversationSpaces(ctx, rows)
@@ -4100,6 +4101,18 @@ func spaceSupervised(s *Service, space, lead string) {
 	s.directions.seats.Invalidate()
 }
 
+// privateSpace turns space's privacy on (SpacePrivacy), as the owner does in its settings.
+func privateSpace(s *Service, space string) {
+	s.trackReg.mu.Lock()
+	for i := range s.trackReg.list {
+		if s.trackReg.list[i].Slug == space {
+			s.trackReg.list[i].Config.SpacePrivacy = true
+		}
+	}
+	s.trackReg.mu.Unlock()
+	s.directions.seats.Invalidate()
+}
+
 // briefingOn gives s one daily routine with facts on (enabled as given), due within the hour: what a held decision
 // counts on.
 func briefingOn(s *Service, enabled bool) {
@@ -4279,4 +4292,20 @@ func ryokanDecision() map[string]any {
 			{"label": "Tsuki", "leads_to": "The quietest, at the top of the budget"},
 		},
 		"cost_of_waiting": "Rooms for that weekend sell out", "prior_decision": fixturePriorDecision, "new_context": fixtureNewContext}
+}
+
+func ptrBool(b bool) *bool { return &b }
+
+func useAdmissionSettings[T AdmissionSettings | string](t *testing.T, s *Service, setting T) {
+	t.Helper()
+	var cfg AdmissionSettings
+	switch v := any(setting).(type) {
+	case AdmissionSettings:
+		cfg = v
+	case string:
+		if err := json.Unmarshal([]byte(v), &cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.admission.cached, s.admission.at = &cfg, time.Now()
 }
