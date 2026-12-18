@@ -6,10 +6,13 @@ const run = promisify(execFile);
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 export const EFFORT_SUFFIX = new RegExp(`-(${EFFORTS.join("|")})$`);
 const ORCHESTRATOR_MODEL_RE = /^gemini-(?:pro-)?orchestrator(?:-([a-z0-9-]+))?$/i;
-const SIGNIN_STDERR_RE =
-  /\b(?:signed out|logged out|not signed in|not logged in|(?:log|sign)[ -]?in required|please (?:sign|log)[ -]?in|invalid_grant|re-?authenticat\w*)\b|flowName=GlifWebSignIn|\/auth_success_gemini\b/i;
-const SIGNIN_DETAIL_RE =
-  /\b(?:signed out|logged out|not signed in|not logged in|(?:log|sign)[ -]?in required|please (?:sign|log)[ -]?in|invalid_grant|re-?authenticat\w*)\b/i;
+const SIGNIN_CORE_PATTERN =
+  String.raw`\b(?:signed out|logged out|not signed in|not logged in|(?:log|sign)[ -]?in required|please (?:sign|log)[ -]?in|invalid_grant|re-?authenticat\w*|refresh[ _-]?token\b.*\b(?:expired|revoked|invalid)|(?:expired|revoked|invalid) refresh[ _-]?token|revoked\b.*\b(?:log[ -]?in|credentials?))\b`;
+const SIGNIN_STDERR_RE = new RegExp(
+  `${SIGNIN_CORE_PATTERN}|flowName=GlifWebSignIn|/auth_success_gemini\\b`,
+  "i",
+);
+const SIGNIN_DETAIL_RE = new RegExp(SIGNIN_CORE_PATTERN, "i");
 export const SIGNIN_TIMEOUT = "agy_signin_timeout";
 
 export interface RawModelEntry {

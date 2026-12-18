@@ -710,10 +710,10 @@ func TestDistBudget(t *testing.T) {
 	// Normalizing Antigravity `multi_replace_file_content` ReplacementChunks and batch `edit_file` Edits
 	// to canonical `MultiEdit` `edits` in `integrations/antigravity/lib/map.js` (#34307) raises the packed
 	// total to 523,555 B (+121 B over 523,434 B, exact measured size with Go 1.27.4).
-	// Preserving truncated Antigravity `agy models` Google sign-in detection and rethrowing sign-out errors
-	// from `recycleForModel` (`integrations/antigravity/lib/{models,runtime}.js`, #34438) adds 22 B packed
-	// (523,555 B -> 523,577 B, exact measured size).
-	const budget = 523_577
+	// Preserving truncated Antigravity `agy models` Google/refresh-token sign-in detection and rethrowing
+	// sign-out errors from `recycleForModel` (`integrations/antigravity/lib/{models,runtime}.js`, #34438)
+	// adds 106 B packed (523,555 B -> 523,661 B, exact measured size).
+	const budget = 523_661
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

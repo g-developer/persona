@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -62,6 +63,7 @@ var RelaySetupCodes = append([]string{
 	proto.CodeClaudeMissing, proto.CodeLauncherMissing, assistantwire.CodeNoDevice,
 	proto.CodeNodeOutdated, proto.CodeLauncherOutOfScope, proto.CodeLauncherOwnService,
 	assistantwire.CodeLauncherOtherKind, "assistant_launcher_profile_switch", "assistant_model_unresolved",
+	"agy_signin_timeout",
 }, RelayAdapterSetupCodes...)
 
 // RelayToolSetupCodes are refusals from a runtime that could not load Persona's tools for the conversation and so took
@@ -88,6 +90,8 @@ func SetupNoticeDue(code string, fails int) bool {
 	return !ToolSetupCode(code) || fails >= ToolSetupNoticeAfter
 }
 
+var unavailableSignInRe = lazyre.New(`(?i)\b(?:signed out|logged out|not signed in|not logged in|(?:log|sign)[ -]?in required|please (?:sign|log)[ -]?in|invalid_grant|re-?authenticat\w*|refresh[ _-]?token\b.*\b(?:expired|revoked|invalid)|(?:expired|revoked|invalid) refresh[ _-]?token|revoked\b.*\b(?:log[ -]?in|credentials?))\b|flowName=GlifWebSignIn|/auth_success_gemini\b`)
+
 // UnavailableSetupCode classifies an uncoded or generic "internal" pre-execution runtime refusal
 // that will not recover by retrying every relayRetryGap (unknown model / model-route rejection,
 // expired sign-in / auth failure, or exhausted usage limit), returning a non-empty synthetic setup
@@ -110,7 +114,7 @@ func UnavailableSetupCode(err error) string {
 	case f.Is(startfailure.KindUsageLimit()):
 		return proto.TurnErrorUsageLimit
 	}
-	if strings.Contains(low, "please sign in") || strings.Contains(low, "please log in") || strings.Contains(low, "sign-in required") {
+	if unavailableSignInRe.MatchString(text) {
 		return "assistant_auth_required"
 	}
 	return ""

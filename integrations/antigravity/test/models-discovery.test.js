@@ -365,3 +365,20 @@ test('a long Google sign-in stderr preserves sign-in detection across tail trunc
     return true
   })
 })
+
+test('a long refresh-token expiry stderr preserves sign-in detection across tail truncation', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'agy-signin-refresh-stderr-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const script = join(directory, 'models.mjs')
+  const detail = `invalid refresh token: ${'x'.repeat(220)}`
+  writeFileSync(script, `process.stderr.write(${JSON.stringify(`${detail}\n`)}); process.exit(1)\n`)
+  const bin = join(directory, 'agy')
+  writeFileSync(bin, `#!/bin/sh\nexec '${process.execPath}' '${script}' "$@"\n`)
+  chmodSync(bin, 0o755)
+
+  await assert.rejects(discoverModels(bin), (err) => {
+    assert.equal(err.authRequired, true)
+    assert.match(err.message, /agy models failed \(exit code 1\): sign-in required; stderr: …/)
+    return true
+  })
+})
