@@ -246,6 +246,31 @@ func (c *Component) recordTransientHealthMiss(ctx context.Context, machine, laun
 	b.wakeForRecovery()
 }
 
+// HealthMachineConnected clears machine's cached online state and wakes HealthLoop when a non-OK health record
+// is due for an online recheck, so fast node restarts (< HealthTick) trigger cameOnline recovery promptly.
+func (c *Component) HealthMachineConnected(ctx context.Context, machine string) {
+	id := cmp.Or(c.host.Canonical(machine), strings.TrimSpace(machine))
+	if id == "" {
+		return
+	}
+	b := &c.health
+	b.Mu.Lock()
+	c.HealthLoadLocked(ctx)
+	delete(b.online, id)
+	now := time.Now()
+	for _, r := range b.Recs {
+		if r != nil && r.Machine == id && r.State != HealthOK && !r.CheckedAt.IsZero() && now.Sub(r.CheckedAt) >= HealthOnlineRecheck {
+			if b.reconnectPending == nil {
+				b.reconnectPending = map[string]bool{}
+			}
+			b.reconnectPending[id] = true
+			b.wakeForRecovery()
+			break
+		}
+	}
+	b.Mu.Unlock()
+}
+
 // HealthRound is one look at the machines: the launchers due on each reachable one are checked (each machine's one
 // after another, the machines side by side), then repaired; the repair agents at work are followed. wait: return
 // when it is all done (tests, a forced check), else it goes on in the background. The loop uses the same interval
@@ -261,7 +286,8 @@ func (c *Component) HealthRound(ctx context.Context, wait bool) time.Duration {
 	for _, d := range devices {
 		b.Mu.Lock()
 		c.HealthLoadLocked(ctx)
-		cameOnline := d.Reachable && !b.online[d.ID]
+		cameOnline := d.Reachable && (!b.online[d.ID] || b.reconnectPending[d.ID])
+		delete(b.reconnectPending, d.ID)
 		b.online[d.ID] = d.Reachable
 		busy := b.checking[d.ID]
 		check := d.Reachable && !busy && cfg.on
@@ -303,6 +329,9 @@ func (c *Component) HealthRound(ctx context.Context, wait bool) time.Duration {
 			}
 		}()
 	}
+	b.Mu.Lock()
+	clear(b.reconnectPending)
+	b.Mu.Unlock()
 	if wait {
 		wg.Wait()
 	}

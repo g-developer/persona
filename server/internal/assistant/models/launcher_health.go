@@ -217,6 +217,7 @@ type healthBook struct {
 	rev               uint64                                        // the latest LauncherHealth.rev given
 	Repairs           map[string]*machineRepair                     `json:"-"` // by broken machine
 	online            map[string]bool                               // reachable at the last look
+	reconnectPending  map[string]bool                               // reconnected since last round (< HealthTick restarts)
 	checking          map[string]bool                               // machines being checked now
 	wake              chan struct{}                                 // new recovery deadlines to consider before the next round
 
@@ -984,6 +985,7 @@ func (c *Component) pruneRemovedMachinesLocked(ctx context.Context, inv healthDe
 		delete(b.RecheckAt, key)
 		delete(b.RecheckAt, HealthKey(r.Machine, r.Launcher))
 		delete(b.online, r.Machine)
+		delete(b.reconnectPending, r.Machine)
 		removed++
 	}
 	for machine := range b.Repairs {
