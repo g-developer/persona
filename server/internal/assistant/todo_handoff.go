@@ -87,6 +87,8 @@ type agentSendReply struct {
 	Compacted        bool `json:"compacted"`
 }
 
+func (r agentSendReply) deferred() bool { return r.Queued || r.CompactAfterTurn }
+
 func (s *Service) handoffOwnerWait(t Todo) bool {
 	if t.Supervision.Waits != nil || t.Supervision.State == reviewNeedsUser {
 		return true
@@ -210,8 +212,8 @@ func (s *Service) sendTaskHandoff(ctx context.Context, h *preparedHandoff, param
 		}
 		return err
 	}
-	if !sent.OK {
-		return fmt.Errorf("the node did not confirm the send; no handoff was recorded")
+	if !sent.OK || sent.deferred() {
+		return fmt.Errorf("the node did not confirm delivery of the send; no handoff was recorded")
 	}
 	// Once acknowledged, persist even if the supervisor stopped waiting for the answer.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)

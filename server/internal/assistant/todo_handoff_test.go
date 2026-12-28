@@ -242,18 +242,21 @@ func TestTaskHandoffGatesOnAVerifiableArtifact(t *testing.T) {
 
 func TestTaskHandoffRequiresDeliveryConfirmation(t *testing.T) {
 	for _, c := range []struct {
-		name string
-		err  error
+		name  string
+		reply map[string]bool
+		err   error
 	}{
-		{"no acknowledgement", nil},
-		{"unknown delivery", context.DeadlineExceeded},
-		{"node refused", errors.New("Agent cannot take the message")},
+		{"no acknowledgement", map[string]bool{"queued": true}, nil},
+		{"queued behind turn", map[string]bool{"ok": true, "queued": true}, nil},
+		{"compact after turn", map[string]bool{"ok": true, "compact_after_turn": true}, nil},
+		{"unknown delivery", map[string]bool{"queued": true}, context.DeadlineExceeded},
+		{"node refused", map[string]bool{"queued": true}, errors.New("Agent cannot take the message")},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s, f, a, _, receiving := handoffTestTodos(t, nil)
 			f.mu.Lock()
 			f.nodes[DeviceSessionSend] = func(_ string, _ json.RawMessage) (any, error) {
-				return map[string]bool{"queued": true}, c.err
+				return c.reply, c.err
 			}
 			f.mu.Unlock()
 			if _, err := sendHandoffTest(t, s, f, "conv1", a.ID, receiving.ID, strings.Repeat("a", 40)); err == nil {

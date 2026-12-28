@@ -99,6 +99,8 @@ type quickMeta struct {
 	// latest reply that wrote to the cache reported (transcript.Meta.ContextAt / CacheTTL; Session.PromptCache, #18249).
 	// contextAt is carried over with contextTokens; cacheTTL on its own, when the tail's replies only read the cache.
 	contextAt                 time.Time
+	contextCompacted          bool
+	lastCompactAt             time.Time
 	codexContextTotal         int64
 	cacheTTL                  proto.PromptCacheTTL
 	contextStats              transcript.ContextStats
@@ -263,6 +265,9 @@ func (n *Node) metaWithBG(path string, st os.FileInfo, withBG bool) quickMeta {
 	n.mu.Lock()
 	current := n.metas[path]
 	m.toolLoop = current.toolLoop
+	if n.metas == nil {
+		n.metas = map[string]quickMeta{}
+	}
 	n.metas[path] = m
 	n.mu.Unlock()
 	return m
@@ -336,6 +341,8 @@ func (m quickMeta) toTail() transcripttail.QuickMeta {
 		ContextTokens:     m.contextTokens,
 		ContextWindow:     m.contextWindow,
 		ContextAt:         m.contextAt,
+		ContextCompacted:  m.contextCompacted,
+		LastCompactAt:     m.lastCompactAt,
 		CodexContextTotal: m.codexContextTotal,
 		CacheTTL:          m.cacheTTL,
 		ContextStats:      m.contextStats,
@@ -408,6 +415,8 @@ func quickMetaFromTail(t transcripttail.QuickMeta) quickMeta {
 		contextTokens:     t.ContextTokens,
 		contextWindow:     t.ContextWindow,
 		contextAt:         t.ContextAt,
+		contextCompacted:  t.ContextCompacted,
+		lastCompactAt:     t.LastCompactAt,
 		codexContextTotal: t.CodexContextTotal,
 		cacheTTL:          t.CacheTTL,
 		contextStats:      t.ContextStats,

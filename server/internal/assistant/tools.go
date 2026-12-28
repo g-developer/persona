@@ -1107,7 +1107,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 				err = s.call(lctx, am.ID, DeviceSessionSend, params, &sent)
 			}
 			note.sent(lctx, err) // an unknown answer counts for the agent's next turn: it may still arrive
-			if err == nil {
+			if err == nil && !sent.deferred() {
 				s.progressMade(am.ID, c.SessionID, time.Now()) // the supervisor told it something: a new stretch (supervise_progress.go)
 			}
 			if err != nil {
@@ -1116,7 +1116,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 				}
 				return "", task.sendFailed(ctx, s, compensateEffort(err, sendUnknown(err)))
 			}
-			if handoff != nil {
+			if handoff != nil && !sent.deferred() {
 				return finish(lctx, fmt.Sprintf("Handoff %s confirmed for %s. It is waiting for %s to report the result.",
 					handoff.ID, handoff.origin, handoff.Target.Title)+handed.said()+s.supervisorBacklogHintOnWait(lctx, self, handoff.origin, reviewParked))
 			}

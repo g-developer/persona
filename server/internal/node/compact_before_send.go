@@ -10,8 +10,10 @@ import (
 
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/node/compactliveness"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
 )
@@ -45,6 +47,8 @@ var (
 	codexStartupLook = 8 * time.Second
 	// compactTurnWait bounds how long a message held for a compaction waits for the Agent's turn to end.
 	compactTurnWait = 6 * time.Hour
+	// claudeRecentCompactWindow bounds how recently a native Claude compact_boundary skips issuing another /compact.
+	claudeRecentCompactWindow = 2 * time.Minute
 )
 
 const compactGoneTicks = compactliveness.GoneTicks
@@ -145,6 +149,9 @@ func (n *Node) sendCompacting(ctx context.Context, id, text string, images []pro
 	}
 	compactable, why := n.compactableRuntime(id)
 	busy, _ := n.compactBusy(id)
+	if n.compactHeld.Pending(id) {
+		busy = true
+	}
 	tokens, window := n.contextUse(id)
 	full := proto.ContextNearlyFull(tokens, window)
 	switch compactliveness.DecidePlan(true, compactable, busy, full) {
@@ -152,7 +159,7 @@ func (n *Node) sendCompacting(ctx context.Context, id, text string, images []pro
 		n.logf("session %s: context %d of %d, mid-turn: the message waits for the turn, then a compaction", short(id), tokens, window)
 		markSendQueued(ctx)
 		noteCompact(ctx, true, false)
-		go n.sendAfterTurn(id, text, images, opts)
+		n.enqueueSendAfterTurn(id, text, images, opts)
 		return nil
 	case compactliveness.PlanThenSend:
 		unlock, err := n.inputTurn(ctx, id)
@@ -170,39 +177,49 @@ func (n *Node) sendCompacting(ctx context.Context, id, text string, images []pro
 
 // compactThenSend holds the input lock. Only the initial attempt may start a holder on a turn collision.
 func (n *Node) compactThenSend(ctx context.Context, id, text string, images []proto.Image, opts sendOpts, allowHold bool) error {
+	return n.compactThenSendWithHold(ctx, id, text, images, opts, allowHold, -1)
+}
+
+func (n *Node) compactThenSendWithHold(ctx context.Context, id, text string, images []proto.Image, opts sendOpts, allowHold bool, heldOff int64) error {
 	held := !allowHold // held behind a turn (sendAfterTurn), or behind the compaction's own turn: the next turn is its own
 	if tokens, window := n.contextUse(id); proto.ContextNearlyFull(tokens, window) {
 		if ok, _ := n.compactableRuntime(id); ok {
-			began := time.Now()
-			n.logf("session %s: context %d of %d tokens: compacting before the message goes in", short(id), tokens, window)
-			if err := n.compactLocked(ctx, id); err != nil {
-				switch classifyCompactFailure(err) {
-				case compactFailureHoldTurn:
-					if !allowHold {
-						return err
+			if n.compactRuntimeAgent(id) == "claude" && n.claudeRecentlyCompacted(id, heldOff) {
+				n.logf("session %s: Claude already auto-compacted natively; skipping redundant /compact", short(id))
+				noteCompact(ctx, false, true)
+				held = true
+			} else {
+				began := time.Now()
+				n.logf("session %s: context %d of %d tokens: compacting before the message goes in", short(id), tokens, window)
+				if err := n.compactLocked(ctx, id); err != nil {
+					switch classifyCompactFailure(err) {
+					case compactFailureHoldTurn:
+						if !allowHold {
+							return err
+						}
+						// The turn (often a goal resume) started in the same instant: never force /compact into it. Hold the
+						// message behind the turn and compact once it ends (#33691).
+						n.logf("session %s: a turn is active before /compact; holding the message until it ends", short(id))
+						markSendQueued(ctx)
+						noteCompact(ctx, true, false)
+						n.enqueueSendAfterTurn(id, text, images, opts)
+						return nil
+					case compactFailureQuit:
+						n.logf("session %s: compaction before the message failed after %s: %v", short(id), time.Since(began).Round(time.Second), err)
+						// A definite exit on a step of Persona's, not the user's: the assistant may resume it again (#11441).
+						n.state.stopped(id, proto.StopCompactFailed)
+						return refusal(proto.CodeCompactFailed, fmt.Sprintf("its context is nearly full (%d of %d tokens) and compacting it "+
+							"failed: %v. The message was not sent", tokens, window, err), map[string]any{"agent_quit": true})
+					default:
+						n.logf("session %s: compaction before the message failed after %s: %v", short(id), time.Since(began).Round(time.Second), err)
+						return refusal(proto.CodeCompactFailed, fmt.Sprintf("its context is nearly full (%d of %d tokens) and compacting it "+
+							"failed: %v. The message was not sent", tokens, window, err), map[string]any{})
 					}
-					// The turn (often a goal resume) started in the same instant: never force /compact into it. Hold the
-					// message behind the turn and compact once it ends (#33691).
-					n.logf("session %s: a turn is active before /compact; holding the message until it ends", short(id))
-					markSendQueued(ctx)
-					noteCompact(ctx, true, false)
-					go n.sendAfterTurn(id, text, images, opts)
-					return nil
-				case compactFailureQuit:
-					n.logf("session %s: compaction before the message failed after %s: %v", short(id), time.Since(began).Round(time.Second), err)
-					// A definite exit on a step of Persona's, not the user's: the assistant may resume it again (#11441).
-					n.state.stopped(id, proto.StopCompactFailed)
-					return refusal(proto.CodeCompactFailed, fmt.Sprintf("its context is nearly full (%d of %d tokens) and compacting it "+
-						"failed: %v. The message was not sent", tokens, window, err), map[string]any{"agent_quit": true})
-				default:
-					n.logf("session %s: compaction before the message failed after %s: %v", short(id), time.Since(began).Round(time.Second), err)
-					return refusal(proto.CodeCompactFailed, fmt.Sprintf("its context is nearly full (%d of %d tokens) and compacting it "+
-						"failed: %v. The message was not sent", tokens, window, err), map[string]any{})
 				}
+				n.logf("session %s: compacted in %s; the message goes in now", short(id), time.Since(began).Round(time.Second))
+				noteCompact(ctx, false, true)
+				held = true
 			}
-			n.logf("session %s: compacted in %s; the message goes in now", short(id), time.Since(began).Round(time.Second))
-			noteCompact(ctx, false, true)
-			held = true
 		}
 	}
 	if held { // whatever ran meanwhile, the manager gives the message's mark to the next turn
@@ -211,15 +228,40 @@ func (n *Node) compactThenSend(ctx context.Context, id, text string, images []pr
 	return n.sendLocked(ctx, id, text, images, opts)
 }
 
+func (n *Node) enqueueSendAfterTurn(id, text string, images []proto.Image, opts sendOpts) {
+	wait, release := n.compactHeld.Reserve(id)
+	go func() {
+		defer release()
+		if err := wait(context.Background()); err != nil {
+			return
+		}
+		n.sendAfterTurnLocked(id, text, images, opts)
+	}()
+}
+
 // sendAfterTurn is a held message: once the Agent's turn has ended, compacted if still nearly full, then
-// sent. One that cannot go in leaves the session waiting for the user with why (lostFirst), as a first message that
-// did not go in does: nobody waits on this call any more.
+// sent. One that cannot go in leaves the session waiting for the user with why (lostFirst) and notifies the Hub
+// immediately so supervised tasks do not sit silently until a periodic poll.
 func (n *Node) sendAfterTurn(id, text string, images []proto.Image, opts sendOpts) {
+	release := n.compactHeld.Take(id)
+	defer release()
+	n.sendAfterTurnLocked(id, text, images, opts)
+}
+
+func (n *Node) sendAfterTurnLocked(id, text string, images []proto.Image, opts sendOpts) {
 	ctx, cancel := context.WithTimeout(context.Background(), compactTurnWait+compactBeforeSendDeadline)
 	defer cancel()
+	heldOff := int64(-1)
+	if path := n.transcriptPath(id); path != "" {
+		if st, err := os.Stat(path); err == nil {
+			heldOff = st.Size()
+		}
+	}
 	fail := func(err error) {
 		n.logf("session %s: the message held for a compaction did not go in: %v", short(id), err)
 		n.lostFirst.set(id, fmt.Sprintf(lostCompact, err), time.Now())
+		n.emitCompactDelivery(id, opts.ClientMsgID, false, err)
+		n.notifySessionsSoon()
 	}
 	// A goal continuation can start between the wait and the collision check. Reserve input for one
 	// attempt so goal wakes and stale-turn reconciliation can still write during the next wait.
@@ -233,16 +275,35 @@ func (n *Node) sendAfterTurn(id, text string, images []proto.Image, opts sendOpt
 			fail(err)
 			return
 		}
-		err = n.compactThenSend(ctx, id, text, images, opts, false)
+		err = n.compactThenSendWithHold(ctx, id, text, images, opts, false, heldOff)
 		unlock()
 		if !errors.Is(err, errCompactTurnActive) {
 			if err != nil {
 				fail(err)
+				return
 			}
+			n.lostFirst.clear(id)
+			n.emitCompactDelivery(id, opts.ClientMsgID, true, nil)
+			n.notifySessionsSoon()
 			return
 		}
 		n.logf("session %s: another turn started before the held compaction; waiting for it to end", short(id))
 	}
+}
+
+func (n *Node) emitCompactDelivery(id, clientMsgID string, delivered bool, err error) {
+	if n.peer == nil {
+		return
+	}
+	ev := nodeproto.CompactDeliveryEvent{
+		SessionID:   id,
+		ClientMsgID: clientMsgID,
+		Delivered:   delivered,
+	}
+	if err != nil {
+		ev.Error = err.Error()
+	}
+	_ = n.peer.Notify(nodeproto.EventCompactDelivery, ev)
 }
 
 // lostCompact is why a session waits for the user when a message held for a compaction did not go in.
@@ -294,6 +355,7 @@ func (n *Node) compactLocked(ctx context.Context, id string) error {
 	if pane == "" {
 		pane = n.paneOf(id)
 	}
+	runtime := n.compactRuntimeAgent(id)
 	// A goal resume or another turn can start in the same instant the send is decided. Typing /compact into a live
 	// turn is not taken (the rollout records no command) and used to be misread as the Agent quitting (#33691):
 	// hand the message back to the hold-for-turn-end path instead.
@@ -314,7 +376,7 @@ func (n *Node) compactLocked(ctx context.Context, id string) error {
 		// A missing inventory entry is not an exit by itself: a wholesale inventory rebuild can drop a live Codex
 		// pane for one refresh while its identity is unresolved. Cross-check the terminal and rollout before the
 		// gone tracker confirms it.
-		obs := n.compactLivenessObservation(ctx, id, pane, registered)
+		obs := n.compactLivenessObservationFor(ctx, id, pane, runtime, registered)
 		live := !gone.Observe(obs)
 		compacted, grew, reason := compactliveness.Since(path, off)
 		if path == "" {
@@ -372,6 +434,55 @@ func isConfirmedQuit(err error) bool {
 	return errors.As(err, &quitErr)
 }
 
+func (n *Node) compactRuntimeAgent(id string) string {
+	if n.externalCodex(id) || n.codexJoined(id) {
+		return "codex"
+	}
+	if a, ok := n.agent(id); ok && a.Agent != "" {
+		return a.Agent
+	}
+	if path := n.transcriptPath(id); path != "" {
+		if st, err := os.Stat(path); err == nil {
+			if n.metaQuick(path, st).codex {
+				return "codex"
+			}
+			return "claude"
+		}
+	}
+	return ""
+}
+
+func (n *Node) claudeRecentlyCompacted(id string, heldOff int64) bool {
+	path := n.transcriptPath(id)
+	if path == "" {
+		return false
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	m := n.metaNow(path, st)
+	compactedSinceHold := false
+	if heldOff >= 0 {
+		compactedSinceHold, _, _ = compactliveness.Since(path, heldOff)
+	}
+	return compactliveness.RecentCompaction(m.contextCompacted, m.lastCompactAt, time.Now(), claudeRecentCompactWindow, compactedSinceHold)
+}
+
+// claudeRolloutFresh reports whether a Claude transcript has an open turn with recent content activity.
+func (n *Node) claudeRolloutFresh(id string) bool {
+	path := n.transcriptPath(id)
+	if path == "" {
+		return false
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	m := n.metaQuick(path, st)
+	return m.claudeTurn && !m.turnClosed && !m.contentAt.IsZero() && time.Since(m.contentAt) < claudeFresh
+}
+
 // compactRolloutFresh reports whether id's rollout tail has an open turn with activity inside codexFreshWorking.
 func (n *Node) compactRolloutFresh(_ context.Context, id string) bool {
 	path := n.transcriptPath(id)
@@ -386,18 +497,32 @@ func (n *Node) compactRolloutFresh(_ context.Context, id string) bool {
 	return compactliveness.FreshOpenTurn(m.turnOpen, m.turnActivityAt, time.Now(), codexFreshWorking)
 }
 
-// compactTurnCollisionNow checks host/TUI/fresh-rollout signs; a stale turn or an under-way compaction is no collision.
+// compactTurnCollisionNow checks host/TUI/fresh-rollout signs; a stale turn or an under-way Codex compaction is no collision.
 func (n *Node) compactTurnCollisionNow(ctx context.Context, id, pane string) bool {
 	busy, _ := n.compactBusy(id)
 	screenWorking := false
 	pctx, cancel := context.WithTimeout(ctx, compactLiveProbeTimeout)
 	defer cancel()
+	a, hasAgent := n.agent(id)
 	if pane == "" {
 		pane = n.paneOf(id)
-		if pane == "" {
-			a, _ := n.agent(id)
+		if pane == "" && hasAgent {
 			pane = a.PaneID
 		}
+	}
+	if n.compactRuntimeAgent(id) == "claude" {
+		if hasAgent && claudeSpinnerTitle(a.RawTitle) {
+			screenWorking = true
+		}
+		if _, compacting := n.ccPlugins.compaction(id); compacting {
+			screenWorking = true
+		}
+		if !screenWorking && pane != "" {
+			if text, err := n.readPane(pctx, pane, "recent", claude.LiveLines); err == nil && !claudeAtRestOnScreen(text) {
+				screenWorking = true
+			}
+		}
+		return compactliveness.NewTurnFacts(busy, n.claudeRolloutFresh(id), screenWorking).Collision()
 	}
 	if pane != "" {
 		if sc, err := n.codexScreen(pctx, pane); err == nil {
@@ -408,20 +533,46 @@ func (n *Node) compactTurnCollisionNow(ctx context.Context, id, pane string) boo
 }
 
 // compactLivenessObservation gathers one gone decision's facts when the inventory no longer lists id. A definite
-// terminal death confirms immediately; a readable Codex TUI or fresh rollout turn is live evidence; an unreadable
+// terminal death confirms immediately; a readable TUI or fresh rollout turn is live evidence; an unreadable
 // read says nothing and leaves the tracker debouncing.
 func (n *Node) compactLivenessObservation(ctx context.Context, id, pane string, registered bool) compactliveness.Observation {
+	return n.compactLivenessObservationFor(ctx, id, pane, "", registered)
+}
+
+func (n *Node) compactLivenessObservationFor(ctx context.Context, id, pane, runtime string, registered bool) compactliveness.Observation {
 	if registered {
 		return compactliveness.NewObservation(true, false, false)
+	}
+	if runtime == "" {
+		runtime = n.compactRuntimeAgent(id)
 	}
 	pctx, cancel := context.WithTimeout(ctx, compactLiveProbeTimeout)
 	defer cancel()
 	terminal, evidence := false, false
+	if runtime == "claude" {
+		if pane != "" {
+			text, err := n.readPane(pctx, pane, "recent", claude.LiveLines)
+			switch {
+			case err != nil:
+				terminal = isTerminalPaneError(err)
+			default:
+				_, spinner := claude.ParseStatus(text)
+				dialogOpen := screen.ParseDialog(text) != nil || screen.Choosing(text) || claude.TrustDialogShown(text)
+				evidence, terminal = compactliveness.ClaudeScreenEvidence(claude.InputBoxVisible(text), spinner, dialogOpen, false)
+			}
+		}
+		if !terminal {
+			if _, compacting := n.ccPlugins.compaction(id); compacting || n.claudeRolloutFresh(id) {
+				evidence = true
+			}
+		}
+		return compactliveness.NewObservation(false, terminal, evidence)
+	}
 	if pane != "" {
 		sc, err := n.codexScreen(pctx, pane)
 		switch {
 		case err != nil:
-			terminal = herdr.IsPaneNotFound(err) || errors.Is(err, host.ErrNotRunning) || errors.Is(err, errTerminalFinished)
+			terminal = isTerminalPaneError(err)
 		default:
 			evidence, terminal = compactliveness.ScreenEvidence(sc.View, sc.Working, sc.Compacting, false)
 		}
@@ -430,6 +581,10 @@ func (n *Node) compactLivenessObservation(ctx context.Context, id, pane string, 
 		evidence = true
 	}
 	return compactliveness.NewObservation(false, terminal, evidence)
+}
+
+func isTerminalPaneError(err error) bool {
+	return herdr.IsPaneNotFound(err) || errors.Is(err, host.ErrNotRunning) || errors.Is(err, errTerminalFinished)
 }
 
 // codexComposerReady waits, for a Codex in one of Persona's terminals that does not go through its app-server, until

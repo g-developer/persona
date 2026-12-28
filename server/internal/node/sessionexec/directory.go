@@ -134,6 +134,32 @@ func (q *Queue) Take(id string) func() {
 	return release
 }
 
+// Pending reports whether id currently has an in-flight or queued slot.
+func (q *Queue) Pending(id string) bool { return q.tailOf(id) != nil }
+
+// Reserve claims id's next FIFO slot synchronously. Wait blocks until earlier
+// slots release (or ctx cancels); release must be called once.
+func (q *Queue) Reserve(id string) (func(context.Context) error, func()) {
+	release, ahead := q.reserve(id, true)
+	wait := func(ctx context.Context) error {
+		if ahead != nil {
+			select {
+			case <-ahead:
+			case <-ctx.Done():
+				// A cancelled middle request cannot let its successors overtake.
+				go func() { <-ahead; release() }()
+				return ctx.Err()
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			release()
+			return err
+		}
+		return nil
+	}
+	return wait, release
+}
+
 // Wait returns once everything queued now, for any key, is done.
 func (q *Queue) Wait() {
 	q.mu.Lock()

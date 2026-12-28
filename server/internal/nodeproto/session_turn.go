@@ -8,3 +8,15 @@ package nodeproto
 // running turn (its send answered queued), told by the node or, for a node too old to, by the hub as its own event
 // to the manager (assistantwire.EventInputQueued), which takes it as this one (assistantwire.QueuedTurn).
 const EventSessionTurn = "session.turn"
+
+// EventCompactDelivery reports the outcome of a held post-turn compaction send
+// back to the manager/hub so failures do not sit silently in local node state.
+const EventCompactDelivery = "session.compact_delivery"
+
+// CompactDeliveryEvent is the payload of EventCompactDelivery.
+type CompactDeliveryEvent struct {
+	SessionID   string `json:"session_id"`
+	ClientMsgID string `json:"client_msg_id,omitempty"`
+	Delivered   bool   `json:"delivered"`
+	Error       string `json:"error,omitempty"`
+}

@@ -1,9 +1,11 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/nwverse/persona/server/internal/assistant/mcpwaitreport"
 	"slices"
 	"strings"
@@ -72,6 +74,10 @@ func (s *Service) nodeEvent(machine, event string, params json.RawMessage) bool 
 		s.topics().ItemsChanged(machine, params)
 		s.observeToolItems(machine, params, SessionItems{})
 	}
+	if event == nodeproto.EventCompactDelivery {
+		s.handleCompactDeliveryEvent(machine, params)
+		return false
+	}
 	if !s.fleetOn() {
 		return true
 	}
@@ -136,6 +142,35 @@ func (s *Service) nodeEvent(machine, event string, params json.RawMessage) bool 
 		// the hub shows it to the apps (hook_event)
 	}
 	return true
+}
+
+func (s *Service) handleCompactDeliveryEvent(machine string, params json.RawMessage) {
+	var ev nodeproto.CompactDeliveryEvent
+	if json.Unmarshal(params, &ev) != nil || ev.SessionID == "" {
+		return
+	}
+	if ev.Delivered {
+		s.progressMade(machine, ev.SessionID, time.Now())
+		return
+	}
+	t, ok := s.taskOf(context.Background(), machine, ev.SessionID)
+	if !ok || t.DoneAt != nil || t.Supervision == nil {
+		return
+	}
+	detail := "Held message compaction/delivery failed."
+	if ev.Error != "" {
+		detail = fmt.Sprintf("Held message compaction/delivery failed: %s", ev.Error)
+	}
+	s.signal(superviseSignal{
+		Todo:    t.ID,
+		Kind:    sigIdle,
+		Handoff: true,
+		Machine: machine,
+		Session: ev.SessionID,
+		Key:     "compact-delivery-failed:" + cmp.Or(ev.ClientMsgID, ev.SessionID),
+		Detail:  detail,
+		At:      time.Now(),
+	})
 }
 
 type nodeInteractionEnd struct {
