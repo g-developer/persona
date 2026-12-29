@@ -628,6 +628,8 @@ struct TabBarCount: View {
     let count: Int
     /// What VoiceOver says for it ("3 need you"); by default the exact number.
     var label: String? = nil
+    /// Surface color used for the outer cutout ring around the badge.
+    var ring: Color = Theme.pageBackground
 
     var body: some View {
         if let text = CountBadge.text(count) {
@@ -640,7 +642,7 @@ struct TabBarCount: View {
                 .frame(minWidth: Theme.Size.badge, minHeight: Theme.Size.badge)
                 .background(Theme.tabBarBadge, in: .capsule)
                 .padding(Theme.Shell.tabBarBadgeRing)
-                .background(Theme.pageBackground, in: .capsule)
+                .background(ring, in: .capsule)
                 .fixedSize()
                 .accessibilityLabel(label ?? String(count))
                 .accessibilityShowsLargeContentViewer()
@@ -731,17 +733,9 @@ private struct ButtonSegmentAccess: ViewModifier {
 /// which is a menu (#24480). The caller gives it the menu's accessible name.
 struct ShellCircleLabel: View {
     var symbol: String
-    @Environment(\.buiTheme) private var theme
 
     var body: some View {
-        ThemedIcon(symbol)
-            .font(Theme.Font.heading)
-            .fontWeight(.medium)
-            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-            .foregroundStyle(AppStyle.current.usesBeautifulUI ? theme.colors.ink : Color.primary)
-            .scaledFrame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget)
-            .contentShape(.circle)
-            .modifier(CircleSurface())
+        ChromeCircleLabel(symbol: symbol, style: .glass, metrics: .shell)
     }
 }
 
@@ -749,26 +743,38 @@ struct ShellCircleButton: View {
     var symbol: String
     var label: String
     var id: String
+    var history = false
+    var phoneMore = false
     var action: () -> Void
-    @Environment(\.buiTheme) private var theme
 
     var body: some View {
         Button {
             Haptics.tap()
             action()
         } label: {
-            ThemedIcon(symbol)
-                .font(Theme.Font.heading)
-                .fontWeight(.medium) // a touch heavier and rounder, like ChatGPT's line icons
-                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                .foregroundStyle(AppStyle.current.usesBeautifulUI ? theme.colors.ink : Color.primary)
-                .scaledFrame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget)
+            if phoneMore {
+                Group {
+                    if history {
+                        HistoryMark(roomy: true)
+                    } else {
+                        ThemedIcon(symbol, fitted: true)
+                            .frame(width: Theme.Size.icon, height: Theme.Size.icon)
+                    }
+                }
+                .foregroundStyle(Theme.primaryText)
+                .frame(width: Theme.PhoneChats.doneHeight, height: Theme.PhoneChats.doneHeight)
                 .contentShape(.circle)
+                .chromeSurface(in: Circle())
+            } else if history {
+                HistoryMark()
+                    .tapTargetFrame()
+                    .contentShape(.circle)
+                    .chromeSurface(in: Circle())
+            } else {
+                ShellCircleLabel(symbol: symbol)
+            }
         }
-        .buttonStyle(.plain)
-        .modifier(CircleSurface())
-        .accessibilityLabel(label)
-        .accessibilityIdentifier(id)
+        .chromeCircleControl(label: label, id: id)
     }
 }
 
@@ -786,6 +792,7 @@ struct ShellPersonaButton: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     var id: String
     var action: () -> Void
+    var history = false
 
     /// How far up and left of the face frame's lower right corner the dot goes so that it lies on the face's rim at
     /// 45°, just inside the round face: its center `face / 2 - dot / 2` from the face's, down and right.
@@ -810,12 +817,19 @@ struct ShellPersonaButton: View {
             Haptics.tap()
             action()
         } label: {
-            PersonaDot(size: Theme.Size.tapTarget * k, state: state)
-                .contentShape(.circle)
+            if history {
+                HistoryMark()
+                    .tapTargetFrame()
+                    .contentShape(.circle)
+                    .chromeSurface(in: Circle())
+            } else {
+                PersonaDot(size: Theme.Size.tapTarget * k, state: state)
+                    .contentShape(.circle)
+            }
         }
         .buttonStyle(.plain)
         .overlay(alignment: .bottomTrailing) {
-            if inbox {
+            if inbox && !history {
                 let shift = Self.dotShift(face: Theme.Size.tapTarget * k, dot: dot)
                 InboxDot(size: dot).offset(x: shift, y: shift)
             }
@@ -841,11 +855,6 @@ private struct InboxDot: View {
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }
-}
-
-/// A round button's surface: glass, or in the BeautifulUI style its raised white circle.
-private struct CircleSurface: ViewModifier {
-    func body(content: Content) -> some View { content.chromeSurface(in: Circle()) }
 }
 
 extension View {

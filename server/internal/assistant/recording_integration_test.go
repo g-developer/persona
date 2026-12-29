@@ -29,7 +29,6 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
-	"github.com/nwverse/persona/server/internal/moduleswitch"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -41,7 +40,7 @@ func TestBusHelloNamesRecordingDay(t *testing.T) {
 	p, _ := b.client.HelloParams().(map[string]any)
 	caps, _ := p["capabilities"].([]string)
 	// The recording module's capabilities, only when the build has it (persona_without_recording leaves them out).
-	if on := meetingbook.RecordingInBuild(moduleswitch.Set{}); slices.Contains(caps, assistantwire.CapabilityRecordingDay) != on ||
+	if on := meetingbook.RecordingCompiled(); slices.Contains(caps, assistantwire.CapabilityRecordingDay) != on ||
 		slices.Contains(caps, assistantwire.CapabilityMeetingAttendance) != on {
 		t.Fatalf("capabilities %v (module in the build: %v)", caps, on)
 	}
@@ -534,7 +533,7 @@ func TestJustMeMarkHoldsThroughBackgroundWork(t *testing.T) {
 	const key = "mac/s1"
 	check := func() { // the delayed check of the latest end
 		t.Helper()
-		gen, ok := donealert.TurnGen(ft.s.turnsBook(), key)
+		gen, ok := donealert.TurnGen(&ft.s.fleet.done, key)
 		if !ok {
 			t.Fatal("no turn tracked")
 		}
@@ -563,7 +562,7 @@ func TestJustMeMarkHoldsThroughBackgroundWork(t *testing.T) {
 	if got := ft.pushesOf(assistantwire.NotifyDone, 1, 0); len(got) != 0 {
 		t.Fatalf("the Just me work's end was pushed: %+v", got)
 	}
-	if !ft.s.turnsBook().StartOf(key).IsZero() {
+	if !ft.s.fleet.done.StartOf(key).IsZero() {
 		t.Fatal("the Just me turn stays tracked: the next turn would take its start and its hold")
 	}
 	advance(time.Minute)
@@ -1023,13 +1022,13 @@ func TestRecordingFollowsItsModule(t *testing.T) {
 		name string
 		off  []string
 		on   bool
-	}{{"build", nil, meetingbook.RecordingInBuild(moduleswitch.Set{})}, {"switched off", []string{"recording"}, false}} {
+	}{{"build", nil, meetingbook.RecordingCompiled()}, {"switched off", []string{"recording"}, false}} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFakeHub()
 			st := &memStore{}
 			mustDo(t, st.PutSetting(t.Context(), meetingbook.WriterSettingKey, meetingbook.WriterSetting{Mode: meetingbook.WriterCandidate}))
 			s := withSettings(t, f, New(Options{Hub: f, Logf: testLogf(t), ModulesOff: c.off, Store: func() Store { return st }}))
-			if s.recordingModuleOn() != c.on {
+			if s.recordingModuleOn() != c.on || len(withRecording([]string{assistantwire.CapabilityRecordingDay}, s)) != 0 {
 				t.Fatalf("recording module on = %v, want %v", s.recordingModuleOn(), c.on)
 			}
 			// In Wave C7 candidate mode, routes are served by the recording extension process; without a running

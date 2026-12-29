@@ -1495,7 +1495,7 @@ func (s *Service) reportNowSignal(ctx context.Context, t Todo, machine, session,
 	if done && current.Supervision != nil && current.Supervision.Waits != nil {
 		if _, _, err := s.updateSupervisionGuardedAt(ctx, t.ID, taskapp.MaxTime(now, current.Supervision.UpdatedAt), func(cur Todo) bool {
 			return cur.Phase != assistantwire.TaskPhaseWaiting && !taskRepositoryAgentLinkedAt(cur, machine, session).IsZero() &&
-				!spawnedCaller(cur, machine, session) && !s.currentDecisionCardPending(cur) &&
+				!spawnedCaller(cur, machine, session) && !s.accept.DecisionPending(cur.ID, taskFacts(cur)) &&
 				!taskapp.PendingOwnerQuestion(cur.ID, s.pendingQuestions())
 		}, func(v *Supervision) bool {
 			w, work := v.Waits, v.ownerSessionWork(machine, session)
@@ -1550,7 +1550,7 @@ func (s *Service) reportNowSignal(ctx context.Context, t Todo, machine, session,
 	}
 	noted := s.noteProgress(ctx, t.ID, progress)
 	// Suppressing a wake must still allow the report to update the ledger and feed.
-	if !s.deliverReportingReport(ctx, t, g) && s.supervisionAllowed(ctx, g) && !s.reporterStopped(ctx, t.Origin) {
+	if !s.turnSignalSuppressed(ctx, g) && !s.deliverReportingReport(ctx, t, g) && s.supervisionAllowed(ctx, g) && !s.reporterStopped(ctx, t.Origin) {
 		if ctx.Value(queuedReportDeliveryKey{}) != nil && g.level() != supervisionInfo {
 			if !s.signalReplacing(nil, g) && !s.supervisePendingDurably([]superviseSignal{g}) {
 				s.supervise.mu.Lock()

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -16,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/assistant/inboxsend"
+	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistant/supervisepure"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -75,7 +75,7 @@ func uncertainReplyOperation(it *InboxItem, g *InboxSuggestion, text string, ign
 	actual.Mentions = activeReplyMentions(text, g.Mentions)
 	target := record.SuggestionReplyTarget(it)
 	for _, a := range it.SuggestionAttempts {
-		if a != nil && (a.Status == suggestionUnknown || a.Status == suggestionSending) && a.Target == target && sameReplySuggestionMode(actualReply(a), &actual, ignoreDraftingProvenance) {
+		if a != nil && (a.Status == suggestionUnknown || a.Status == suggestionSending) && a.Target == target && record.SameReplySuggestion(actualReply(a), &actual, ignoreDraftingProvenance) {
 			return a
 		}
 	}
@@ -124,53 +124,9 @@ func (b *inboxBook) settleReplyAliases(it *InboxItem, a *InboxSuggestionAttempt)
 	}
 }
 
-func copySuggestion(g *InboxSuggestion) *InboxSuggestion {
-	if g == nil {
-		return nil
-	}
-	raw, _ := json.Marshal(g)
-	var out InboxSuggestion
-	_ = json.Unmarshal(raw, &out)
-	return &out
-}
+func copySuggestion(g *InboxSuggestion) *InboxSuggestion { return record.CopySuggestion(g) }
 
-func sameReplySuggestion(a, b *InboxSuggestion) bool {
-	return sameReplySuggestionMode(a, b, false)
-}
-
-func sameReplySuggestionMode(a, b *InboxSuggestion, ignoreDraftingProvenance bool) bool {
-	if a == nil || b == nil || a.Kind != SuggestReply || b.Kind != SuggestReply || a.Handback || b.Handback {
-		return false
-	}
-	x, y := *a, *b
-	// Notes only explain the card; due dates, directories and machines do not execute on a reply. Changing one
-	// cannot turn the same actual uncertain send into a new version with another send identity.
-	x.Note, y.Note, x.Due, y.Due, x.Cwd, y.Cwd, x.MachineID, y.MachineID = "", "", "", "", "", "", "", ""
-	if ignoreDraftingProvenance {
-		// Only an on-demand draft may project an earlier uncertain physical send onto its own card. Ordinary new
-		// suggestions keep Conversation and Owner as distinct explicit intents and must never inherit that outcome.
-		x.Conversation, y.Conversation, x.Owner, y.Owner = nil, nil, nil, nil
-	}
-	// Classification snapshots authorize a card; they do not identify the physical reply. A policy revision must not
-	// turn the same recipient, text and send ID into a new operation after an uncertain outcome.
-	x.ReplyCategory, y.ReplyCategory, x.ReplyMode, y.ReplyMode = "", "", "", ""
-	x.ReplyClassifiedOf, y.ReplyClassifiedOf, x.ReplyPolicyRev, y.ReplyPolicyRev = "", "", "", ""
-	x.ReplyReviewed, y.ReplyReviewed = false, false
-	x.ReplyInstruction, y.ReplyInstruction = "", ""
-	x.ReplyPublicationFailed, y.ReplyPublicationFailed = false, false
-	x.OnDemand, y.OnDemand = false, false
-	x.ReplyPublicationPending, y.ReplyPublicationPending = false, false
-	if !slices.Equal(x.Changes, y.Changes) || !slices.Equal(x.Mentions, y.Mentions) {
-		return false
-	}
-	x.Changes, y.Changes = nil, nil
-	x.Mentions, y.Mentions = nil, nil
-	x.Links, y.Links = nil, nil
-	x.ReplyPolicy, y.ReplyPolicy = nil, nil
-	x.LintReport, y.LintReport, x.TelemetryLintReport, y.TelemetryLintReport, x.ComposeAnnotated, y.ComposeAnnotated = nil, nil, nil, nil, false, false
-	x.Version, y.Version, x.At, y.At, x.ToneCard, x.DraftSeq, y.DraftSeq, x.DraftSeqKnown, y.DraftSeqKnown = 0, 0, time.Time{}, time.Time{}, y.ToneCard, 0, 0, false, false // the card and watermark are no part of the reply
-	return reflect.DeepEqual(x, y)
-}
+func sameReplySuggestion(a, b *InboxSuggestion) bool { return record.SameReplySuggestion(a, b, false) }
 
 func sameReplyAuthorization(a, b *InboxSuggestion) bool {
 	return a != nil && b != nil && a.ReplyCategory == b.ReplyCategory && a.ReplyMode == b.ReplyMode &&
@@ -298,7 +254,7 @@ func inboxAttemptPayloadSummary(a *InboxSuggestionAttempt, selectedSender proto.
 	}
 	var mentions []connectorwire.OutboundMention
 	if mailKey == "" {
-		mentions = inboxMentionsForPrepare(a.Text, a.Mentions)
+		mentions, _ = outboundtext.InboxMentionsForPrepareDetail(a.Text, a.Mentions)
 	}
 	prep := outboundvoice.PrepareInboxReplyEnvelope(a.Target, mailKey, string(selectedSender), a.Text, mentions, changes)
 	return prep.DraftPayloadHash(), prep.DraftPayloadHash(), prep.UnresolvedEntityCount()
@@ -311,7 +267,7 @@ func inboxDispatchPayloadHash(it *InboxItem, selectedSender proto.SenderKey, tex
 	}
 	var hashMentions []connectorwire.OutboundMention
 	if mailKey == "" {
-		hashMentions = inboxMentionsForPrepare(text, mentions)
+		hashMentions, _ = outboundtext.InboxMentionsForPrepareDetail(text, mentions)
 	}
 	return outboundvoice.ComputeInboxReplyPayloadHash(record.SuggestionReplyTarget(it), mailKey, string(selectedSender), text, hashMentions, changes)
 }
@@ -511,7 +467,7 @@ func (s *Service) confirmSuggestionReplyLocked(ctx context.Context, it *InboxIte
 			b.Release()
 			return InboxItem{}, errInboxItemDone
 		}
-		if inboxVisibilityWithMembersExcludedLocked(b, it, freshCfg.Visibility) {
+		if b.VisibilityWithMembersExcludedLocked(it, freshCfg.Visibility) {
 			out := it.Listed()
 			b.Release()
 			return out, errCannotReply
@@ -596,17 +552,23 @@ func (s *Service) confirmSuggestionReplyLocked(ctx context.Context, it *InboxIte
 			selectedAlreadySaved = true
 		} else {
 			var resolveErr error
-			chosen, resolveErr = s.resolveSelectedInboxSender(ctx, spec, text, activeMentions, in.SelectedSender)
+			var msg outboundtext.Message
+			msg, chosenWireMentions, resolveErr = outboundtext.PrepareInboxOutboundPayload(text, activeMentions)
+			if resolveErr != nil {
+				out, _ := b.SnapshotItemListed(expectedID)
+				return out, errInboxInvalidSender
+			}
+			chosen, resolveErr = s.resolveSelectedInboxSender(ctx, spec, text, chosenWireMentions, in.SelectedSender)
 			if resolveErr != nil {
 				out, _ := b.SnapshotItemListed(expectedID)
 				return out, resolveErr
 			}
-			var payloadErr error
-			chosenSendText, chosenAuditText, chosenWireMentions, payloadErr = prepareInboxOutboundPayload(text, activeMentions, chosen.Connector)
-			if payloadErr != nil {
+			chosenSendText, resolveErr = outboundtext.InboxSendText(msg, chosen)
+			if resolveErr != nil {
 				out, _ := b.SnapshotItemListed(expectedID)
 				return out, errInboxInvalidSender
 			}
+			chosenAuditText = chosenSendText
 		}
 		b.Hold()
 		var out InboxItem
@@ -692,7 +654,7 @@ func (s *Service) confirmSuggestionReplyLocked(ctx context.Context, it *InboxIte
 						msgIDs := inboxItemMessageIDs(it)
 						uniqueDM := liveTK.Kind() == connectorwire.TargetKindUserP2P && b.countOpenItemsMatchingPeersLocked(liveTK.Connector(), liveTK.AccountScope(), peers) == 1
 						for _, fact := range facts {
-							if ownSend(it, "") && fact.InboxItemID() == it.ID {
+							if it.OwnSend("") && fact.InboxItemID() == it.ID {
 								continue
 							}
 							fv := supervisepure.NewSendFactView(fact.Delivered(), fact.Identity(), true, fact.TargetKind(), fact.SettledSeq(), fact.At(), fact.ReplyTo(), fact.InboxItemID(), fact.SuggestionVersion(), false)
@@ -778,7 +740,7 @@ func (s *Service) confirmSuggestionReplyLocked(ctx context.Context, it *InboxIte
 	b.Hold()
 	conflict := b.replyAttemptConflict(it, a)
 	current := conflict == nil && replyPolicySendGate(it, g, freshCfg.ReplyPolicy) == nil &&
-		!inboxVisibilityWithMembersExcludedLocked(b, it, freshCfg.Visibility)
+		!b.VisibilityWithMembersExcludedLocked(it, freshCfg.Visibility)
 	policyErr := verifyReplyPolicySendAttemptLocked(it, a, livePolicy)
 	b.Release()
 	if !current {

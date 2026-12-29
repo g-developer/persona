@@ -69,7 +69,7 @@ func (s *Service) fleetLive() *fleetlive.Component {
 		TellCounts:                s.tellCounts,
 		TellTrays:                 s.tellTrays,
 		TodoCounts:                l.counts.todos.kept,
-		TurnStarts:                func() func(key string) time.Time { return s.turnsBook().StartOf },
+		TurnStarts:                func() func(key string) time.Time { return s.fleet.done.StartOf },
 		VisiblePendingCards: func(cutoffs map[[2]string]time.Time) ([]proto.Interaction, map[string]bool) {
 			return s.visiblePendingCards(inventoryOption{round: &roundCutoffs{m: cutoffs}})
 		},
@@ -115,7 +115,7 @@ func (s *Service) tellTrays(agents, quiet []fleetlive.Input, ixs []proto.Interac
 		if st := s.store(); st != nil { // a plan is decoded again only once its row changed (#34657)
 			return traytell.PlanMap(ctx, &s.fleet.live.trays, ids, st.TaskPlansByID)
 		}
-		raw, _ := s.taskPlanMap(ctx, ids)
+		raw, _ := s.planReads().byID(ctx, ids)
 		return traytell.PlansFrom(raw, trayPlanFrom)
 	}
 	for _, ev := range s.fleet.live.trays.Round(gen, rows, plans, in, traytell.Sessions(agents, quiet), zoneOf(cfg.Timezone)) {

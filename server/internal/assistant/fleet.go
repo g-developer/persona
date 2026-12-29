@@ -70,11 +70,7 @@ type fleetBook struct {
 	engagementLoaded bool                               // engagement holds the table's rows (loadEngagement succeeded once)
 	stateMarks       fleetstate.Book                    // the published state and when each session entered it
 	upstream         map[[2]string]upstreamStreak       // (machine, session) -> consecutive no-work upstream 5xx turns (fleet_upstream.go)
-	notified         map[string]time.Time               // assistant conversation -> when it last pushed with notify_user
-	// reportSent: assistant conversation -> when a scheduled run or a task notice was sent into it (noteReportTurn):
-	// the turn it starts is pushed however short it is.
-	reportSent map[string]time.Time
-	codexTurn  fleetstate.Turn // the first saves of new Codex cards and the session-over pass take turns (fleet_ix_codex.go)
+	codexTurn        fleetstate.Turn                    // the first saves of new Codex cards and the session-over pass take turns (fleet_ix_codex.go)
 	// cardTell serializes telling the hub a card with checking it is still held (fleet_ix.go tellCard).
 	cardTell sync.Mutex
 	// A card can be withdrawn while it is being told. Reconnect takes both locks to order its
@@ -84,15 +80,10 @@ type fleetBook struct {
 	codexEnded     map[string]time.Time // Codex card id -> when the node stopped listing it (fleet_ix_codex.go)
 	// An exact occurrence can still be in an in-flight node inventory after its receipt.
 	codexAnswered map[string]time.Time
-	// screenAnswered: screen card id -> when it was answered (fleet_ix_screen.go screenJustAnsweredLocked)
-	screenAnswered map[string]answeredScreen
-	screenProbes   screencard.Probes
-	// screenDetached: screen card id -> the card its node's connection ended while it was open, or that went while its
-	// terminal could not be read: read again off the same dialog, it is that card, not a new question (screencard.Back).
-	screenDetached map[string]screencard.Gone
-	// screenHandedBack: screen card id -> the card handed back to the computer (screencard.HandedBack):
-	// the same dialog still on screen gets no new card until the agent moves on (#4867).
-	screenHandedBack map[string]screencard.Gone
+	// screen owns the screen-card occurrence memory (answered holds, probe
+	// coalescing, detached and handed-back marks) with its own lock; the rules
+	// and records live in screencard.Book (fleet_ix_screen.go).
+	screen screencard.Book
 	// handoffBy: hand-off card id -> the approval that claimed it, with the device the hub vouched for (secret_handoff.go:
 	// only such an approval counts).
 	handoffBy map[string]handoffClaim
@@ -104,18 +95,17 @@ type fleetBook struct {
 	upgradeEvery, upgradeFor time.Duration  // override screenUpgradeEvery / screenUpgradeFor (0: those; upgradeScreenCard)
 	proposalRetry, judgeWait time.Duration  // override reconcileOwnerProposalClaim's 200 ms between tries and approveStandingInteraction's 5 s (0: those)
 	upgrades                 sync.WaitGroup // active screen-upgrade loops; database-backed fixtures wait during teardown
-	completionRuns           sync.WaitGroup // delayed turn completions already running when a fixture tears down
 	resolvedRuns             sync.WaitGroup // answered cards' hooks still running (interactionResolvedSoon)
 	followUps                atomic.Int32   // publish's fleet follow-ups still running: tests wait for none, nothing else reads it
-	completionTimers         map[*time.Timer]struct{}
-	completionStopped        bool // test teardown only: no new delayed completion after the drain starts
+	// done owns the finished-turn state and verdict (turn generations, Stop signatures, the own-push and report
+	// marks); its groups have their own locks, independent of fleet.mu.
+	done donealert.Book
+	// delayer schedules the delayed turn-end callbacks shared by finished pushes and Agents triage.
+	delayer turnDelayer
 	// hooked: Persona's hooks run in the session (a hook event came since the manager started).
-	hooked map[[2]string]bool
-	// stopSigs tracks Stop reply signatures and already-pushed completion signatures (donealert.StopSigs).
-	stopSigs donealert.StopSigs
-	turns    *donealert.Turns // "machine/session" -> the turn in progress, for the finished push
-	clients  assistantwire.Clients
-	prev     map[string]map[string]turnPrev // each machine's list setSessions saw last, by session id
+	hooked  map[[2]string]bool
+	clients assistantwire.Clients
+	prev    map[string]map[string]turnPrev // each machine's list setSessions saw last, by session id
 	// prevConn: the node connection (devices' ConnectedAt) each machine's prev list came on.
 	// heldRows: the last listed row of each Agent with a held message, by machine and session. These display-only
 	// copies recreate a missing row; the devices' inventory stays authoritative for delivery.
@@ -154,12 +144,9 @@ type fleetBook struct {
 	crossChildren map[string]map[string]bool // parentMachine -> referencing childMachines
 
 	// subagents: durable child (machine, session) -> parent/task provenance restored on demand by visible
-	// target identity from a2a_tasks, legacy dispatches, and task_spawn todo agents (subagent_index.go).
-	subagentsMu           sync.RWMutex
-	subagentsLegacyLoaded bool
-	subagents             map[[2]string]subagentLink
-	subagentsChecked      map[string]map[string]struct{} // machine -> checked sessionIDs
-	subagentsByTask       map[string][2]string
+	// target identity from a2a_tasks, legacy dispatches, and task_spawn todo agents (subagent_index.go). It has its
+	// own lock.
+	subagents fleetinventory.SubagentIndex
 	// prefs: the Agents display settings with the hub's pins and deleted-session notes, made on first use
 	// (agents_display.go).
 	prefs atomic.Pointer[agentprefs.Component]

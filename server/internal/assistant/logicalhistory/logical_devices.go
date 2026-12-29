@@ -244,6 +244,23 @@ func (c *Component) PhysicalDevices() ports.Devices {
 	return c.w.DeviceLayer()
 }
 
+// ReconnectGrace identifies a retained device snapshot, which can report online
+// while a source read would wait for the new connection.
+func (c *Component) ReconnectGrace(machine string) bool {
+	if d := c.PhysicalDevices(); d != nil {
+		shown, ok := d.Shown(machine)
+		return ok && time.Now().Before(shown.Until)
+	}
+	return false
+}
+
+// Connected says whether machine's own node is connected to this process now and has listed its sessions on that
+// connection: neither a reconnect grace nor another computer a conversation moved to counts.
+func (c *Component) Connected(machine string) bool {
+	d := c.PhysicalDevices()
+	return d != nil && machine != "" && fleetinventory.CurrentConnectionFresh(d, machine)
+}
+
 // RootMachine is the id c is registered under when machine names the same computer (conversationhistory.RootMachine).
 func (c *Component) RootMachine(root *db.LogicalConversation, machine, session string) string {
 	return conversationhistory.RootMachine(c.PhysicalDevices(), root, machine, session)

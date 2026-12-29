@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/agentdelivery"
 	"github.com/nwverse/persona/server/internal/assistant/todohandoff"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -83,8 +84,8 @@ func (s *Service) handoffOwnerWait(t Todo) bool {
 	if t.Supervision.Waits != nil || t.Supervision.State == reviewNeedsUser {
 		return true
 	}
-	a, ok := s.askCopy(t.ID)
-	return ok && !a.AskedAt.IsZero() && a.AcceptedAt.IsZero() && !acceptAskStale(&a, t) && !acceptAskEnded(&a, t)
+	a, ok := s.accept.Ask(t.ID)
+	return ok && !a.AskedAt.IsZero() && a.AcceptedAt.IsZero() && !a.Stale(taskFacts(t)) && !a.Ended(taskFacts(t), "")
 }
 
 func (s *Service) prepareTaskHandoff(ctx context.Context, self, machine, session string, req taskHandoffRequest) (*preparedHandoff, error) {
@@ -274,7 +275,8 @@ func (s *Service) reportTaskHandoff(ctx context.Context, machine, session string
 			text += "\n" + item
 		}
 	}
-	changed, err := s.finishTaskHandoff(ctx, origin.ID, p.Handoff.ID, outcome, clip(text, 3000), now, false)
+	changed, err := s.finishTaskHandoff(ctx, origin.ID, p.Handoff.ID, outcome,
+		agentdelivery.BoundDiagnosticExcerpt(text, p.Handoff.ArtifactRef, "handoff report", agentdelivery.DefaultDiagnosticExcerptBytes), now, false)
 	if err != nil {
 		return "", err
 	}
@@ -380,5 +382,6 @@ func (s *Service) handoffResultsTold(ctx context.Context, signals []superviseSig
 }
 
 func handoffResultDetail(h *taskHandoff) string {
-	return todohandoff.FormatResultDetail(h.Target.TodoID, h.Target.Title, h.Head, h.ArtifactRef, h.Target.Check, h.Result, h.Detail)
+	detail := agentdelivery.BoundDiagnosticExcerpt(h.Detail, h.ArtifactRef, "handoff detail", agentdelivery.DefaultDiagnosticExcerptBytes)
+	return todohandoff.FormatResultDetail(h.Target.TodoID, h.Target.Title, h.Head, h.ArtifactRef, h.Target.Check, h.Result, detail)
 }

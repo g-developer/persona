@@ -366,9 +366,9 @@ func (s *Service) toolTodoGet(ctx context.Context, machine, self string, args js
 			fmt.Fprintf(&b, "- %s/%s %q %s\n", ag.MachineID, ag.SessionID, clip(oneLine(ag.Title), 80), state)
 		}
 	}
-	if a, ok := s.askCopy(t.ID); ok && decisionOpen(&a, t) && !acceptAskEnded(&a, t) &&
+	if a, ok := s.accept.Ask(t.ID); ok && a.Open(taskFacts(t)) && !a.Ended(taskFacts(t), "") &&
 		a.RecheckAt.IsZero() && !ownerDecisionReturned(t.Supervision) {
-		if dismissed, err := s.decisionDismissed(ctx, t); err == nil && !dismissed {
+		if dismissed, err := s.dismissals.Dismissed(ctx, t.ID, currentDecisionReview(t)); err == nil && !dismissed {
 			fmt.Fprintf(&b, "pending user decision (needs_user, asked_at: %s): %s\n", a.AskedAt.UTC().Format(time.RFC3339Nano), a.Reason)
 			if a.Recommend != "" {
 				fmt.Fprintf(&b, "  recommended: %s\n", a.Recommend)
@@ -740,14 +740,15 @@ func (s *Service) toolTodoUpdate(ctx context.Context, machine, self string, args
 			return "", errors.New("only a direct check from the asking conversation is allowed")
 		}
 		var prior *askTodo
+		var runID string
 		if !s.isMain(ctx, self) && !s.outwardReader(ctx, machine, self) {
-			prior = s.routineChecks(ctx).Prior(ctx, s, &s.askTodos, machine, self, t.ID, now, s.privateSeats(ctx, self))
+			runID, prior = s.routineChecks(ctx).Report(ctx, s, &s.askTodos, machine, self, t.ID, now, s.privateSeats(ctx, self))
 		}
 		s.todos.writing.Lock()
 		if cur, ok := s.todoNow(t.ID); !ok || cur.ReopenedAt != nil {
 			prior = nil
 		}
-		receipt, err := askround.RecordCheck(ctx, s, &s.askTodos, machine, self, t.ID, args, now, s.snapshotStale, prior)
+		receipt, err := askround.RecordCheck(ctx, s, &s.askTodos, machine, self, t.ID, args, now, s.snapshotStale, prior, runID)
 		s.todos.writing.Unlock()
 		if err != nil {
 			return "", err
@@ -1020,8 +1021,8 @@ func (s *Service) confirmTodoCard(ctx context.Context, machine, self, tool, summ
 	}
 	if tool == "todo_complete" && r.UserDenied() {
 		id := todoID
-		s.reviewDismissals.actions.acquire(id)
-		defer s.reviewDismissals.actions.release(id)
+		turn := s.accept.BeginTurn(id)
+		defer turn.End()
 		s.tasks.completionMu.Lock()
 		defer s.tasks.completionMu.Unlock()
 		if cur, ok := s.todoNow(id); ok && cur.DoneAt == nil {

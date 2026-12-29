@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/node/compactliveness"
+	"github.com/nwverse/persona/server/internal/node/hooks"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -49,7 +50,6 @@ var (
 	compactTurnWait = 6 * time.Hour
 )
 
-const compactGoneTicks = compactliveness.GoneTicks
 const compactLiveProbeTimeout = 2 * time.Second
 
 // compactNote is what a send asking for compaction did, for session.send's answer: held behind the turn for a
@@ -277,7 +277,7 @@ const lostCompact = "上下文快满了，消息要等压缩完再送，但没�
 
 // waitTurnEnd waits until session id is no longer in a turn (compactTurnWait at most).
 func (n *Node) waitTurnEnd(ctx context.Context, id string) error {
-	return compactliveness.WaitTurnEnd(ctx, compactPoll, compactTurnWait, compactGoneTicks, func(pctx context.Context) (busy, live, collision bool) {
+	return compactliveness.WaitTurnEnd(ctx, compactPoll, compactTurnWait, compactliveness.GoneTicks, func(pctx context.Context) (busy, live, collision bool) {
 		busy, live = n.compactBusy(id)
 		if live && !busy {
 			collision = n.compactTurnCollisionNow(pctx, id, "")
@@ -314,7 +314,7 @@ func (n *Node) compactLocked(ctx context.Context, id string) error {
 		n.logf("session %s: /compact typed, not confirmed on screen (%v): waiting for its record", short(id), err)
 	}
 	err := compactliveness.WaitForRecord(
-		ctx, path, off, before, compactPoll, compactStartGrace, compactBeforeSendDeadline, compactGoneTicks,
+		ctx, path, off, before, compactPoll, compactStartGrace, compactBeforeSendDeadline, compactliveness.GoneTicks,
 		func() (bool, compactliveness.Observation) {
 			busy, registered := n.compactBusy(id)
 			return busy, n.compactLivenessObservation(ctx, id, pane, registered)
@@ -380,7 +380,7 @@ func (n *Node) claudeRolloutFresh(id string) bool {
 		return false
 	}
 	m := n.metaQuick(path, st)
-	return compactliveness.ClaudeRolloutFresh(m.claudeTurn, m.turnClosed, m.contentAt, time.Now(), claudeFresh)
+	return compactliveness.ClaudeRolloutFresh(m.claudeTurn, m.turnClosed, m.contentAt, time.Now(), hooks.ClaudeFresh)
 }
 
 // compactRolloutFresh reports whether id's rollout tail has an open turn with activity inside codexFreshWorking.
@@ -407,9 +407,9 @@ func (n *Node) compactTurnCollisionNow(ctx context.Context, id, pane string) boo
 	}
 	if n.compactRuntimeAgent(id) == "claude" {
 		_, compacting := n.ccPlugins.compaction(id)
-		screenWorking = (hasAgent && claudeSpinnerTitle(a.RawTitle)) || compacting
+		screenWorking = (hasAgent && claude.SpinnerTitle(a.RawTitle)) || compacting
 		if !screenWorking && pane != "" {
-			if text, err := n.readPane(pctx, pane, "recent", claude.LiveLines); err == nil && !claudeAtRestOnScreen(text) {
+			if text, err := n.readPane(pctx, pane, "recent", claude.LiveLines); err == nil && !claude.AtRestOnScreen(text) {
 				screenWorking = true
 			}
 		}
@@ -478,7 +478,7 @@ func (n *Node) codexComposerReady(ctx context.Context, id string) error {
 		return nil
 	}
 	return compactliveness.WaitCodexComposerReady(
-		ctx, compactPoll, codexComposerWait, codexDialogPause, compactGoneTicks,
+		ctx, compactPoll, codexComposerWait, codexDialogPause, compactliveness.GoneTicks,
 		func() bool { _, live := n.agent(id); return live },
 		func(w context.Context) compactliveness.Observation {
 			return n.compactLivenessObservation(w, id, a.PaneID, false)

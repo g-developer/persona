@@ -362,6 +362,17 @@ func (e *Engine) Ingest(ctx context.Context, src Source, sc SourceChat, msgs []S
 	if err := attributeChat(c, src); err != nil {
 		return 0, err
 	}
+	// A history page can commit while the live source downloads. Recheck
+	// the refreshed archive receipts before publishing any prepared line.
+	batchSeen = nil
+	n := 0
+	for i, m := range kept {
+		if _, seen := receiptLive(m.ID); !seen {
+			kept[n], lines[n] = m, lines[i]
+			n++
+		}
+	}
+	kept, lines = kept[:n], lines[:n]
 	entries := messageReceiptEntries{IDs: dups}
 	for i, m := range kept {
 		if m.ID != "" {
@@ -372,7 +383,11 @@ func (e *Engine) Ingest(ctx context.Context, src Source, sc SourceChat, msgs []S
 				entries.Lines = map[string]messageReceiptLine{}
 			}
 			entries.IDs[m.ID] = m.At
-			entries.Lines[m.ID] = messageReceiptLine{Hash: receiptLineHash(lines[i].Line), Mine: m.Mine}
+			entries.Lines[m.ID] = messageReceiptLine{
+				Hash:       receiptLineHash(lines[i].Line),
+				Mine:       m.Mine,
+				AuthorType: sourceArchivedAuthorType(m.AuthorType),
+			}
 			if allowRefAdd {
 				if keys := ownerReactionKeys(m); len(keys) > 0 {
 					ref := reactionRefFromLine(m.ID, m.At, lines[i].Line.Sender, lines[i].Line.Text, keys)
@@ -440,6 +455,9 @@ func mergeWindowReactionMessage(base, incoming SourceMessage) SourceMessage {
 	}
 	if incoming.SenderType != "" {
 		merged.SenderType = incoming.SenderType
+	}
+	if incoming.AuthorType != "" {
+		merged.AuthorType = incoming.AuthorType
 	}
 	if incoming.Type != "" {
 		merged.Type = incoming.Type
@@ -609,7 +627,7 @@ func (e *Engine) Get(kind, id string, recentChars int) (detail *Detail, err erro
 			}
 			d.Recent = clip(string(raw), recentChars)
 		}
-		if e.recordings == nil { // without the recording module: what waits for it is said, never rewritten
+		if !e.recordingSupplied() { // without the recording module: what waits for it is said, never rewritten
 			if r, ok := e.Store.Recording(id); ok {
 				d.Paused = e.recordingPaused(r)
 			}
@@ -871,6 +889,12 @@ func (e *Engine) apply(kind, id string, uu UserUpdate, le linkEdit, writer strin
 			p.Mode = *uu.ProjectMode
 			if p.Mode == "full" {
 				p.Mode = ""
+			}
+		}
+		if uu.SummaryPolicy != nil {
+			p.SummaryPolicy = *uu.SummaryPolicy
+			if p.SummaryPolicy == "auto" {
+				p.SummaryPolicy = ""
 			}
 		}
 		if uu.SourceURLs != nil {

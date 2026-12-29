@@ -173,7 +173,7 @@ class PathTests(unittest.TestCase):
         self.assertTrue(all(paths.select_lanes([], all_platforms=True).values()))
 
     def test_unrelated_client_screens_do_not_start_server(self):
-        for filename in ("android/feature/settings/Screen.kt", "android/app/build.gradle.kts", "apple/Mac/Screen.swift"):
+        for filename in ("android/feature/settings/Screen.kt", "android/app/build.gradle.kts", "apple/Vision/Screen.swift"):
             self.assertFalse(paths.select([filename])["server"], filename)
         for filename in ("android/core/contracts/Message.kt", "apple/Shared/Models.swift", "apple/Persona/Views/Interactions/InteractionViews.swift"):
             self.assertTrue(paths.select([filename])["server"], filename)
@@ -325,7 +325,8 @@ class PullRequestBaseTests(unittest.TestCase):
                     self.assertIn(path, result.stdout)
                 else:
                     self.assertIn("::notice::core-change-check: this PR changes Persona Core", result.stdout)
-                    self.assertIn("does not need a label to merge", result.stdout)
+                    self.assertIn("Managed review requires the `core-change` label", result.stdout)
+                    self.assertNotIn("does not need a label to merge", result.stdout)
                     self.assertIn(path, result.stdout)
 
         # Single source of truth (#33297): if the base core-change-check.py evaluate() returns ok=False,
