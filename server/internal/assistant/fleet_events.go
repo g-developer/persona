@@ -1,17 +1,16 @@
 package assistant
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"github.com/nwverse/persona/server/internal/assistant/mcpwaitreport"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/agentdelivery"
 	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/assistant/cardreceipt"
 	"github.com/nwverse/persona/server/internal/assistant/convpins"
@@ -75,7 +74,7 @@ func (s *Service) nodeEvent(machine, event string, params json.RawMessage) bool 
 		s.observeToolItems(machine, params, SessionItems{})
 	}
 	if event == nodeproto.EventCompactDelivery {
-		s.handleCompactDeliveryEvent(machine, params)
+		handleCompactDeliveryEvent(s, machine, params)
 		return false
 	}
 	if !s.fleetOn() {
@@ -144,33 +143,35 @@ func (s *Service) nodeEvent(machine, event string, params json.RawMessage) bool 
 	return true
 }
 
-func (s *Service) handleCompactDeliveryEvent(machine string, params json.RawMessage) {
-	var ev nodeproto.CompactDeliveryEvent
-	if json.Unmarshal(params, &ev) != nil || ev.SessionID == "" {
+func handleCompactDeliveryEvent(s *Service, machine string, params json.RawMessage) {
+	ev, ok := agentdelivery.ParseCompactDeliveryEvent(params)
+	if !ok {
 		return
 	}
+	sid, msgID, now := string(ev.SessionID), string(ev.ClientMsgID), time.Now()
 	if ev.Delivered {
-		s.progressMade(machine, ev.SessionID, time.Now())
+		s.progressMade(machine, sid, now)
 		return
 	}
-	t, ok := s.taskOf(context.Background(), machine, ev.SessionID)
-	if !ok || t.DoneAt != nil || t.Supervision == nil {
-		return
+	detail, ctx := agentdelivery.CompactDeliveryFailureDetail(ev.Error), context.Background()
+	matched := false
+	for _, origin := range matchingParkedHandoffs(s, ctx, machine, sid, msgID) {
+		s.tasks.reviews.acquire(origin.ID)
+		cur, exists := s.todoNow(origin.ID)
+		p := cur.Supervision.parking()
+		if exists && p != nil && p.Handoff != nil {
+			changed, _ := s.finishTaskHandoff(ctx, origin.ID, p.Handoff.ID, "failed", detail, now, true)
+			matched = matched || changed
+		}
+		s.tasks.reviews.release(origin.ID)
 	}
-	detail := "Held message compaction/delivery failed."
-	if ev.Error != "" {
-		detail = fmt.Sprintf("Held message compaction/delivery failed: %s", ev.Error)
+	if !matched && msgID != "" {
+		s.tasks.compactFailures.Remember(machine, sid, msgID, detail)
 	}
-	s.signal(superviseSignal{
-		Todo:    t.ID,
-		Kind:    sigIdle,
-		Handoff: true,
-		Machine: machine,
-		Session: ev.SessionID,
-		Key:     "compact-delivery-failed:" + cmp.Or(ev.ClientMsgID, ev.SessionID),
-		Detail:  detail,
-		At:      time.Now(),
-	})
+	if t, ok := s.taskOf(ctx, machine, sid); ok && t.DoneAt == nil && t.Supervision != nil {
+		s.signal(superviseSignal{Todo: t.ID, Kind: sigIdle, Handoff: true, Machine: machine, Session: sid,
+			Key: agentdelivery.CompactDeliveryFailureKey(msgID, sid), Detail: detail, At: now})
+	}
 }
 
 type nodeInteractionEnd struct {

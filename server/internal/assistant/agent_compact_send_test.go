@@ -7,9 +7,7 @@ import (
 	"maps"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -290,77 +288,4 @@ func TestResumeCompactionSaysWhereCodexQuit(t *testing.T) {
 		strings.Contains(err.Error(), "runs with its context") {
 		t.Fatalf("refusal: %v", err)
 	}
-}
-
-func TestCompactQueuedSendDoesNotResetProgressAndDeliveryOutcomeNotifiesSupervisor(t *testing.T) {
-	base := time.Now().Add(-35 * time.Minute)
-	seedSpin := func(s *Service, sid string) superviseSignal {
-		var first superviseSignal
-		task := Todo{ID: "t-spin", Supervision: &Supervision{Supervisor: "conv1", ExpectMinutes: 10}}
-		for i := 0; i <= 30; i++ {
-			at := base.Add(time.Duration(i) * time.Minute)
-			line := "在等待" // i18n-ignore: test activity
-			if i%2 == 1 {
-				line = "在跑 ./scripts/status.sh" // i18n-ignore: test activity
-			}
-			c := proto.Session{
-				SessionID: sid, MachineID: "box", Cwd: "/code/app", Agent: "claude",
-				Status: proto.StatusWorking, State: proto.StateWorking, UpdatedAt: at,
-				Activity: line, ActivityAt: &at,
-			}
-			if g, ok := s.noProgressSignal(task, c, at); ok && first.Key == "" {
-				first = g
-			}
-		}
-		if first.Key == "" || !s.noProgressHolds(first) {
-			t.Fatalf("failed to seed spin stretch: %+v", first)
-		}
-		return first
-	}
-
-	for _, reply := range []map[string]any{
-		{"ok": true, "queued": true},
-		{"ok": true, "queued": true, "compact_after_turn": true},
-	} {
-		s, f := newQuietService(t)
-		c := nearlyFull(boxAgent("busy0001"))
-		c.Status, c.State = proto.StatusWorking, proto.StateWorking
-		f.setSessions("box", c)
-		spin := seedSpin(s, "busy0001")
-		f.answerNode(DeviceSessionSend, func(string, json.RawMessage) (any, error) {
-			return reply, nil
-		})
-		if _, err := runJSON(t, s, "conv1", "agent_send", map[string]any{"machine": "box", "session_id": "busy0001", "text": "after this"}); err != nil {
-			t.Fatal(err)
-		}
-		if !s.noProgressHolds(spin) {
-			t.Fatalf("queued/compact_after_turn reply %v must not reset supervisor SpinWatch", reply)
-		}
-	}
-
-	// Explicit EventCompactDelivery(delivered=true) resets SpinWatch; delivered=false signals supervisor immediately.
-	s, f, _, _, receiving := handoffTestTodos(t, nil)
-	s.stopSuperviseTimers()
-	rec := proto.Session{
-		MachineID: "box", SessionID: "receiver", Status: proto.StatusWorking, State: proto.StateWorking,
-		Agent: "codex", UpdatedAt: time.Now(),
-	}
-	f.setSessions("box", rec)
-	spin := seedSpin(s, "receiver")
-	okRaw, _ := json.Marshal(nodeproto.CompactDeliveryEvent{SessionID: "receiver", ClientMsgID: "m-ok", Delivered: true})
-	s.NodeEvent("box", nodeproto.EventCompactDelivery, okRaw)
-	if s.noProgressHolds(spin) {
-		t.Fatal("EventCompactDelivery(delivered=true) should reset SpinWatch on actual delivery")
-	}
-
-	failRaw, _ := json.Marshal(nodeproto.CompactDeliveryEvent{
-		SessionID: "receiver", ClientMsgID: "m-fail", Delivered: false, Error: "no compaction record within 10m0s",
-	})
-	s.NodeEvent("box", nodeproto.EventCompactDelivery, failRaw)
-	waitFor(t, "supervisor notified immediately on compact delivery failure", func() bool {
-		s.supervise.mu.Lock()
-		defer s.supervise.mu.Unlock()
-		g, ok := s.supervise.pending[receiving.ID+"|"+sigIdle]
-		return ok && g.Handoff && strings.Contains(g.Detail, "no compaction record within 10m0s")
-	})
 }

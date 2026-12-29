@@ -363,7 +363,6 @@ type Node struct {
 	engLists         sync.WaitGroup             // new engines' session lists being built in the background (useEngine)
 	resumeWait       sync.WaitGroup             // herdr resume reports running in the background (herdrresume.go, hooksplugin.go)
 	lostFirst        lostPrompts                // session id -> why its first message did not go in (firstprompt.go)
-	compactHeld      sessionexec.Queue          // per-session FIFO queue serializing sendAfterTurn held sends (compact_before_send.go)
 	workSent         workSent                   // Cursor / agy pane -> when a message last went in (worksent.go)
 	agyQueues        agy.QueueBook              // busy agy pane -> queued follow-up prompts and screen previews (agyqueue.go)
 	events           *herdrEvents               // herdr's event stream (herdrevents.go)

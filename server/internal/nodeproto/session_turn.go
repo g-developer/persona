@@ -13,10 +13,16 @@ const EventSessionTurn = "session.turn"
 // back to the manager/hub so failures do not sit silently in local node state.
 const EventCompactDelivery = "session.compact_delivery"
 
+// CompactSessionID names the session in a CompactDeliveryEvent.
+type CompactSessionID string
+
+// CompactClientMsgID names the held message in a CompactDeliveryEvent.
+type CompactClientMsgID string
+
 // CompactDeliveryEvent is the payload of EventCompactDelivery.
 type CompactDeliveryEvent struct {
-	SessionID   string `json:"session_id"`
-	ClientMsgID string `json:"client_msg_id,omitempty"`
-	Delivered   bool   `json:"delivered"`
-	Error       string `json:"error,omitempty"`
+	SessionID   CompactSessionID   `json:"session_id"`
+	ClientMsgID CompactClientMsgID `json:"client_msg_id,omitempty"`
+	Delivered   bool               `json:"delivered"`
+	Error       string             `json:"error,omitempty"`
 }

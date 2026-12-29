@@ -47,8 +47,6 @@ var (
 	codexStartupLook = 8 * time.Second
 	// compactTurnWait bounds how long a message held for a compaction waits for the Agent's turn to end.
 	compactTurnWait = 6 * time.Hour
-	// claudeRecentCompactWindow bounds how recently a native Claude compact_boundary skips issuing another /compact.
-	claudeRecentCompactWindow = 2 * time.Minute
 )
 
 const compactGoneTicks = compactliveness.GoneTicks
@@ -149,7 +147,7 @@ func (n *Node) sendCompacting(ctx context.Context, id, text string, images []pro
 	}
 	compactable, why := n.compactableRuntime(id)
 	busy, _ := n.compactBusy(id)
-	if n.compactHeld.Pending(id) {
+	if n.execution().CompactHeld().Pending(id) {
 		busy = true
 	}
 	tokens, window := n.contextUse(id)
@@ -192,8 +190,8 @@ func (n *Node) compactThenSendWithHold(ctx context.Context, id, text string, ima
 				began := time.Now()
 				n.logf("session %s: context %d of %d tokens: compacting before the message goes in", short(id), tokens, window)
 				if err := n.compactLocked(ctx, id); err != nil {
-					switch classifyCompactFailure(err) {
-					case compactFailureHoldTurn:
+					switch compactliveness.ClassifyError(err) {
+					case compactliveness.ClassHoldTurn:
 						if !allowHold {
 							return err
 						}
@@ -204,16 +202,14 @@ func (n *Node) compactThenSendWithHold(ctx context.Context, id, text string, ima
 						noteCompact(ctx, true, false)
 						n.enqueueSendAfterTurn(id, text, images, opts)
 						return nil
-					case compactFailureQuit:
+					case compactliveness.ClassQuit:
 						n.logf("session %s: compaction before the message failed after %s: %v", short(id), time.Since(began).Round(time.Second), err)
 						// A definite exit on a step of Persona's, not the user's: the assistant may resume it again (#11441).
 						n.state.stopped(id, proto.StopCompactFailed)
-						return refusal(proto.CodeCompactFailed, fmt.Sprintf("its context is nearly full (%d of %d tokens) and compacting it "+
-							"failed: %v. The message was not sent", tokens, window, err), map[string]any{"agent_quit": true})
+						return refusal(proto.CodeCompactFailed, fmt.Sprintf("its context is nearly full (%d of %d tokens) and compacting it failed: %v. The message was not sent", tokens, window, err), map[string]any{"agent_quit": true})
 					default:
 						n.logf("session %s: compaction before the message failed after %s: %v", short(id), time.Since(began).Round(time.Second), err)
-						return refusal(proto.CodeCompactFailed, fmt.Sprintf("its context is nearly full (%d of %d tokens) and compacting it "+
-							"failed: %v. The message was not sent", tokens, window, err), map[string]any{})
+						return refusal(proto.CodeCompactFailed, fmt.Sprintf("its context is nearly full (%d of %d tokens) and compacting it failed: %v. The message was not sent", tokens, window, err), map[string]any{})
 					}
 				}
 				n.logf("session %s: compacted in %s; the message goes in now", short(id), time.Since(began).Round(time.Second))
@@ -229,7 +225,7 @@ func (n *Node) compactThenSendWithHold(ctx context.Context, id, text string, ima
 }
 
 func (n *Node) enqueueSendAfterTurn(id, text string, images []proto.Image, opts sendOpts) {
-	wait, release := n.compactHeld.Reserve(id)
+	wait, release := n.execution().CompactHeld().Reserve(id)
 	go func() {
 		defer release()
 		if err := wait(context.Background()); err != nil {
@@ -243,7 +239,7 @@ func (n *Node) enqueueSendAfterTurn(id, text string, images []proto.Image, opts 
 // sent. One that cannot go in leaves the session waiting for the user with why (lostFirst) and notifies the Hub
 // immediately so supervised tasks do not sit silently until a periodic poll.
 func (n *Node) sendAfterTurn(id, text string, images []proto.Image, opts sendOpts) {
-	release := n.compactHeld.Take(id)
+	release := n.execution().CompactHeld().Take(id)
 	defer release()
 	n.sendAfterTurnLocked(id, text, images, opts)
 }
@@ -251,59 +247,29 @@ func (n *Node) sendAfterTurn(id, text string, images []proto.Image, opts sendOpt
 func (n *Node) sendAfterTurnLocked(id, text string, images []proto.Image, opts sendOpts) {
 	ctx, cancel := context.WithTimeout(context.Background(), compactTurnWait+compactBeforeSendDeadline)
 	defer cancel()
-	heldOff := int64(-1)
-	if path := n.transcriptPath(id); path != "" {
-		if st, err := os.Stat(path); err == nil {
-			heldOff = st.Size()
+	_, heldOff := n.transcriptSize(id)
+	err := compactliveness.RunHeldSend(ctx, func(wctx context.Context) error {
+		return n.waitTurnEnd(wctx, id)
+	}, func(actx context.Context) error {
+		unlock, err := n.inputTurn(actx, id)
+		if err != nil {
+			return err
 		}
-	}
-	fail := func(err error) {
+		defer unlock()
+		return n.compactThenSendWithHold(actx, id, text, images, opts, false, heldOff)
+	}, func() {
+		n.logf("session %s: another turn started before the held compaction; waiting for it to end", short(id))
+	})
+	if err != nil {
 		n.logf("session %s: the message held for a compaction did not go in: %v", short(id), err)
 		n.lostFirst.set(id, fmt.Sprintf(lostCompact, err), time.Now())
-		n.emitCompactDelivery(id, opts.ClientMsgID, false, err)
-		n.notifySessionsSoon()
+	} else {
+		n.lostFirst.clear(id)
 	}
-	// A goal continuation can start between the wait and the collision check. Reserve input for one
-	// attempt so goal wakes and stale-turn reconciliation can still write during the next wait.
-	for {
-		if err := n.waitTurnEnd(ctx, id); err != nil {
-			fail(err)
-			return
-		}
-		unlock, err := n.inputTurn(ctx, id)
-		if err != nil {
-			fail(err)
-			return
-		}
-		err = n.compactThenSendWithHold(ctx, id, text, images, opts, false, heldOff)
-		unlock()
-		if !errors.Is(err, errCompactTurnActive) {
-			if err != nil {
-				fail(err)
-				return
-			}
-			n.lostFirst.clear(id)
-			n.emitCompactDelivery(id, opts.ClientMsgID, true, nil)
-			n.notifySessionsSoon()
-			return
-		}
-		n.logf("session %s: another turn started before the held compaction; waiting for it to end", short(id))
+	if n.peer != nil {
+		_ = n.peer.Notify(nodeproto.EventCompactDelivery, compactliveness.CompactDeliveryEvent(id, opts.ClientMsgID, err))
 	}
-}
-
-func (n *Node) emitCompactDelivery(id, clientMsgID string, delivered bool, err error) {
-	if n.peer == nil {
-		return
-	}
-	ev := nodeproto.CompactDeliveryEvent{
-		SessionID:   id,
-		ClientMsgID: clientMsgID,
-		Delivered:   delivered,
-	}
-	if err != nil {
-		ev.Error = err.Error()
-	}
-	_ = n.peer.Notify(nodeproto.EventCompactDelivery, ev)
+	n.notifySessionsSoon()
 }
 
 // lostCompact is why a session waits for the user when a message held for a compaction did not go in.
@@ -311,56 +277,33 @@ const lostCompact = "上下文快满了，消息要等压缩完再送，但没�
 
 // waitTurnEnd waits until session id is no longer in a turn (compactTurnWait at most).
 func (n *Node) waitTurnEnd(ctx context.Context, id string) error {
-	ctx, cancel := context.WithTimeout(ctx, compactTurnWait)
-	defer cancel()
-	tick := time.NewTicker(compactPoll)
-	defer tick.Stop()
-	goneTicks := 0
-	for {
-		busy, live := n.compactBusy(id)
-		if !live { // inventory rebuild can drop the row for one refresh (#33691); this hold never records agent_quit
-			if goneTicks++; goneTicks >= compactGoneTicks {
-				return fmt.Errorf("the agent stopped before its turn ended")
-			}
-		} else {
-			goneTicks = 0
-			if !busy && !n.compactTurnCollisionNow(ctx, id, "") {
-				return nil
-			}
+	return compactliveness.WaitTurnEnd(ctx, compactPoll, compactTurnWait, compactGoneTicks, func(pctx context.Context) (busy, live, collision bool) {
+		busy, live = n.compactBusy(id)
+		if live && !busy {
+			collision = n.compactTurnCollisionNow(pctx, id, "")
 		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("its turn did not end within %s", compactTurnWait)
-		case <-tick.C:
-		}
-	}
+		return busy, live, collision
+	})
 }
 
 // compactLocked types /compact into session id (sendLocked: a joined Codex's thread/compact/start) and waits for it
 // to finish, as compactProgress reads it; with its input lock held.
 func (n *Node) compactLocked(ctx context.Context, id string) error {
-	path := n.transcriptPath(id)
-	var off int64
-	if st, err := os.Stat(path); err == nil {
-		off = st.Size()
-	}
+	path, size := n.transcriptSize(id)
+	off := max(int64(0), size)
 	before, _ := n.contextUse(id)
 	if err := n.codexComposerReady(ctx, id); err != nil {
 		return err
 	}
-	pane := ""
-	if a, ok := n.agent(id); ok {
+	pane := n.paneOf(id)
+	if a, ok := n.agent(id); ok && a.PaneID != "" {
 		pane = a.PaneID
 	}
-	if pane == "" {
-		pane = n.paneOf(id)
-	}
-	runtime := n.compactRuntimeAgent(id)
 	// A goal resume or another turn can start in the same instant the send is decided. Typing /compact into a live
 	// turn is not taken (the rollout records no command) and used to be misread as the Agent quitting (#33691):
 	// hand the message back to the hold-for-turn-end path instead.
 	if n.compactTurnCollisionNow(ctx, id, pane) {
-		return errCompactTurnActive
+		return compactliveness.ErrTurnActive
 	}
 	if err := n.sendLocked(ctx, id, "/compact", nil, sendOpts{}); err != nil {
 		if !maybeDelivered(err) {
@@ -370,68 +313,40 @@ func (n *Node) compactLocked(ctx context.Context, id string) error {
 		// what the transcript and the agent's status say decides, as for any compaction.
 		n.logf("session %s: /compact typed, not confirmed on screen (%v): waiting for its record", short(id), err)
 	}
-	gone := compactliveness.NewTracker(compactGoneTicks)
-	err := compactliveness.Wait(ctx, func() compactliveness.Progress {
-		busy, registered := n.compactBusy(id)
-		// A missing inventory entry is not an exit by itself: a wholesale inventory rebuild can drop a live Codex
-		// pane for one refresh while its identity is unresolved. Cross-check the terminal and rollout before the
-		// gone tracker confirms it.
-		obs := n.compactLivenessObservationFor(ctx, id, pane, runtime, registered)
-		live := !gone.Observe(obs)
-		compacted, grew, reason := compactliveness.Since(path, off)
-		if path == "" {
-			path = n.transcriptPath(id) // a session whose record appeared since
-			compacted, grew, reason = compactliveness.Since(path, off)
-		}
-		if !compacted && before > 0 {
-			// A reply after the compaction saw far less than before it: the context did shrink, whatever the record.
-			if now, _ := n.contextUse(id); now > 0 && compactliveness.Shrank(before, now) {
-				compacted = true
-			}
-		}
-		return compactliveness.NewProgress(compacted, grew, busy, live, reason)
-	}, compactPoll, compactStartGrace, compactBeforeSendDeadline)
+	err := compactliveness.WaitForRecord(
+		ctx, path, off, before, compactPoll, compactStartGrace, compactBeforeSendDeadline, compactGoneTicks,
+		func() (bool, compactliveness.Observation) {
+			busy, registered := n.compactBusy(id)
+			return busy, n.compactLivenessObservation(ctx, id, pane, registered)
+		},
+		func() string { return n.transcriptPath(id) },
+		func() int { now, _ := n.contextUse(id); return now },
+	)
 	if errors.Is(err, compactliveness.ErrGone) {
 		// The gone result already passed the debounce and live-evidence cross-check in the probe. Attach the terminal's
 		// last lines when a pane is known; without one keep the generic gone wording but still mark it a confirmed quit.
 		if pane == "" {
-			return &compactConfirmedQuitError{cause: compactliveness.ErrGone}
+			return compactliveness.NewConfirmedQuitError(compactliveness.ErrGone)
 		}
-		quit := n.agentExited(ctx, pane, "after /compact was typed, before any compaction was recorded")
-		return &compactConfirmedQuitError{cause: quit}
+		return compactliveness.NewConfirmedQuitError(n.agentExited(ctx, pane, "after /compact was typed, before any compaction was recorded"))
 	}
 	return err
 }
 
-// compactConfirmedQuitError marks a gone result that passed the live-evidence cross-check and debounce, so the send
-// layer may record agent_quit and stop the session. Its text stays the agentExited wording for the refusal and log.
-type compactConfirmedQuitError struct{ cause error }
-
-func (e *compactConfirmedQuitError) Error() string { return e.cause.Error() }
-func (e *compactConfirmedQuitError) Unwrap() error { return e.cause }
-
-// errCompactTurnActive: a live turn (including a goal-resumed one) owns the terminal, so /compact was not typed and
-// the send must wait for the turn to end rather than report a quit.
-var errCompactTurnActive = errors.New("the Agent is running a turn; the compaction waits for it to end")
-
-// compactFailureClass aliases the subpackage classification for the send layer.
-type compactFailureClass = compactliveness.Class
-
-const (
-	compactFailureOther    = compactliveness.ClassOther
-	compactFailureHoldTurn = compactliveness.ClassHoldTurn
-	compactFailureQuit     = compactliveness.ClassQuit
-)
-
-// classifyCompactFailure maps a compactLocked error to its send-layer handling.
-func classifyCompactFailure(err error) compactFailureClass {
-	return compactliveness.Classify(errors.Is(err, errCompactTurnActive), isConfirmedQuit(err))
+func (n *Node) statTranscript(id string) (string, os.FileInfo, bool) {
+	path := n.transcriptPath(id)
+	if path == "" {
+		return "", nil, false
+	}
+	st, err := os.Stat(path)
+	return path, st, err == nil
 }
 
-// isConfirmedQuit reports whether the gone result passed the debounced live-evidence check.
-func isConfirmedQuit(err error) bool {
-	var quitErr *compactConfirmedQuitError
-	return errors.As(err, &quitErr)
+func (n *Node) transcriptSize(id string) (string, int64) {
+	if path, st, ok := n.statTranscript(id); ok {
+		return path, st.Size()
+	}
+	return n.transcriptPath(id), -1
 }
 
 func (n *Node) compactRuntimeAgent(id string) string {
@@ -441,56 +356,37 @@ func (n *Node) compactRuntimeAgent(id string) string {
 	if a, ok := n.agent(id); ok && a.Agent != "" {
 		return a.Agent
 	}
-	if path := n.transcriptPath(id); path != "" {
-		if st, err := os.Stat(path); err == nil {
-			if n.metaQuick(path, st).codex {
-				return "codex"
-			}
-			return "claude"
+	if path, st, ok := n.statTranscript(id); ok {
+		if n.metaQuick(path, st).codex {
+			return "codex"
 		}
+		return "claude"
 	}
 	return ""
 }
 
 func (n *Node) claudeRecentlyCompacted(id string, heldOff int64) bool {
-	path := n.transcriptPath(id)
-	if path == "" {
-		return false
-	}
-	st, err := os.Stat(path)
-	if err != nil {
+	path, st, ok := n.statTranscript(id)
+	if !ok {
 		return false
 	}
 	m := n.metaNow(path, st)
-	compactedSinceHold := false
-	if heldOff >= 0 {
-		compactedSinceHold, _, _ = compactliveness.Since(path, heldOff)
-	}
-	return compactliveness.RecentCompaction(m.contextCompacted, m.lastCompactAt, time.Now(), claudeRecentCompactWindow, compactedSinceHold)
+	return compactliveness.ClaudeRecentlyCompacted(path, heldOff, m.contextCompacted, m.lastCompactAt, time.Now(), compactliveness.ClaudeRecentCompactWindow)
 }
 
-// claudeRolloutFresh reports whether a Claude transcript has an open turn with recent content activity.
 func (n *Node) claudeRolloutFresh(id string) bool {
-	path := n.transcriptPath(id)
-	if path == "" {
-		return false
-	}
-	st, err := os.Stat(path)
-	if err != nil {
+	path, st, ok := n.statTranscript(id)
+	if !ok {
 		return false
 	}
 	m := n.metaQuick(path, st)
-	return m.claudeTurn && !m.turnClosed && !m.contentAt.IsZero() && time.Since(m.contentAt) < claudeFresh
+	return compactliveness.ClaudeRolloutFresh(m.claudeTurn, m.turnClosed, m.contentAt, time.Now(), claudeFresh)
 }
 
 // compactRolloutFresh reports whether id's rollout tail has an open turn with activity inside codexFreshWorking.
 func (n *Node) compactRolloutFresh(_ context.Context, id string) bool {
-	path := n.transcriptPath(id)
-	if path == "" {
-		return false
-	}
-	st, err := os.Stat(path)
-	if err != nil {
+	path, st, ok := n.statTranscript(id)
+	if !ok {
 		return false
 	}
 	m := n.metaQuick(path, st) // head+tail only: enough for freshness, no full bg scan
@@ -505,18 +401,13 @@ func (n *Node) compactTurnCollisionNow(ctx context.Context, id, pane string) boo
 	defer cancel()
 	a, hasAgent := n.agent(id)
 	if pane == "" {
-		pane = n.paneOf(id)
-		if pane == "" && hasAgent {
+		if pane = n.paneOf(id); pane == "" && hasAgent {
 			pane = a.PaneID
 		}
 	}
 	if n.compactRuntimeAgent(id) == "claude" {
-		if hasAgent && claudeSpinnerTitle(a.RawTitle) {
-			screenWorking = true
-		}
-		if _, compacting := n.ccPlugins.compaction(id); compacting {
-			screenWorking = true
-		}
+		_, compacting := n.ccPlugins.compaction(id)
+		screenWorking = (hasAgent && claudeSpinnerTitle(a.RawTitle)) || compacting
 		if !screenWorking && pane != "" {
 			if text, err := n.readPane(pctx, pane, "recent", claude.LiveLines); err == nil && !claudeAtRestOnScreen(text) {
 				screenWorking = true
@@ -536,51 +427,37 @@ func (n *Node) compactTurnCollisionNow(ctx context.Context, id, pane string) boo
 // terminal death confirms immediately; a readable TUI or fresh rollout turn is live evidence; an unreadable
 // read says nothing and leaves the tracker debouncing.
 func (n *Node) compactLivenessObservation(ctx context.Context, id, pane string, registered bool) compactliveness.Observation {
-	return n.compactLivenessObservationFor(ctx, id, pane, "", registered)
-}
-
-func (n *Node) compactLivenessObservationFor(ctx context.Context, id, pane, runtime string, registered bool) compactliveness.Observation {
 	if registered {
 		return compactliveness.NewObservation(true, false, false)
 	}
-	if runtime == "" {
-		runtime = n.compactRuntimeAgent(id)
-	}
+	runtime := n.compactRuntimeAgent(id)
 	pctx, cancel := context.WithTimeout(ctx, compactLiveProbeTimeout)
 	defer cancel()
 	terminal, evidence := false, false
 	if runtime == "claude" {
 		if pane != "" {
-			text, err := n.readPane(pctx, pane, "recent", claude.LiveLines)
-			switch {
-			case err != nil:
+			if text, err := n.readPane(pctx, pane, "recent", claude.LiveLines); err != nil {
 				terminal = isTerminalPaneError(err)
-			default:
+			} else {
 				_, spinner := claude.ParseStatus(text)
 				dialogOpen := screen.ParseDialog(text) != nil || screen.Choosing(text) || claude.TrustDialogShown(text)
 				evidence, terminal = compactliveness.ClaudeScreenEvidence(claude.InputBoxVisible(text), spinner, dialogOpen, false)
 			}
 		}
 		if !terminal {
-			if _, compacting := n.ccPlugins.compaction(id); compacting || n.claudeRolloutFresh(id) {
-				evidence = true
-			}
+			_, compacting := n.ccPlugins.compaction(id)
+			evidence = evidence || compacting || n.claudeRolloutFresh(id)
 		}
 		return compactliveness.NewObservation(false, terminal, evidence)
 	}
 	if pane != "" {
-		sc, err := n.codexScreen(pctx, pane)
-		switch {
-		case err != nil:
+		if sc, err := n.codexScreen(pctx, pane); err != nil {
 			terminal = isTerminalPaneError(err)
-		default:
+		} else {
 			evidence, terminal = compactliveness.ScreenEvidence(sc.View, sc.Working, sc.Compacting, false)
 		}
 	}
-	if !terminal && n.compactRolloutFresh(pctx, id) {
-		evidence = true
-	}
-	return compactliveness.NewObservation(false, terminal, evidence)
+	return compactliveness.NewObservation(false, terminal, evidence || (!terminal && n.compactRolloutFresh(pctx, id)))
 }
 
 func isTerminalPaneError(err error) bool {
@@ -600,77 +477,32 @@ func (n *Node) codexComposerReady(ctx context.Context, id string) error {
 	if !ok || a.Agent != "codex" {
 		return nil
 	}
-	wait, cancel := context.WithTimeout(ctx, codexComposerWait)
-	defer cancel()
-	tick := time.NewTicker(compactPoll)
-	defer tick.Stop()
-	gone := compactliveness.NewTracker(compactGoneTicks)
-	for {
-		if _, live := n.agent(id); !live {
-			// Same transient inventory-miss rule as the compaction wait (#33691): cross-check the terminal and
-			// rollout before declaring the resumed Codex gone.
-			obs := n.compactLivenessObservation(wait, id, a.PaneID, false)
-			if gone.Observe(obs) {
-				return &compactConfirmedQuitError{cause: n.agentExited(ctx, a.PaneID, "after it was resumed, before it showed its input box")}
-			}
-			select {
-			case <-wait.Done():
-				return fmt.Errorf("its Codex did not show its input box within %s", codexComposerWait)
-			case <-tick.C:
-			}
-			continue
-		}
-		gone = compactliveness.NewTracker(compactGoneTicks)
-		if text, err := n.readPane(wait, a.PaneID, "visible", screen.DialogLines); err == nil {
-			switch skip, dialog := compactliveness.StartupScreen(text); {
-			case skip != nil:
-				if err := n.sendKeys(wait, a.PaneID, skip...); err != nil {
-					return fmt.Errorf("could not skip Codex's update offer: %w", err)
-				}
-				n.logf("session %s: skipped Codex's update offer before /compact", short(id))
-				sleepCtx(wait, codexDialogPause)
-				continue
-			case dialog != "":
-				return fmt.Errorf("/compact was not typed: a dialog is open in its terminal (%s)", dialog)
-			}
-		}
-		if sc, err := n.codexScreen(wait, a.PaneID); err == nil && sc.View == screen.CodexComposer {
-			if sc.Draft != "" {
-				return fmt.Errorf("/compact was not typed: %w", refusal(screen.InputDraft, codexDraftMessage(sc.Draft), nil))
-			}
-			return nil
-		} else if err == nil && (sc.View == screen.CodexApproval || sc.View == screen.CodexQuestion || sc.View == screen.CodexDialog) {
-			return fmt.Errorf("/compact was not typed: a dialog is open in its terminal")
-		}
-		select {
-		case <-wait.Done():
-			return fmt.Errorf("its Codex did not show its input box within %s", codexComposerWait)
-		case <-tick.C:
-		}
-	}
+	return compactliveness.WaitCodexComposerReady(
+		ctx, compactPoll, codexComposerWait, codexDialogPause, compactGoneTicks,
+		func() bool { _, live := n.agent(id); return live },
+		func(w context.Context) compactliveness.Observation {
+			return n.compactLivenessObservation(w, id, a.PaneID, false)
+		},
+		func(w context.Context) (string, error) { return n.readPane(w, a.PaneID, "visible", screen.DialogLines) },
+		func(w context.Context, keys ...string) error { return n.sendKeys(w, a.PaneID, keys...) },
+		func(w context.Context) (screen.CodexScreen, error) { return n.codexScreen(w, a.PaneID) },
+		func(c context.Context) error {
+			return n.agentExited(c, a.PaneID, "after it was resumed, before it showed its input box")
+		},
+		func() { n.logf("session %s: skipped Codex's update offer before /compact", short(id)) },
+		func(draft string) error { return refusal(screen.InputDraft, codexDraftMessage(draft), nil) },
+	)
 }
 
 // settleCodexStartup is what a Codex just started or resumed in pane may show before its input box: its update offer
 // is skipped (Esc) when it shows within codexStartupLook; anything else is left for the next send's checks.
 func (n *Node) settleCodexStartup(ctx context.Context, pane string) {
-	look, cancel := context.WithTimeout(ctx, codexStartupLook)
-	defer cancel()
-	for {
-		if text, err := n.readPane(look, pane, "visible", screen.DialogLines); err == nil {
-			if keys := compactliveness.SkipUpdateKeys(text); keys != nil {
-				if err := n.sendKeys(look, pane, keys...); err == nil {
-					n.logf("pane %s: skipped Codex's update offer after its start", pane)
-				}
-				return
-			}
-			if screen.ReadCodex(text).View == screen.CodexComposer {
-				return
-			}
-		}
-		if !sleepCtx(look, codexStep) {
-			return
-		}
-	}
+	compactliveness.SettleCodexStartup(
+		ctx, codexStartupLook, codexStep,
+		func(l context.Context) (string, error) { return n.readPane(l, pane, "visible", screen.DialogLines) },
+		func(l context.Context, keys ...string) error { return n.sendKeys(l, pane, keys...) },
+		func() { n.logf("pane %s: skipped Codex's update offer after its start", pane) },
+	)
 }
 
 // agentExited is the error for an agent that left its pane at step, with the pane's last lines (an update that
