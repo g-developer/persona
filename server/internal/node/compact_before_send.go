@@ -190,8 +190,8 @@ func (n *Node) compactThenSendWithHold(ctx context.Context, id, text string, ima
 				began := time.Now()
 				n.logf("session %s: context %d of %d tokens: compacting before the message goes in", short(id), tokens, window)
 				if err := n.compactLocked(ctx, id); err != nil {
-					switch compactliveness.ClassifyError(err) {
-					case compactliveness.ClassHoldTurn:
+					cls := compactliveness.ClassifyError(err)
+					if cls == compactliveness.ClassHoldTurn {
 						if !allowHold {
 							return err
 						}
@@ -202,15 +202,15 @@ func (n *Node) compactThenSendWithHold(ctx context.Context, id, text string, ima
 						noteCompact(ctx, true, false)
 						n.enqueueSendAfterTurn(id, text, images, opts)
 						return nil
-					case compactliveness.ClassQuit:
-						n.logf("session %s: compaction before the message failed after %s: %v", short(id), time.Since(began).Round(time.Second), err)
+					}
+					n.logf("session %s: compaction before the message failed after %s: %v", short(id), time.Since(began).Round(time.Second), err)
+					extra := map[string]any{}
+					if cls == compactliveness.ClassQuit {
 						// A definite exit on a step of Persona's, not the user's: the assistant may resume it again (#11441).
 						n.state.stopped(id, proto.StopCompactFailed)
-						return refusal(proto.CodeCompactFailed, fmt.Sprintf("its context is nearly full (%d of %d tokens) and compacting it failed: %v. The message was not sent", tokens, window, err), map[string]any{"agent_quit": true})
-					default:
-						n.logf("session %s: compaction before the message failed after %s: %v", short(id), time.Since(began).Round(time.Second), err)
-						return refusal(proto.CodeCompactFailed, fmt.Sprintf("its context is nearly full (%d of %d tokens) and compacting it failed: %v. The message was not sent", tokens, window, err), map[string]any{})
+						extra["agent_quit"] = true
 					}
+					return refusal(proto.CodeCompactFailed, fmt.Sprintf("its context is nearly full (%d of %d tokens) and compacting it failed: %v. The message was not sent", tokens, window, err), extra)
 				}
 				n.logf("session %s: compacted in %s; the message goes in now", short(id), time.Since(began).Round(time.Second))
 				noteCompact(ctx, false, true)
@@ -333,20 +333,24 @@ func (n *Node) compactLocked(ctx context.Context, id string) error {
 	return err
 }
 
-func (n *Node) statTranscript(id string) (string, os.FileInfo, bool) {
-	path := n.transcriptPath(id)
-	if path == "" {
-		return "", nil, false
-	}
-	st, err := os.Stat(path)
-	return path, st, err == nil
-}
-
 func (n *Node) transcriptSize(id string) (string, int64) {
-	if path, st, ok := n.statTranscript(id); ok {
+	path := n.transcriptPath(id)
+	if st, err := os.Stat(path); path != "" && err == nil {
 		return path, st.Size()
 	}
-	return n.transcriptPath(id), -1
+	return path, -1
+}
+
+func (n *Node) compactMeta(id string, bg bool) (string, quickMeta, bool) {
+	path := n.transcriptPath(id)
+	st, err := os.Stat(path)
+	if path == "" || err != nil {
+		return "", quickMeta{}, false
+	}
+	if bg {
+		return path, n.metaNow(path, st), true
+	}
+	return path, n.metaQuick(path, st), true
 }
 
 func (n *Node) compactRuntimeAgent(id string) string {
@@ -356,41 +360,26 @@ func (n *Node) compactRuntimeAgent(id string) string {
 	if a, ok := n.agent(id); ok && a.Agent != "" {
 		return a.Agent
 	}
-	if path, st, ok := n.statTranscript(id); ok {
-		if n.metaQuick(path, st).codex {
-			return "codex"
-		}
-		return "claude"
+	if _, m, ok := n.compactMeta(id, false); ok {
+		return map[bool]string{true: "codex", false: "claude"}[m.codex]
 	}
 	return ""
 }
 
 func (n *Node) claudeRecentlyCompacted(id string, heldOff int64) bool {
-	path, st, ok := n.statTranscript(id)
-	if !ok {
-		return false
-	}
-	m := n.metaNow(path, st)
-	return compactliveness.ClaudeRecentlyCompacted(path, heldOff, m.contextCompacted, m.lastCompactAt, time.Now(), compactliveness.ClaudeRecentCompactWindow)
+	path, m, ok := n.compactMeta(id, true)
+	return ok && compactliveness.ClaudeRecentlyCompacted(path, heldOff, m.contextCompacted, m.lastCompactAt, time.Now(), compactliveness.ClaudeRecentCompactWindow)
 }
 
 func (n *Node) claudeRolloutFresh(id string) bool {
-	path, st, ok := n.statTranscript(id)
-	if !ok {
-		return false
-	}
-	m := n.metaQuick(path, st)
-	return compactliveness.ClaudeRolloutFresh(m.claudeTurn, m.turnClosed, m.contentAt, time.Now(), hooks.ClaudeFresh)
+	_, m, ok := n.compactMeta(id, false)
+	return ok && compactliveness.ClaudeRolloutFresh(m.claudeTurn, m.turnClosed, m.contentAt, time.Now(), hooks.ClaudeFresh)
 }
 
 // compactRolloutFresh reports whether id's rollout tail has an open turn with activity inside codexFreshWorking.
 func (n *Node) compactRolloutFresh(_ context.Context, id string) bool {
-	path, st, ok := n.statTranscript(id)
-	if !ok {
-		return false
-	}
-	m := n.metaQuick(path, st) // head+tail only: enough for freshness, no full bg scan
-	return compactliveness.FreshOpenTurn(m.turnOpen, m.turnActivityAt, time.Now(), codexFreshWorking)
+	_, m, ok := n.compactMeta(id, false)
+	return ok && compactliveness.FreshOpenTurn(m.turnOpen, m.turnActivityAt, time.Now(), codexFreshWorking)
 }
 
 // compactTurnCollisionNow checks host/TUI/fresh-rollout signs; a stale turn or an under-way Codex compaction is no collision.
