@@ -125,6 +125,20 @@ func TestDecidePlan(t *testing.T) {
 			t.Errorf("DecidePlan(%v,%v,%v,%v) = %v, want %v", c.asked, c.compactable, c.busy, c.full, got, c.want)
 		}
 	}
+	for _, c := range []struct {
+		asked, compactable, busy, full, held bool
+		want                                 Plan
+	}{
+		{false, true, false, false, true, PlanNo},
+		{true, true, false, false, true, PlanHold},
+		{true, false, false, false, true, PlanHold},
+		{true, true, false, true, true, PlanHold},
+		{true, true, false, false, false, PlanNo},
+	} {
+		if got := DecideHeldPlan(c.asked, c.compactable, c.busy, c.full, c.held); got != c.want {
+			t.Errorf("DecideHeldPlan(%v,%v,%v,%v,%v) = %v, want %v", c.asked, c.compactable, c.busy, c.full, c.held, got, c.want)
+		}
+	}
 }
 
 func scripted(reads ...Progress) func() Progress {

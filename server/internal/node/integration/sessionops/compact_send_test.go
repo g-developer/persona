@@ -208,11 +208,14 @@ func TestSessionSendCompactHeldSerializedFIFO(t *testing.T) {
 			<-releaseFirst
 		}
 		if f, err := os.OpenFile(h.transcriptPath, os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
-			line, _ := json.Marshal(map[string]any{
-				"type": "user", "uuid": "u-" + text, "timestamp": time.Now().UTC().Format(time.RFC3339),
+			ts := time.Now().UTC().Format(time.RFC3339)
+			uLine, _ := json.Marshal(map[string]any{
+				"type": "user", "uuid": "u-" + text, "timestamp": ts,
 				"message": map[string]any{"role": "user", "content": text},
 			})
-			_, _ = f.Write(append(line, '\n'))
+			aLine := `{"type":"assistant","uuid":"a-` + text + `","parentUuid":"u-` + text + `","timestamp":"` + ts + `","message":{"id":"m-` + text + `","role":"assistant","model":"claude-sonnet-4-6","usage":{"input_tokens":12000},"content":[{"type":"text","text":"ok"}]}}`
+			dLine := `{"type":"system","subtype":"turn_duration","uuid":"d-` + text + `","parentUuid":"a-` + text + `","timestamp":"` + ts + `","durationMs":100}`
+			_, _ = f.WriteString(string(uLine) + "\n" + aLine + "\n" + dLine + "\n")
 			_ = f.Close()
 		}
 	}
@@ -228,7 +231,9 @@ func TestSessionSendCompactHeldSerializedFIFO(t *testing.T) {
 
 	// End the active turn; first must start and block on releaseFirst while second stays queued.
 	h.setStatus(proto.StatusIdle, "")
-	n.must("sessions.list", map[string]any{})
+	n.untilRow("session idle", sid, func(s proto.Session) bool {
+		return s.SessionID == sid && s.Status == proto.StatusIdle
+	})
 	select {
 	case <-firstEntered:
 	case <-time.After(patience):
@@ -392,4 +397,74 @@ func TestSessionSendClaudeNativeCompactAndScreenSignals(t *testing.T) {
 			return len(decodeCompactEvents(n.events(nodeproto.EventCompactDelivery))) == 1
 		})
 	})
+}
+
+func TestSessionSendCompactHeldPreservesFIFOAfterContextShrinks(t *testing.T) {
+	const sid = "66666666-6666-4666-8666-666666666666"
+	n, h := startCompactClaudeNode(t, sid, proto.StatusWorking)
+
+	h.mu.Lock()
+	h.onPrompt = func(text string) {
+		if text == "/compact" {
+			return
+		}
+		if f, err := os.OpenFile(h.transcriptPath, os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+			ts := time.Now().UTC().Format(time.RFC3339)
+			uLine, _ := json.Marshal(map[string]any{
+				"type": "user", "uuid": "u-" + text, "timestamp": ts,
+				"message": map[string]any{"role": "user", "content": text},
+			})
+			aLine := `{"type":"assistant","uuid":"a-` + text + `","parentUuid":"u-` + text + `","timestamp":"` + ts + `","message":{"id":"m-` + text + `","role":"assistant","model":"claude-sonnet-4-6","usage":{"input_tokens":12000},"content":[{"type":"text","text":"ok"}]}}`
+			dLine := `{"type":"system","subtype":"turn_duration","uuid":"d-` + text + `","parentUuid":"a-` + text + `","timestamp":"` + ts + `","durationMs":100}`
+			_, _ = f.WriteString(string(uLine) + "\n" + aLine + "\n" + dLine + "\n")
+			_ = f.Close()
+		}
+	}
+	h.mu.Unlock()
+
+	r1 := n.ask("session.send", sid, map[string]any{"text": "first", "compact_if_full": true, "client_msg_id": "m-fifo-1"})
+	if !strings.Contains(r1.result, `"compact_after_turn":true`) {
+		t.Fatalf("expected first send held, got %+v", r1)
+	}
+
+	// Simulate native auto-compaction dropping tokens well below threshold while the turn is still active
+	// and first is still queued in CompactHeld().
+	f, err := os.OpenFile(h.transcriptPath, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	_, _ = f.WriteString(strings.Join([]string{
+		`{"type":"system","subtype":"compact_boundary","uuid":"cb-fifo","timestamp":"` + now.Add(-2*time.Second).Format(time.RFC3339) + `"}`,
+		`{"type":"assistant","uuid":"a-low","parentUuid":"cb-fifo","timestamp":"` + now.Add(-time.Second).Format(time.RFC3339) + `","message":{"id":"m-low","role":"assistant","model":"claude-sonnet-4-6","usage":{"input_tokens":12000},"content":[{"type":"text","text":"compacted"}]}}`,
+		`{"type":"system","subtype":"turn_duration","uuid":"d-low","parentUuid":"a-low","timestamp":"` + now.Format(time.RFC3339) + `","durationMs":100}`,
+	}, "\n") + "\n")
+	_ = f.Close()
+	n.untilRow("context shrank below threshold", sid, func(s proto.Session) bool {
+		return s.SessionID == sid && s.ContextTokens == 12000
+	})
+
+	// Second compact_if_full send arrives while context is no longer full; it must join FIFO behind first.
+	r2 := n.ask("session.send", sid, map[string]any{"text": "second", "compact_if_full": true, "client_msg_id": "m-fifo-2"})
+	if !strings.Contains(r2.result, `"compact_after_turn":true`) || !strings.Contains(r2.result, `"queued":true`) {
+		t.Fatalf("expected second send queued behind pending held send, got %+v", r2)
+	}
+	if len(h.gotPrompts()) != 0 {
+		t.Fatalf("second send overtook held queue before turn ended: %v", h.gotPrompts())
+	}
+
+	h.setStatus(proto.StatusIdle, "")
+	n.untilRow("session idle", sid, func(s proto.Session) bool {
+		return s.SessionID == sid && s.Status == proto.StatusIdle
+	})
+	n.until("both held sends delivered in FIFO order", func() bool {
+		return len(decodeCompactEvents(n.events(nodeproto.EventCompactDelivery))) == 2
+	})
+	evs := decodeCompactEvents(n.events(nodeproto.EventCompactDelivery))
+	if !evs[0].Delivered || evs[0].ClientMsgID != "m-fifo-1" || !evs[1].Delivered || evs[1].ClientMsgID != "m-fifo-2" {
+		t.Fatalf("unexpected delivery events: %+v", evs)
+	}
+	if got := h.gotPrompts(); !slices.Equal(got, []string{"first", "second"}) {
+		t.Fatalf("expected strict FIFO [first second], got %v", got)
+	}
 }

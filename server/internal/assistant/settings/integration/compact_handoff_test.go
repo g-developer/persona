@@ -542,6 +542,49 @@ func TestDeferredHandoffPreservesLedgerAndReconcilesDeliveryOutcome(t *testing.T
 			t.Fatalf("unacknowledged send must not park handoff: %+v", origin)
 		}
 	})
+
+	t.Run("delayed failure after newer handoff parked leaves newer handoff parked", func(t *testing.T) {
+		h := newCompactHandoffHarness(t)
+		h.hub.mu.Lock()
+		h.hub.onAgentSend = func(map[string]any) (any, error) {
+			return map[string]any{"ok": true, "queued": true, "compact_after_turn": true}, nil
+		}
+		h.hub.mu.Unlock()
+
+		if out, isErr := h.sendHandoff(head); isErr {
+			t.Fatalf("first sendHandoff failed: %s", out)
+		}
+		sends := h.hub.sends()
+		msg1, _ := sends[0]["client_msg_id"].(string)
+		receipt1 := extractHandoffReceipt(t, sends[0]["text"].(string), h.originID)
+		if repOut, repErr := h.reportResult(receipt1, "done"); repErr {
+			t.Fatalf("reportResult(1) failed: %s", repOut)
+		}
+		// Park a fresh second handoff while a delayed failure for msg1 is still in flight.
+		if out, isErr := h.sendHandoff(head); isErr {
+			t.Fatalf("second sendHandoff failed: %s", out)
+		}
+		afterPark := h.getOrigin()
+		if afterPark.Supervision.State != "parked" || len(afterPark.Supervision.Reviews) != 2 {
+			t.Fatalf("expected second handoff parked, got %+v", afterPark)
+		}
+		wantHandoffID := afterPark.Supervision.Reviews[1].Handoff.ID
+
+		delayedFail, _ := json.Marshal(nodeproto.CompactDeliveryEvent{
+			SessionID:   "receiver",
+			ClientMsgID: nodeproto.CompactClientMsgID(msg1),
+			Delivered:   false,
+			Error:       "late failure for first handoff",
+		})
+		h.s.NodeEvent("box", nodeproto.EventCompactDelivery, delayedFail)
+
+		afterLate := h.getOrigin()
+		if afterLate.Supervision.State != "parked" || len(afterLate.Supervision.Reviews) != 2 ||
+			afterLate.Supervision.Reviews[1].Handoff.ID != wantHandoffID ||
+			afterLate.Supervision.Reviews[1].Handoff.Result != "" {
+			t.Fatalf("delayed failure for H1 corrupted newer handoff H2: %+v", afterLate)
+		}
+	})
 }
 
 func TestCompactDeliveryFailureWakesSupervisor(t *testing.T) {

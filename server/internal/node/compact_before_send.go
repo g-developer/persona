@@ -147,12 +147,10 @@ func (n *Node) sendCompacting(ctx context.Context, id, text string, images []pro
 	}
 	compactable, why := n.compactableRuntime(id)
 	busy, _ := n.compactBusy(id)
-	if n.execution().CompactHeld().Pending(id) {
-		busy = true
-	}
+	held := n.execution().CompactHeld().Pending(id)
 	tokens, window := n.contextUse(id)
 	full := proto.ContextNearlyFull(tokens, window)
-	switch compactliveness.DecidePlan(true, compactable, busy, full) {
+	switch compactliveness.DecideHeldPlan(true, compactable, busy, full, held) {
 	case compactliveness.PlanHold:
 		n.logf("session %s: context %d of %d, mid-turn: the message waits for the turn, then a compaction", short(id), tokens, window)
 		markSendQueued(ctx)

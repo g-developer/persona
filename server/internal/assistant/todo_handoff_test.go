@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -341,4 +343,47 @@ func TestTaskHandoffRespectsNewWorkAndOwnerDecision(t *testing.T) {
 	if _, err = sendHandoffTest(t, s, f, "conv1", a.ID, receiving.ID, head); err == nil {
 		t.Fatal("a new wait took over an owner decision")
 	}
+}
+
+func TestDelayedCompactFailureRechecksParkedHandoffIDUnderLock(t *testing.T) {
+	s, f, origin, _, receiving := handoffTestTodos(t, todoTestDB(t))
+	f.answerNode(DeviceSessionSend, func(string, json.RawMessage) (any, error) {
+		return map[string]any{"ok": true, "queued": true, "compact_after_turn": true}, nil
+	})
+	if _, err := sendHandoffTest(t, s, f, "conv1", origin.ID, receiving.ID, strings.Repeat("c", 40)); err != nil {
+		t.Fatal(err)
+	}
+	s.tasks.reviews.acquire(origin.ID)
+	done := make(chan struct{})
+	failRaw, _ := json.Marshal(nodeproto.CompactDeliveryEvent{SessionID: "receiver", Delivered: false, Error: "late failure for H1"})
+	go func() { handleCompactDeliveryEvent(s, "box", failRaw); close(done) }()
+	for reviewsLockCount(&s.tasks.reviews, origin.ID) < 2 {
+		runtime.Gosched()
+	}
+	// While handleCompactDeliveryEvent waits on reviews.acquire after matching H1, finish H1 and park H2.
+	if _, _, err := s.updateSupervision(t.Context(), origin.ID, func(v *Supervision) bool {
+		last := v.Reviews[len(v.Reviews)-1]
+		h2 := *last.Handoff
+		h2.ID = "handoff_newer_2"
+		v.Reviews[len(v.Reviews)-1].Verdict = reviewPending
+		last.Handoff = &h2
+		v.Reviews = append(v.Reviews, last)
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.tasks.reviews.release(origin.ID)
+	<-done
+	if cur := todoNow(s, origin.ID); cur.Supervision.State != reviewParked || cur.Supervision.parking().Handoff.ID != "handoff_newer_2" {
+		t.Fatalf("delayed H1 failure clobbered H2: %+v", cur.Supervision)
+	}
+}
+
+func reviewsLockCount(c *cardLocks, id string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if l := c.m[id]; l != nil {
+		return l.n
+	}
+	return 0
 }

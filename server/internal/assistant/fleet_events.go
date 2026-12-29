@@ -155,15 +155,16 @@ func handleCompactDeliveryEvent(s *Service, machine string, params json.RawMessa
 	}
 	detail, ctx := agentdelivery.CompactDeliveryFailureDetail(ev.Error), context.Background()
 	matched := false
-	for _, origin := range matchingParkedHandoffs(s, ctx, machine, sid, msgID) {
-		s.tasks.reviews.acquire(origin.ID)
-		cur, exists := s.todoNow(origin.ID)
+	for _, ref := range matchingParkedHandoffs(s, ctx, machine, sid, msgID) {
+		originID, handoffID := ref[0], ref[1]
+		s.tasks.reviews.acquire(originID)
+		cur, exists := s.todoNow(originID)
 		p := cur.Supervision.parking()
-		if exists && p != nil && p.Handoff != nil {
-			changed, _ := s.finishTaskHandoff(ctx, origin.ID, p.Handoff.ID, "failed", detail, now, true)
+		if exists && p != nil && p.Handoff != nil && p.Handoff.ID == handoffID {
+			changed, _ := s.finishTaskHandoff(ctx, originID, handoffID, "failed", detail, now, true)
 			matched = matched || changed
 		}
-		s.tasks.reviews.release(origin.ID)
+		s.tasks.reviews.release(originID)
 	}
 	if !matched && msgID != "" {
 		s.tasks.compactFailures.Remember(machine, sid, msgID, detail)

@@ -53,6 +53,15 @@ func DecidePlan(asked, compactable, busy, full bool) Plan {
 	}
 }
 
+// DecideHeldPlan preserves FIFO behind an already-held send even if context
+// fullness or runtime compactability changes while earlier sends are waiting.
+func DecideHeldPlan(asked, compactable, busy, full, held bool) Plan {
+	if asked && held {
+		return PlanHold
+	}
+	return DecidePlan(asked, compactable, busy, full)
+}
+
 // Progress is one read of a compaction under way. Fields stay unexported; the
 // node builds it with NewProgress and Wait reads it inside this package.
 type Progress struct {

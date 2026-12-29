@@ -229,3 +229,28 @@ func TestClaudeRolloutFreshAndRecentlyCompacted(t *testing.T) {
 		t.Fatal("expected claude live evidence to prevent confirmed gone")
 	}
 }
+
+func TestRapidDecideHeldPlanProperty(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		asked := rapid.Bool().Draw(t, "asked")
+		compactable := rapid.Bool().Draw(t, "compactable")
+		busy := rapid.Bool().Draw(t, "busy")
+		full := rapid.Bool().Draw(t, "full")
+		held := rapid.Bool().Draw(t, "held")
+		got := DecideHeldPlan(asked, compactable, busy, full, held)
+		switch {
+		case !asked:
+			if got != PlanNo {
+				t.Fatalf("asked=false must return PlanNo, got %v", got)
+			}
+		case held:
+			if got != PlanHold {
+				t.Fatalf("pending held queue must hold FIFO regardless of full=%v compactable=%v busy=%v, got %v", full, compactable, busy, got)
+			}
+		default:
+			if want := DecidePlan(asked, compactable, busy, full); got != want {
+				t.Fatalf("DecideHeldPlan=%v != DecidePlan=%v when held=false", got, want)
+			}
+		}
+	})
+}

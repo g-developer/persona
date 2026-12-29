@@ -78,8 +78,6 @@ type agentSendReply struct {
 	Compacted        bool `json:"compacted"`
 }
 
-func (r agentSendReply) deferred() bool { return r.Queued || r.CompactAfterTurn }
-
 func (s *Service) handoffOwnerWait(t Todo) bool {
 	if t.Supervision.Waits != nil || t.Supervision.State == reviewNeedsUser {
 		return true
@@ -348,15 +346,21 @@ func (s *Service) checkTaskHandoff(ctx context.Context, t Todo, now time.Time) T
 	return t
 }
 
-func matchingParkedHandoffs(s *Service, ctx context.Context, machine, session, clientMsgID string) []Todo {
-	return s.todosWhere(ctx, "*", func(t *Todo) bool {
+func matchingParkedHandoffs(s *Service, ctx context.Context, machine, session, clientMsgID string) [][2]string {
+	var refs [][2]string
+	for _, t := range s.todosWhere(ctx, "*", func(t *Todo) bool {
 		if t.DoneAt != nil || t.Supervision == nil {
 			return false
 		}
 		p := t.Supervision.parking()
 		return p != nil && p.Handoff != nil && p.Handoff.Machine == machine && p.Handoff.Session == session &&
 			(clientMsgID == "" || p.Handoff.ID == clientMsgID)
-	})
+	}) {
+		if p := t.Supervision.parking(); p != nil && p.Handoff != nil {
+			refs = append(refs, [2]string{t.ID, p.Handoff.ID})
+		}
+	}
+	return refs
 }
 
 func handoffResultSignal(id string, h *taskHandoff) superviseSignal {

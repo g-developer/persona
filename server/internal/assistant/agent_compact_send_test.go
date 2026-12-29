@@ -7,22 +7,49 @@ import (
 	"maps"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// nearlyFull is agent c with its context at 190k of a 200k window.
+func compactWantText(t *testing.T, label, got string, wants ...string) {
+	t.Helper()
+	for _, w := range wants {
+		if !strings.Contains(got, w) {
+			t.Fatalf("%s lacks %q: %s", label, w, got)
+		}
+	}
+}
+func compactSendAgent(t *testing.T, s *Service, args map[string]any) (string, error) {
+	return runJSON(t, s, "conv1", "agent_send", args)
+}
+func compactAnswerSend(f *fakeHub, res any, err error) {
+	f.answerNode(DeviceSessionSend, func(string, json.RawMessage) (any, error) { return res, err })
+}
+func compactResumeSvc(t *testing.T, c proto.Session, res any, err error) (*Service, *fakeHub) {
+	s, f := newQuietService(t)
+	f.setSessions("box", nearlyFull(c))
+	resumingNode(f)
+	if res != nil || err != nil {
+		compactAnswerSend(f, res, err)
+	}
+	return s, f
+}
+func compactMustOK(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
 func nearlyFull(c proto.Session) proto.Session {
 	c.ContextTokens, c.ContextWindow = 190_000, 200_000
 	return c
 }
-
-// sessionSendCalls are the session.send params the nodes were asked for, in order.
-func sessionSendCalls(f *fakeHub) []map[string]any {
+func sessionSendCalls(f *fakeHub) (out []map[string]any) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	var out []map[string]any
 	for _, c := range f.calls {
 		if c.Method == DeviceSessionSend {
 			var p map[string]any
@@ -32,17 +59,13 @@ func sessionSendCalls(f *fakeHub) []map[string]any {
 	}
 	return out
 }
-
-// startedBeforeSent: the node was asked to start before it was asked to send.
 func startedBeforeSent(f *fakeHub) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	started := false
 	for _, c := range f.calls {
-		if c.Method == DeviceSessionSend {
-			return started
+		if c.Method == DeviceSessionSend || c.Method == DeviceSessionStart {
+			return c.Method == DeviceSessionStart
 		}
-		started = started || c.Method == DeviceSessionStart
 	}
 	return false
 }
@@ -50,83 +73,42 @@ func startedBeforeSent(f *fakeHub) bool {
 // The resume of a nearly full Claude Code agent is no longer refused: it is resumed without a first message, then the
 // text goes through session.send with compact_if_full, which the node compacts it for first; the receipt says so.
 func TestResumeOfANearlyFullAgentCompactsBeforeTheText(t *testing.T) {
-	s, f := newQuietService(t)
-	f.setSessions("box", nearlyFull(stoppedBoxAgent("full0001")))
-	resumingNode(f)
-	f.answerNode(DeviceSessionSend, func(string, json.RawMessage) (any, error) {
-		return map[string]any{"ok": true, "compacted": true}, nil
-	})
-	res, err := runJSON(t, s, "conv1", "agent_send", map[string]any{"machine": "box", "session_id": "full0001",
-		"text": "go on with the fix", "resume": true, "resume_why": "it knows the build host", "task": map[string]any{"title": "接着做"}})
-	if err != nil {
-		t.Fatal(err)
+	s, f := compactResumeSvc(t, stoppedBoxAgent("full0001"), map[string]any{"ok": true, "compacted": true}, nil)
+	res, err := compactSendAgent(t, s, map[string]any{"machine": "box", "session_id": "full0001", "text": "go on with the fix", "resume": true, "resume_why": "it knows the build host", "task": map[string]any{"title": "接着做"}})
+	compactMustOK(t, err)
+	if starts, sends := startCalls(f), sessionSendCalls(f); len(starts) != 1 || !maps.Equal(starts[0], map[string]any{"resume_session_id": "full0001", "resume_automatic": true}) || len(sends) != 1 || sends[0]["session_id"] != "full0001" || agentWords(sends[0]) != "go on with the fix" || sends[0]["compact_if_full"] != true || !startedBeforeSent(f) {
+		t.Fatalf("starts=%v sends=%v", starts, sends)
 	}
-	starts := startCalls(f)
-	if len(starts) != 1 || !maps.Equal(starts[0], map[string]any{"resume_session_id": "full0001", "resume_automatic": true}) {
-		t.Fatalf("session.start: %v", starts)
-	}
-	sends := sessionSendCalls(f)
-	if len(sends) != 1 || sends[0]["session_id"] != "full0001" || agentWords(sends[0]) != "go on with the fix" || sends[0]["compact_if_full"] != true {
-		t.Fatalf("session.send: %v", sends)
-	}
-	if !startedBeforeSent(f) {
-		t.Fatal("the text was sent before the agent was resumed")
-	}
-	for _, want := range []string{"Resumed full0001 on box", "nearly full (190000 of 200000 tokens)", "compacted it with its own /compact first"} {
-		if !strings.Contains(res, want) {
-			t.Fatalf("receipt lacks %q: %s", want, res)
-		}
-	}
+	compactWantText(t, "receipt", res, "Resumed full0001 on box", "nearly full (190000 of 200000 tokens)", "compacted it with its own /compact first")
 }
 
 // A compaction that fails leaves the text unsent: the refusal gives the node's reason, says the agent was resumed and
 // rests with its context, and only now suggests a replacement.
 func TestResumeCompactionFailureFallsBackWithTheReason(t *testing.T) {
-	s, f := newQuietService(t)
-	f.setSessions("box", nearlyFull(stoppedBoxAgent("full0001")))
-	resumingNode(f)
-	f.answerNode(DeviceSessionSend, func(string, json.RawMessage) (any, error) {
-		return nil, &rpc.Error{Code: proto.CodeCompactFailed, Message: "its context is nearly full (190000 of 200000 tokens) and " +
-			"compacting it failed: it finished /compact without compacting: Error during compaction: prompt is too long. The message was not sent"}
-	})
-	_, err := runJSON(t, s, "conv1", "agent_send", map[string]any{"machine": "box", "session_id": "full0001",
-		"text": "go on", "resume": true, "resume_why": "needs its context", "task": map[string]any{"title": "接着做"}})
-	if err == nil {
-		t.Fatal("a failed compaction passed for a delivery")
+	s, f := compactResumeSvc(t, stoppedBoxAgent("full0001"), nil, &rpc.Error{Code: proto.CodeCompactFailed, Message: "its context is nearly full (190000 of 200000 tokens) and compacting it failed: it finished /compact without compacting: Error during compaction: prompt is too long. The message was not sent"})
+	_, err := compactSendAgent(t, s, map[string]any{"machine": "box", "session_id": "full0001", "text": "go on", "resume": true, "resume_why": "needs its context", "task": map[string]any{"title": "接着做"}})
+	if err == nil || len(startCalls(f)) != 1 || len(sessionSendCalls(f)) != 1 {
+		t.Fatalf("err=%v started=%v sent=%v", err, startCalls(f), sessionSendCalls(f))
 	}
-	for _, want := range []string{"could not compact full0001 on box", "Error during compaction: prompt is too long",
-		"It was resumed and runs with its context as it was", "nothing was sent", "start a replacement", "task_plan with continues", "agent_start"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("refusal lacks %q: %v", want, err)
-		}
-	}
-	if len(startCalls(f)) != 1 || len(sessionSendCalls(f)) != 1 {
-		t.Fatalf("started %v, sent %v", startCalls(f), sessionSendCalls(f))
-	}
+	compactWantText(t, "refusal", err.Error(), "could not compact full0001 on box", "Error during compaction: prompt is too long", "It was resumed and runs with its context as it was", "nothing was sent", "start a replacement", "task_plan with continues", "agent_start")
 }
 
 // A runtime Persona cannot compact (pi here) keeps the old refusal for a nearly full resume, saying why.
 func TestResumeOfANearlyFullAgentPersonaCannotCompactIsRefused(t *testing.T) {
-	s, f := newQuietService(t)
-	c := nearlyFull(stoppedBoxAgent("full0001"))
+	c := stoppedBoxAgent("full0001")
 	c.Agent = "pi"
-	f.setSessions("box", c)
-	resumingNode(f)
-	_, err := runJSON(t, s, "conv1", "agent_send", map[string]any{"machine": "box", "session_id": "full0001",
-		"text": "go on", "resume": true, "resume_why": "needs its context", "task": map[string]any{"title": "接着做"}})
-	if err == nil || !strings.Contains(err.Error(), "pi has no compaction Persona can run") || !strings.Contains(err.Error(), "agent_start") {
-		t.Fatalf("refusal: %v", err)
+	s, f := compactResumeSvc(t, c, nil, nil)
+	_, err := compactSendAgent(t, s, map[string]any{"machine": "box", "session_id": "full0001", "text": "go on", "resume": true, "resume_why": "needs its context", "task": map[string]any{"title": "接着做"}})
+	if err == nil || len(startCalls(f)) != 0 || len(sessionSendCalls(f)) != 0 {
+		t.Fatalf("err=%v started=%v sent=%v", err, startCalls(f), sessionSendCalls(f))
 	}
-	if len(startCalls(f)) != 0 || len(sessionSendCalls(f)) != 0 {
-		t.Fatalf("started %v, sent %v", startCalls(f), sessionSendCalls(f))
-	}
+	compactWantText(t, "refusal", err.Error(), "pi has no compaction Persona can run", "agent_start")
 }
 
 // Only a capable Agy task gets the strict marker. Legacy runtimes keep their wire shape.
 func TestSendToARunningNearlyFullAgentCompactsFirst(t *testing.T) {
 	codex, acp := boxAgent("codx0002"), boxAgent("agy-0002")
-	codex.Agent, codex.SourceKind = "codex", "codex_app_server"
-	codex.Capabilities = &proto.SessionCapabilities{Read: true, Send: true, Interrupt: true}
+	codex.Agent, codex.SourceKind, codex.Capabilities = "codex", "codex_app_server", &proto.SessionCapabilities{Read: true, Send: true, Interrupt: true}
 	acp.Agent, acp.SourceKind, acp.Status, acp.StartedByPersona = "agy", proto.SourceRuntime, proto.StatusIdle, true
 	acp.Capabilities = &proto.SessionCapabilities{Read: true, Send: true, IdleCompactIfFull: true}
 	old := acp
@@ -136,16 +118,10 @@ func TestSendToARunningNearlyFullAgentCompactsFirst(t *testing.T) {
 		compact := c.Agent != "agy" || capable
 		s, f := newQuietService(t)
 		f.setSessions("box", nearlyFull(c))
-		f.answerNode(DeviceSessionSend, func(string, json.RawMessage) (any, error) {
-			return map[string]any{"ok": true, "compacted": compact}, nil
-		})
-		res, err := runJSON(t, s, "conv1", "agent_send", map[string]any{"machine": "box", "session_id": c.SessionID, "text": "next step"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		sends := sessionSendCalls(f)
-		if len(sends) != 1 || agentWords(sends[0]) != "next step" ||
-			(sends[0]["compact_if_full"] == true) != compact || (sends[0]["require_idle_compact"] == true) != capable {
+		compactAnswerSend(f, map[string]any{"ok": true, "compacted": compact}, nil)
+		res, err := compactSendAgent(t, s, map[string]any{"machine": "box", "session_id": c.SessionID, "text": "next step"})
+		compactMustOK(t, err)
+		if sends := sessionSendCalls(f); len(sends) != 1 || agentWords(sends[0]) != "next step" || (sends[0]["compact_if_full"] == true) != compact || (sends[0]["require_idle_compact"] == true) != capable {
 			t.Fatalf("session.send for %s: %v", c.Agent, sends)
 		}
 		if strings.Contains(res, "after compacting its nearly full context with its own /compact") != compact {
@@ -160,18 +136,38 @@ func TestSendToABusyNearlyFullAgentWaitsForTheTurnThenCompacts(t *testing.T) {
 	c := nearlyFull(boxAgent("busy0001"))
 	c.Status, c.State = proto.StatusWorking, proto.StateWorking
 	f.setSessions("box", c)
-	f.answerNode(DeviceSessionSend, func(string, json.RawMessage) (any, error) {
-		return map[string]any{"ok": true, "queued": true, "compact_after_turn": true}, nil
-	})
-	res, err := runJSON(t, s, "conv1", "agent_send", map[string]any{"machine": "box", "session_id": "busy0001", "text": "after this"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	compactAnswerSend(f, map[string]any{"ok": true, "queued": true, "compact_after_turn": true}, nil)
+	res, err := compactSendAgent(t, s, map[string]any{"machine": "box", "session_id": "busy0001", "text": "after this"})
+	compactMustOK(t, err)
 	if sends := sessionSendCalls(f); len(sends) != 1 || sends[0]["compact_if_full"] != true {
 		t.Fatalf("session.send: %v", sends)
 	}
-	if !strings.Contains(res, "Queued for busy0001 on box") || !strings.Contains(res, "once the turn ends it is compacted with its own /compact") {
-		t.Fatalf("receipt: %s", res)
+	compactWantText(t, "receipt", res, "Queued for busy0001 on box", "once the turn ends it is compacted with its own /compact")
+}
+
+// Ordinary queued sends reset progress immediately because no later compact_delivery event arrives;
+// compact_after_turn defers progress reset until EventCompactDelivery(Delivered=true).
+func TestQueuedSendResetsProgressWhileCompactAfterTurnWaits(t *testing.T) {
+	s, f := newQuietService(t)
+	q1, q2 := boxAgent("queued01"), nearlyFull(boxAgent("queued02"))
+	q1.Status, q1.State, q2.Status, q2.State = proto.StatusWorking, proto.StateWorking, proto.StatusWorking, proto.StateWorking
+	f.setSessions("box", q1, q2)
+	f.answerNode(DeviceSessionSend, func(_ string, raw json.RawMessage) (any, error) {
+		var p map[string]any
+		_ = json.Unmarshal(raw, &p)
+		return map[string]any{"ok": true, "queued": true, "compact_after_turn": p["session_id"] == "queued02"}, nil
+	})
+	_, err := compactSendAgent(t, s, map[string]any{"machine": "box", "session_id": "queued01", "text": "normal queued"})
+	compactMustOK(t, err)
+	_, err = compactSendAgent(t, s, map[string]any{"machine": "box", "session_id": "queued02", "text": "held compact"})
+	compactMustOK(t, err)
+	if s.lastProgressAt("box", "queued01").IsZero() || !s.lastProgressAt("box", "queued02").IsZero() {
+		t.Fatalf("progress queued01=%v queued02=%v, want non-zero queued01 and zero queued02", s.lastProgressAt("box", "queued01"), s.lastProgressAt("box", "queued02"))
+	}
+	ev, _ := json.Marshal(nodeproto.CompactDeliveryEvent{SessionID: "queued02", ClientMsgID: "m-q2", Delivered: true})
+	s.NodeEvent("box", nodeproto.EventCompactDelivery, ev)
+	if s.lastProgressAt("box", "queued02").IsZero() {
+		t.Fatal("compact delivery event did not reset progress")
 	}
 }
 
@@ -179,51 +175,34 @@ func TestSendToABusyNearlyFullAgentWaitsForTheTurnThenCompacts(t *testing.T) {
 func TestSendToARunningNearlyFullAgentWhoseCompactionFails(t *testing.T) {
 	s, f := newQuietService(t)
 	f.setSessions("box", nearlyFull(boxAgent("live0001")))
-	f.answerNode(DeviceSessionSend, func(string, json.RawMessage) (any, error) {
-		return nil, &rpc.Error{Code: proto.CodeCompactFailed, Message: "compacting it failed: it did not start compacting within 1m30s"}
-	})
-	_, err := runJSON(t, s, "conv1", "agent_send", map[string]any{"machine": "box", "session_id": "live0001", "text": "next step"})
+	compactAnswerSend(f, nil, &rpc.Error{Code: proto.CodeCompactFailed, Message: "compacting it failed: it did not start compacting within 1m30s"})
+	_, err := compactSendAgent(t, s, map[string]any{"machine": "box", "session_id": "live0001", "text": "next step"})
 	if err == nil {
 		t.Fatal("a failed compaction passed for a delivery")
 	}
-	for _, want := range []string{"could not compact live0001 on box", "did not start compacting", "keeps running with its context as it was",
-		"nothing was sent", "start a replacement"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("refusal lacks %q: %v", want, err)
-		}
-	}
+	compactWantText(t, "refusal", err.Error(), "could not compact live0001 on box", "did not start compacting", "keeps running with its context as it was", "nothing was sent", "start a replacement")
 }
 
 // Below the threshold nothing changes: a running agent's send carries no compact_if_full, and a resume still starts
 // the agent with the text as its first message and sends nothing else.
 func TestNotNearlyFullBehavesAsBefore(t *testing.T) {
 	s, f := newQuietService(t)
-	live := boxAgent("live0001")
-	live.ContextTokens, live.ContextWindow = 100_000, 200_000
-	roomy := stoppedBoxAgent("roomy001")
-	roomy.ContextTokens, roomy.ContextWindow = 100_000, 200_000
+	live, roomy := boxAgent("live0001"), stoppedBoxAgent("roomy001")
+	live.ContextTokens, live.ContextWindow, roomy.ContextTokens, roomy.ContextWindow = 100_000, 200_000, 100_000, 200_000
 	f.setSessions("box", live, roomy)
 	resumingNode(f)
-	res, err := runJSON(t, s, "conv1", "agent_send", map[string]any{"machine": "box", "session_id": "live0001", "text": "next step"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	res, err := compactSendAgent(t, s, map[string]any{"machine": "box", "session_id": "live0001", "text": "next step"})
+	compactMustOK(t, err)
 	f.mu.Lock()
 	sent := f.agentSent
 	f.mu.Unlock()
 	if len(sent) != 1 || sent[0]["compact_if_full"] != nil || !strings.HasPrefix(res, "Sent to live0001 on box.") {
 		t.Fatalf("sent %v: %s", sent, res)
 	}
-	if _, err := runJSON(t, s, "conv1", "agent_send", map[string]any{"machine": "box", "session_id": "roomy001",
-		"text": "go on", "resume": true, "resume_why": "needs its context", "task": map[string]any{"title": "接着做"}}); err != nil {
-		t.Fatal(err)
-	}
-	starts := startCalls(f)
-	if len(starts) != 1 || !maps.Equal(starts[0], map[string]any{"resume_session_id": "roomy001", "prompt": "go on", "resume_automatic": true}) {
-		t.Fatalf("session.start: %v", starts)
-	}
-	if len(sessionSendCalls(f)) != 1 { // only the first test's send
-		t.Fatalf("session.send: %v", sessionSendCalls(f))
+	_, err = compactSendAgent(t, s, map[string]any{"machine": "box", "session_id": "roomy001", "text": "go on", "resume": true, "resume_why": "needs its context", "task": map[string]any{"title": "接着做"}})
+	compactMustOK(t, err)
+	if starts := startCalls(f); len(starts) != 1 || !maps.Equal(starts[0], map[string]any{"resume_session_id": "roomy001", "prompt": "go on", "resume_automatic": true}) || len(sessionSendCalls(f)) != 1 {
+		t.Fatalf("starts=%v sends=%v", starts, sessionSendCalls(f))
 	}
 }
 
@@ -232,60 +211,35 @@ func TestNotNearlyFullBehavesAsBefore(t *testing.T) {
 // saying why. (A stopped app-server thread, a Claude outside Persona's terminals or an identity conflict is read-only
 // before any resume, as before.)
 func TestResumeOfANearlyFullCodexCompactsBeforeTheText(t *testing.T) {
-	s, f := newQuietService(t)
 	c := stoppedBoxAgent("codx0001")
 	c.Agent, c.SourceKind, c.ContextTokens, c.ContextWindow = "codex", "codex_history", 450000, 500000
-	f.setSessions("box", c)
-	resumingNode(f)
-	f.answerNode(DeviceSessionSend, func(string, json.RawMessage) (any, error) {
-		return map[string]any{"ok": true, "compacted": true}, nil
-	})
-	res, err := runJSON(t, s, "conv1", "agent_send", map[string]any{"machine": "box", "session_id": "codx0001",
-		"text": "which base does the mirror have?", "resume": true, "resume_why": "it set up the build host", "task": map[string]any{"title": "接着做"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	starts, sends := startCalls(f), sessionSendCalls(f)
-	if len(starts) != 1 || starts[0]["prompt"] != nil || len(sends) != 1 || sends[0]["compact_if_full"] != true || !startedBeforeSent(f) {
+	s, f := compactResumeSvc(t, c, map[string]any{"ok": true, "compacted": true}, nil)
+	res, err := compactSendAgent(t, s, map[string]any{"machine": "box", "session_id": "codx0001", "text": "which base does the mirror have?", "resume": true, "resume_why": "it set up the build host", "task": map[string]any{"title": "接着做"}})
+	compactMustOK(t, err)
+	if starts, sends := startCalls(f), sessionSendCalls(f); len(starts) != 1 || starts[0]["prompt"] != nil || len(sends) != 1 || sends[0]["compact_if_full"] != true || !startedBeforeSent(f) {
 		t.Fatalf("started %v, sent %v", starts, sends)
 	}
-	if !strings.Contains(res, "nearly full (450000 of 500000 tokens)") {
-		t.Fatalf("receipt: %s", res)
-	}
+	compactWantText(t, "receipt", res, "nearly full (450000 of 500000 tokens)")
 
-	s, f = newQuietService(t)
 	c.SpaceKind = "codex_app"
-	f.setSessions("box", c)
-	resumingNode(f)
-	_, err = runJSON(t, s, "conv1", "agent_send", map[string]any{"machine": "box", "session_id": "codx0001",
-		"text": "go on", "resume": true, "resume_why": "needs its context", "task": map[string]any{"title": "接着做"}})
-	if err == nil || !strings.Contains(err.Error(), "Codex App chat") || !strings.Contains(err.Error(), "cannot be compacted") {
-		t.Fatalf("refusal: %v", err)
+	s, f = compactResumeSvc(t, c, nil, nil)
+	_, err = compactSendAgent(t, s, map[string]any{"machine": "box", "session_id": "codx0001", "text": "go on", "resume": true, "resume_why": "needs its context", "task": map[string]any{"title": "接着做"}})
+	if err == nil || len(startCalls(f)) != 0 || len(sessionSendCalls(f)) != 0 {
+		t.Fatalf("err=%v started=%v sent=%v", err, startCalls(f), sessionSendCalls(f))
 	}
-	if len(startCalls(f)) != 0 || len(sessionSendCalls(f)) != 0 {
-		t.Fatalf("started %v, sent %v", startCalls(f), sessionSendCalls(f))
-	}
+	compactWantText(t, "refusal", err.Error(), "Codex App chat", "cannot be compacted")
 }
 
 // A Codex that quit while it was to compact (it installed its own update) is named in the refusal with the step and
 // what its terminal shows, and nothing is sent (#11316).
 func TestResumeCompactionSaysWhereCodexQuit(t *testing.T) {
-	s, f := newQuietService(t)
 	c := stoppedBoxAgent("codx0001")
 	c.Agent, c.SourceKind, c.ContextTokens, c.ContextWindow = "codex", "codex_history", 450000, 500000
-	f.setSessions("box", c)
-	resumingNode(f)
-	f.answerNode(DeviceSessionSend, func(string, json.RawMessage) (any, error) {
-		return nil, &rpc.Error{Code: proto.CodeCompactFailed, Message: "its context is nearly full (450000 of 500000 tokens) and compacting it " +
-			"failed: the agent quit after /compact was typed, before any compaction was recorded; its terminal shows:\n" +
-			"Update ran successfully! Please restart Codex.. The message was not sent", Data: json.RawMessage(`{"agent_quit":true,"delivered":"none"}`)}
-	})
-	_, err := runJSON(t, s, "conv1", "agent_send", map[string]any{"machine": "box", "session_id": "codx0001",
-		"text": "go on", "resume": true, "resume_why": "needs its context", "task": map[string]any{"title": "接着做"}})
-	if err == nil || !strings.Contains(err.Error(), "the agent quit after /compact was typed") ||
-		!strings.Contains(err.Error(), "Please restart Codex") || !strings.Contains(err.Error(), "nothing was sent") ||
-		!strings.Contains(err.Error(), "its process quit again") || !strings.Contains(err.Error(), "compact_failed") ||
-		strings.Contains(err.Error(), "runs with its context") {
+	s, _ := compactResumeSvc(t, c, nil, &rpc.Error{Code: proto.CodeCompactFailed, Message: "its context is nearly full (450000 of 500000 tokens) and compacting it failed: the agent quit after /compact was typed, before any compaction was recorded; its terminal shows:\nUpdate ran successfully! Please restart Codex.. The message was not sent", Data: json.RawMessage(`{"agent_quit":true,"delivered":"none"}`)})
+	_, err := compactSendAgent(t, s, map[string]any{"machine": "box", "session_id": "codx0001", "text": "go on", "resume": true, "resume_why": "needs its context", "task": map[string]any{"title": "接着做"}})
+	if err == nil || strings.Contains(err.Error(), "runs with its context") {
 		t.Fatalf("refusal: %v", err)
 	}
+	compactWantText(t, "refusal", err.Error(), "the agent quit after /compact was typed", "Please restart Codex", "nothing was sent", "its process quit again", "compact_failed")
+	_ = time.Second
 }
