@@ -182,7 +182,7 @@ func (n *Node) compactThenSendWithHold(ctx context.Context, id, text string, ima
 	held := !allowHold // held behind a turn (sendAfterTurn), or behind the compaction's own turn: the next turn is its own
 	if tokens, window := n.contextUse(id); proto.ContextNearlyFull(tokens, window) {
 		if ok, _ := n.compactableRuntime(id); ok {
-			if n.compactRuntimeAgent(id) == "claude" && n.claudeRecentlyCompacted(id, heldOff) {
+			if compactliveness.SupportsNativeCompaction(n.compactRuntimeAgent(id)) && n.claudeRecentlyCompacted(id, heldOff) {
 				n.logf("session %s: Claude already auto-compacted natively; skipping redundant /compact", short(id))
 				noteCompact(ctx, false, true)
 				held = true
@@ -385,7 +385,6 @@ func (n *Node) compactRolloutFresh(_ context.Context, id string) bool {
 // compactTurnCollisionNow checks host/TUI/fresh-rollout signs; a stale turn or an under-way Codex compaction is no collision.
 func (n *Node) compactTurnCollisionNow(ctx context.Context, id, pane string) bool {
 	busy, _ := n.compactBusy(id)
-	screenWorking := false
 	pctx, cancel := context.WithTimeout(ctx, compactLiveProbeTimeout)
 	defer cancel()
 	a, hasAgent := n.agent(id)
@@ -394,59 +393,63 @@ func (n *Node) compactTurnCollisionNow(ctx context.Context, id, pane string) boo
 			pane = a.PaneID
 		}
 	}
-	if n.compactRuntimeAgent(id) == "claude" {
-		_, compacting := n.ccPlugins.compaction(id)
-		screenWorking = (hasAgent && claude.SpinnerTitle(a.RawTitle)) || compacting
-		if !screenWorking && pane != "" {
-			if text, err := n.readPane(pctx, pane, "recent", claude.LiveLines); err == nil && !claude.AtRestOnScreen(text) {
-				screenWorking = true
+	return compactliveness.ProbeRuntimeTurnCollision(
+		pctx, n.compactRuntimeAgent(id), busy, n.claudeRolloutFresh(id), n.compactRolloutFresh(pctx, id),
+		func(c context.Context) bool {
+			_, compacting := n.ccPlugins.compaction(id)
+			if (hasAgent && claude.SpinnerTitle(a.RawTitle)) || compacting {
+				return true
 			}
-		}
-		return compactliveness.NewTurnFacts(busy, n.claudeRolloutFresh(id), screenWorking).Collision()
-	}
-	if pane != "" {
-		if sc, err := n.codexScreen(pctx, pane); err == nil {
-			screenWorking = sc.Working && !sc.Compacting
-		}
-	}
-	return compactliveness.NewTurnFacts(busy, n.compactRolloutFresh(pctx, id), screenWorking).Collision()
+			text, err := n.readPane(c, pane, "recent", claude.LiveLines)
+			return pane != "" && err == nil && !claude.AtRestOnScreen(text)
+		},
+		func(c context.Context) (bool, bool) {
+			if pane == "" {
+				return false, false
+			}
+			sc, err := n.codexScreen(c, pane)
+			return err == nil && sc.Working, err == nil && sc.Compacting
+		},
+	)
 }
 
 // compactLivenessObservation gathers one gone decision's facts when the inventory no longer lists id. A definite
 // terminal death confirms immediately; a readable TUI or fresh rollout turn is live evidence; an unreadable
 // read says nothing and leaves the tracker debouncing.
 func (n *Node) compactLivenessObservation(ctx context.Context, id, pane string, registered bool) compactliveness.Observation {
-	if registered {
-		return compactliveness.NewObservation(true, false, false)
-	}
-	runtime := n.compactRuntimeAgent(id)
 	pctx, cancel := context.WithTimeout(ctx, compactLiveProbeTimeout)
 	defer cancel()
-	terminal, evidence := false, false
-	if runtime == "claude" {
-		if pane != "" {
-			if text, err := n.readPane(pctx, pane, "recent", claude.LiveLines); err != nil {
-				terminal = isTerminalPaneError(err)
-			} else {
-				_, spinner := claude.ParseStatus(text)
-				dialogOpen := screen.ParseDialog(text) != nil || screen.Choosing(text) || claude.TrustDialogShown(text)
-				evidence, terminal = compactliveness.ClaudeScreenEvidence(claude.InputBoxVisible(text), spinner, dialogOpen, false)
+	return compactliveness.ObserveRuntimeLiveness(
+		pctx, n.compactRuntimeAgent(id), registered,
+		func(c context.Context) (bool, bool) {
+			terminal, evidence := false, false
+			if pane != "" {
+				if text, err := n.readPane(c, pane, "recent", claude.LiveLines); err != nil {
+					terminal = isTerminalPaneError(err)
+				} else {
+					_, spinner := claude.ParseStatus(text)
+					dialogOpen := screen.ParseDialog(text) != nil || screen.Choosing(text) || claude.TrustDialogShown(text)
+					evidence, terminal = compactliveness.ClaudeScreenEvidence(claude.InputBoxVisible(text), spinner, dialogOpen, false)
+				}
 			}
-		}
-		if !terminal {
-			_, compacting := n.ccPlugins.compaction(id)
-			evidence = evidence || compacting || n.claudeRolloutFresh(id)
-		}
-		return compactliveness.NewObservation(false, terminal, evidence)
-	}
-	if pane != "" {
-		if sc, err := n.codexScreen(pctx, pane); err != nil {
-			terminal = isTerminalPaneError(err)
-		} else {
-			evidence, terminal = compactliveness.ScreenEvidence(sc.View, sc.Working, sc.Compacting, false)
-		}
-	}
-	return compactliveness.NewObservation(false, terminal, evidence || (!terminal && n.compactRolloutFresh(pctx, id)))
+			if !terminal {
+				_, compacting := n.ccPlugins.compaction(id)
+				evidence = evidence || compacting || n.claudeRolloutFresh(id)
+			}
+			return terminal, evidence
+		},
+		func(c context.Context) (bool, bool) {
+			terminal, evidence := false, false
+			if pane != "" {
+				if sc, err := n.codexScreen(c, pane); err != nil {
+					terminal = isTerminalPaneError(err)
+				} else {
+					evidence, terminal = compactliveness.ScreenEvidence(sc.View, sc.Working, sc.Compacting, false)
+				}
+			}
+			return terminal, evidence || (!terminal && n.compactRolloutFresh(c, id))
+		},
+	)
 }
 
 func isTerminalPaneError(err error) bool {
